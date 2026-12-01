@@ -1836,7 +1836,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         mPwaMiniPill.setFocusable(true);
         mPwaMiniPill.setAlpha(0.72f);
         mPwaMiniPill.setVisibility(View.GONE);
-        mPwaMiniIcon = new AcidIcons.SvgIconView(this, AcidIcons.ICON_MORE, Color.WHITE, 16);
+        mPwaMiniIcon = new AcidIcons.SvgIconView(this, AcidIcons.ICON_MENU, Color.WHITE, 15);
         mPwaMiniPill.addView(mPwaMiniIcon, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
         mPwaMiniPill.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1872,7 +1872,10 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             public void onClick(View v) {
                 setPwaMenuExpanded(false);
                 if (mController != null) {
-                    mController.reload();
+                    BrowserController.TabSession tab = mController.getActiveTab();
+                    if (tab != null && tab.webView != null) {
+                        tab.webView.reload();
+                    }
                 }
             }
         });
@@ -1927,14 +1930,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
         }
         if (mPwaMenuCard != null) {
-            mPwaMenuCard.setBackground(AcidTheme.cardBg(
+            mPwaMenuCard.setBackground(AcidTheme.pillBg(
                 this,
-                AcidTheme.surfaceElevated(mIsDarkMode),
+                AcidTheme.raised(mIsDarkMode),
                 AcidTheme.border(mIsDarkMode),
                 AcidTheme.RADIUS_CONTROL
             ));
             if (mPwaMenuHeader != null) {
-                mPwaMenuHeader.setTextColor(AcidTheme.textSecondary(mIsDarkMode));
+                mPwaMenuHeader.setTextColor(AcidTheme.muted(mIsDarkMode));
                 String headerText = !TextUtils.isEmpty(mPwaTitle) ? mPwaTitle : mPwaEntryUrl;
                 mPwaMenuHeader.setText(headerText != null ? headerText : "PWA");
                 mPwaMenuHeader.setVisibility(TextUtils.isEmpty(headerText) ? View.GONE : View.VISIBLE);
@@ -1950,7 +1953,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
             if (mPwaActionExit != null) {
                 mPwaActionExit.setText(AcidLocale.tr("退出应用模式"));
-                mPwaActionExit.setTextColor(AcidTheme.danger(mIsDarkMode));
+                mPwaActionExit.setTextColor(AcidTheme.COLOR_RED);
             }
         }
     }

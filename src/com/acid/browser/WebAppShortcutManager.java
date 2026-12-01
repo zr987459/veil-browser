@@ -248,7 +248,7 @@ public final class WebAppShortcutManager {
         infoCol.setOrientation(LinearLayout.VERTICAL);
         TextView hostTv = new TextView(activity);
         hostTv.setText(extractHost(url));
-        hostTv.setTextColor(AcidTheme.textSecondary(isDarkMode));
+        hostTv.setTextColor(AcidTheme.muted(isDarkMode));
         hostTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         hostTv.setSingleLine(true);
         hostTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -256,7 +256,7 @@ public final class WebAppShortcutManager {
 
         final TextView statusTv = new TextView(activity);
         statusTv.setText(url);
-        statusTv.setTextColor(AcidTheme.textMuted(isDarkMode));
+        statusTv.setTextColor(AcidTheme.muted(isDarkMode));
         statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         statusTv.setSingleLine(true);
         statusTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -269,14 +269,14 @@ public final class WebAppShortcutManager {
         nameInput.setText(initialLabel);
         nameInput.setSelection(initialLabel.length());
         nameInput.setHint(AcidLocale.tr("快捷方式名称"));
-        nameInput.setHintTextColor(AcidTheme.textMuted(isDarkMode));
+        nameInput.setHintTextColor(AcidTheme.muted(isDarkMode));
         nameInput.setTextColor(AcidTheme.text(isDarkMode));
         nameInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         nameInput.setSingleLine(true);
         nameInput.setPadding(pad, AcidTheme.dp(activity, 10), pad, AcidTheme.dp(activity, 10));
-        nameInput.setBackground(AcidTheme.cardBg(
+        nameInput.setBackground(AcidTheme.pillBg(
             activity,
-            AcidTheme.surfaceElevated(isDarkMode),
+            AcidTheme.formInputBg(isDarkMode),
             AcidTheme.border(isDarkMode),
             AcidTheme.RADIUS_CONTROL
         ));
@@ -373,18 +373,25 @@ public final class WebAppShortcutManager {
             }
         });
 
-        AcidDialog.Builder builder = new AcidDialog.Builder(activity, isDarkMode)
-            .setTitle(AcidLocale.tr("添加到桌面"))
+        new AcidDialog(activity, isDarkMode)
+            .setTitle("添加到桌面")
             .setCustomView(body)
-            .setNegativeButton(AcidLocale.tr("取消"), new Runnable() {
+            .setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
                 @Override
-                public void run() {
+                public void onDismiss(android.content.DialogInterface d) {
                     dialogDismissed.set(true);
                 }
             })
-            .setPositiveButton(AcidLocale.tr("添加"), new Runnable() {
+            .setNegativeButton("取消", new AcidDialog.OnActionListener() {
                 @Override
-                public void run() {
+                public boolean onAction(android.app.Dialog d) {
+                    dialogDismissed.set(true);
+                    return true;
+                }
+            })
+            .setPositiveButton("添加", new AcidDialog.OnActionListener() {
+                @Override
+                public boolean onAction(android.app.Dialog d) {
                     dialogDismissed.set(true);
                     String chosen = nameInput.getText() != null ? nameInput.getText().toString().trim() : "";
                     if (chosen.isEmpty()) chosen = initialLabel;
@@ -399,9 +406,10 @@ public final class WebAppShortcutManager {
                         AcidLocale.tr(ok ? "已请求系统创建桌面快捷方式" : "创建桌面快捷方式失败"),
                         Toast.LENGTH_SHORT
                     ).show();
+                    return true;
                 }
-            });
-        builder.show();
+            })
+            .show();
     }
 
     public static boolean pinShortcut(
