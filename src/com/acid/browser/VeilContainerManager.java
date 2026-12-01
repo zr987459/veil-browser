@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -65,6 +66,8 @@ public final class VeilContainerManager {
         "#84CC16"  // Lime
     };
 
+    public static final int MAX_KNOWN_SITE_HOSTS_PER_CONTAINER = 256;
+
     public static final class Container {
         public final String id;
         public final String label;
@@ -73,6 +76,7 @@ public final class VeilContainerManager {
         public final long createdAt;
         public final VeilContainerEnv.Profile profile;
         public final String proxyUrl;
+        public final Set<String> knownSiteHosts;
 
         public Container(
             String id,
@@ -82,6 +86,19 @@ public final class VeilContainerManager {
             long createdAt,
             VeilContainerEnv.Profile profile,
             String proxyUrl
+        ) {
+            this(id, label, color, keep, createdAt, profile, proxyUrl, null);
+        }
+
+        public Container(
+            String id,
+            String label,
+            String color,
+            boolean keep,
+            long createdAt,
+            VeilContainerEnv.Profile profile,
+            String proxyUrl,
+            Collection<String> knownSiteHosts
         ) {
             String normId = normalizeContainerId(id);
             this.id = normId;
@@ -96,6 +113,41 @@ public final class VeilContainerManager {
             this.proxyUrl = normProxy;
             VeilContainerEnv.Profile baseProfile = profile != null ? profile : VeilContainerEnv.createAuto();
             this.profile = VeilContainerEnv.withContainerAndProxy(baseProfile, normId, normProxy);
+            this.knownSiteHosts = normalizeKnownSiteHosts(knownSiteHosts);
+        }
+
+        private static Set<String> normalizeKnownSiteHosts(Collection<String> hosts) {
+            if (hosts == null || hosts.isEmpty()) {
+                return Collections.emptySet();
+            }
+            Set<String> set = new LinkedHashSet<String>();
+            for (String h : hosts) {
+                if (h == null) continue;
+                String s = h.trim().toLowerCase(Locale.ROOT);
+                if (!s.isEmpty()) {
+                    set.add(s);
+                    if (set.size() >= MAX_KNOWN_SITE_HOSTS_PER_CONTAINER) {
+                        break;
+                    }
+                }
+            }
+            return set.isEmpty() ? Collections.<String>emptySet() : Collections.unmodifiableSet(set);
+        }
+
+        public boolean hasKnownSiteHost(String urlOrHost) {
+            if (urlOrHost == null || knownSiteHosts.isEmpty()) return false;
+            String trimmed = urlOrHost.trim();
+            if (trimmed.isEmpty()) return false;
+            String reg = VeilCookieManager.extractRegistrableHost(trimmed);
+            if (!reg.isEmpty() && knownSiteHosts.contains(reg)) {
+                return true;
+            }
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            if (knownSiteHosts.contains(lower)) {
+                return true;
+            }
+            String raw = VeilCookieManager.extractRawHost(trimmed);
+            return !raw.isEmpty() && knownSiteHosts.contains(raw);
         }
 
         public boolean isDefault() {
@@ -128,7 +180,21 @@ public final class VeilContainerManager {
                 isDefault() || newKeep,
                 createdAt,
                 newProfile != null ? newProfile : profile,
-                newProxyUrl != null ? newProxyUrl : proxyUrl
+                newProxyUrl != null ? newProxyUrl : proxyUrl,
+                knownSiteHosts
+            );
+        }
+
+        public Container withKnownSiteHosts(Collection<String> nextHosts) {
+            return new Container(
+                id,
+                label,
+                color,
+                keep,
+                createdAt,
+                profile,
+                proxyUrl,
+                nextHosts
             );
         }
 
@@ -142,6 +208,13 @@ public final class VeilContainerManager {
                 o.put("createdAt", createdAt);
                 o.put("proxyUrl", proxyUrl);
                 o.put("profile", VeilContainerEnv.toJson(profile));
+                if (!knownSiteHosts.isEmpty()) {
+                    JSONArray hostsArr = new JSONArray();
+                    for (String h : knownSiteHosts) {
+                        hostsArr.put(h);
+                    }
+                    o.put("knownSiteHosts", hostsArr);
+                }
             } catch (Exception ignored) {}
             return o;
         }
@@ -161,7 +234,18 @@ public final class VeilContainerManager {
             if (proxyUrl.isEmpty() && profile.proxyUrl != null && !profile.proxyUrl.isEmpty()) {
                 proxyUrl = profile.proxyUrl;
             }
-            return new Container(id, label, color, keep, createdAt, profile, proxyUrl);
+            Set<String> knownHosts = null;
+            JSONArray hostsArr = o.optJSONArray("knownSiteHosts");
+            if (hostsArr != null && hostsArr.length() > 0) {
+                knownHosts = new LinkedHashSet<String>();
+                for (int i = 0; i < hostsArr.length(); i++) {
+                    String h = hostsArr.optString(i, "");
+                    if (h != null && !h.trim().isEmpty()) {
+                        knownHosts.add(h.trim().toLowerCase(Locale.ROOT));
+                    }
+                }
+            }
+            return new Container(id, label, color, keep, createdAt, profile, proxyUrl, knownHosts);
         }
     }
 
@@ -542,6 +626,58 @@ public final class VeilContainerManager {
             }
         }
         return toDelete.size();
+    }
+
+    public boolean recordKnownSiteHost(String containerId, String urlOrHost) {
+        if (urlOrHost == null || urlOrHost.trim().isEmpty()) return false;
+        String reg = VeilCookieManager.extractRegistrableHost(urlOrHost);
+        if (reg.isEmpty()) {
+            reg = VeilCookieManager.extractRawHost(urlOrHost);
+        }
+        if (reg.isEmpty()) {
+            String trimmed = urlOrHost.trim().toLowerCase(Locale.ROOT);
+            if (!trimmed.contains("://") && !trimmed.contains("/") && trimmed.contains(".")) {
+                reg = trimmed;
+            }
+        }
+        if (reg.isEmpty()) return false;
+
+        String id = normalizeContainerId(containerId);
+        boolean added = false;
+        synchronized (mLock) {
+            Container existing = mContainers.get(id);
+            if (existing == null || existing.knownSiteHosts.contains(reg)) {
+                return false;
+            }
+            LinkedHashSet<String> nextHosts = new LinkedHashSet<String>(existing.knownSiteHosts);
+            if (nextHosts.size() >= MAX_KNOWN_SITE_HOSTS_PER_CONTAINER) {
+                String oldest = nextHosts.iterator().next();
+                nextHosts.remove(oldest);
+            }
+            nextHosts.add(reg);
+            mContainers.put(id, existing.withKnownSiteHosts(nextHosts));
+            added = true;
+        }
+        if (added) {
+            saveAsync();
+        }
+        return added;
+    }
+
+    public boolean clearKnownSiteHosts(String containerId) {
+        String id = normalizeContainerId(containerId);
+        boolean cleared = false;
+        synchronized (mLock) {
+            Container existing = mContainers.get(id);
+            if (existing != null && !existing.knownSiteHosts.isEmpty()) {
+                mContainers.put(id, existing.withKnownSiteHosts(Collections.<String>emptySet()));
+                cleared = true;
+            }
+        }
+        if (cleared) {
+            saveAsync();
+        }
+        return cleared;
     }
 
     // ------------------------------------------------------------------ WebView ProfileStore Isolation

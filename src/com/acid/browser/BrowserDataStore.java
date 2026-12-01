@@ -924,6 +924,9 @@ public class BrowserDataStore {
             try {
                 android.webkit.CookieManager.getInstance().removeAllCookies(null);
                 android.webkit.CookieManager.getInstance().flush();
+                if (controller != null && controller.getContainerManager() != null) {
+                    controller.getContainerManager().clearKnownSiteHosts(VeilContainerManager.DEFAULT_CONTAINER_ID);
+                }
                 count++;
             } catch (Exception e) {
                 Log.w(TAG, "Failed to clear cookies", e);

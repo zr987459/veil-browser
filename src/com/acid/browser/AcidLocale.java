@@ -1821,5 +1821,10 @@ public final class AcidLocale {
         EN_MAP.put("已收起底部容器条，长按地址栏容器角标或标签键可随时展开",
             "Container strip collapsed. Long-press the address bar container badge or Tabs button to expand.");
         EN_MAP.put("已展开底部容器条", "Container strip expanded");
+        EN_MAP.put("在容器打开当前网站", "Open Site in Container");
+        EN_MAP.put("选择已有容器直接登录此站，或新建独立隔离容器",
+            "Pick an existing container to open this site, or create a new isolated container");
+        EN_MAP.put("＋ 新建独立隔离容器", "+ New Isolated Container");
+        EN_MAP.put("打开", "Open");
     }
 }

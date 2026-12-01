@@ -7295,37 +7295,166 @@ public final class TestRunner {
                 "Priority 1 picks same-site tab in target container");
             assertEquals(Integer.valueOf(11), Integer.valueOf(cPlan1.targetTabId), "Switches to same-host tab 11");
 
-            // Priority 2a: No same-host match -> picks most recently active real webpage tab (12, not homepage 13)
+            // Priority 1b: On real webpage, clicking a visible site-account container with no open same-site tab
+            // opens the current webpage in that container to restore login state
             BrowserController.TabSession tDefNews = new BrowserController.TabSession(15, null, "default");
-            tDefNews.url = "https://news.ycombinator.com";
+            tDefNews.url = "https://news.ycombinator.com/newest";
             tDefNews.lastActiveAt = 200L;
-            BrowserController.ContainerCapsuleClickPlan cPlan2 =
+            BrowserController.ContainerCapsuleClickPlan cPlanRealOpen =
                 BrowserController.resolveContainerCapsuleClickPlan(
                     stripTabs, tDefNews, "c1", "ycombinator.com", home
                 );
+            assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.OPEN_CURRENT_PAGE_IN_CONTAINER, cPlanRealOpen.action,
+                "On real page, clicking same-site account container without open tab opens current page in it");
+
+            // Priority 2a: On homepage (acid://home), clicking container picks most recently active real webpage tab (12, not homepage 13)
+            BrowserController.TabSession tDefOnHome = new BrowserController.TabSession(16, null, "default");
+            tDefOnHome.url = home;
+            tDefOnHome.lastActiveAt = 250L;
+            BrowserController.ContainerCapsuleClickPlan cPlan2 =
+                BrowserController.resolveContainerCapsuleClickPlan(
+                    stripTabs, tDefOnHome, "c1", "", home
+                );
             assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.SWITCH_EXISTING_TAB, cPlan2.action,
-                "Priority 2 switches to existing real webpage tab instead of opening duplicate");
+                "Priority 2 on homepage switches to existing real webpage tab instead of opening duplicate");
             assertEquals(Integer.valueOf(12), Integer.valueOf(cPlan2.targetTabId),
                 "Picks most recently active real webpage tab 12");
 
-            // Priority 2b: Target container has only home/blank tab -> switches to it without creating duplicate
+            // Priority 2b: On homepage, target container has only home/blank tab -> switches to it without creating duplicate
             BrowserController.ContainerCapsuleClickPlan cPlan3 =
                 BrowserController.resolveContainerCapsuleClickPlan(
-                    stripTabs, tDefNews, "c3", "ycombinator.com", home
+                    stripTabs, tDefOnHome, "c3", "", home
                 );
             assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.SWITCH_EXISTING_TAB, cPlan3.action,
                 "Priority 2b switches to existing blank/home tab in c3");
             assertEquals(Integer.valueOf(14), Integer.valueOf(cPlan3.targetTabId), "Switches to tab 14");
 
-            // Priority 3: Empty container (0 tabs) -> opens container homepage
+            // Priority 3: On homepage, empty container (0 tabs) -> opens container homepage
             BrowserController.ContainerCapsuleClickPlan cPlan4 =
                 BrowserController.resolveContainerCapsuleClickPlan(
-                    stripTabs, tDefNews, "c4_empty", "ycombinator.com", home
+                    stripTabs, tDefOnHome, "c4_empty", "", home
                 );
             assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.OPEN_CONTAINER_HOME, cPlan4.action,
                 "Priority 3 opens container homepage when target has 0 tabs");
 
-            // 4. ACCOUNT_STRIP_COLLAPSED persistence & bilingual translations
+            // 4. Real-webpage bottom strip filtering by site account vs homepage showing all containers
+            File cmFile = new File(p3a4Dir, "veil_containers.json");
+            File cmLegacy = new File(p3a4Dir, "veil_container_env.json");
+            File vaultFile = new File(p3a4Dir, "veil_cookie_vault.json");
+            File kaFile = new File(p3a4Dir, "veil_keepalive.json");
+            VeilContainerManager cm = new VeilContainerManager(cmFile, cmLegacy);
+            VeilCookieManager cookieMgr = new VeilCookieManager(vaultFile);
+            VeilKeepAliveManager kaMgr = new VeilKeepAliveManager(kaFile, cm);
+            try {
+                cm.createContainer("OpenTabAcc", "auto", "", true);   // c1: open same-site tab
+                cm.createContainer("CookieAcc", "auto", "", true);    // c2: live CookieManager match
+                cm.createContainer("BookmarkAcc", "auto", "", true);  // c3: bookmark bound
+                cm.createContainer("SnapshotAcc", "auto", "", true);  // c4: cookie vault snapshot
+                cm.createContainer("KeepAliveAcc", "auto", "", true); // c5: keep-alive rule
+                cm.createContainer("KnownHostAcc", "auto", "", true); // c6: persisted knownSiteHosts
+                cm.createContainer("UnrelatedAcc", "auto", "", true); // c7: completely unrelated site
+
+                // (a) c1 has open tab for hark.com
+                BrowserController.TabSession tHarkOpen = new BrowserController.TabSession(21, null, "c1");
+                tHarkOpen.url = "https://app.hark.com/thread/1";
+                // (u) c7 only has unrelated github.com tab
+                BrowserController.TabSession tUnrelated = new BrowserController.TabSession(22, null, "c7");
+                tUnrelated.url = "https://github.com/acid";
+
+                // (b) c2 in liveCookieIds
+                java.util.Set<String> liveCookieIds = new java.util.HashSet<String>();
+                liveCookieIds.add("c2");
+
+                // (c1) c3 has bookmark for hark.com
+                List<BrowserDataStore.EntryItem> filterBookmarks = Arrays.asList(
+                    new BrowserDataStore.EntryItem("Hark", "https://hark.com/chat", 100L, "", "c3"),
+                    new BrowserDataStore.EntryItem("Other", "https://other.org", 100L, "", "c7")
+                );
+
+                // (c2) c4 has cookie snapshot for hark.com
+                cookieMgr.saveSnapshot(
+                    "c4",
+                    "hark.com",
+                    "Hark Snap",
+                    Arrays.asList(new VeilCookieManager.CookieEntry("sid", "xyz", ".hark.com", "/", true, true)),
+                    true
+                );
+
+                // (c3) c5 has keep-alive rule for hark.com
+                kaMgr.addOrUpdateRule("c5", "https://hark.com/api/me", 15);
+
+                // (d) c6 has knownSiteHosts persisted & reloaded
+                assertTrue(cm.recordKnownSiteHost("c6", "https://sub.hark.com/login"), "Recorded knownSiteHost on c6");
+                assertTrue(cm.saveSync(), "Persisted knownSiteHosts synchronously");
+
+                VeilContainerManager cmReloaded = new VeilContainerManager(cmFile, cmLegacy);
+                try {
+                    VeilContainerManager.Container c6Reloaded = cmReloaded.getContainer("c6");
+                    assertTrue(c6Reloaded != null && c6Reloaded.hasKnownSiteHost("hark.com"),
+                        "knownSiteHosts persisted & matched across VeilContainerManager reload");
+
+                    List<VeilContainerManager.Container> allReloaded = cmReloaded.listContainers();
+                    assertEquals(Integer.valueOf(8), Integer.valueOf(allReloaded.size()), "Total 8 containers");
+
+                    // Real webpage filtering: default (active) + c1..c6 shown; c7 excluded!
+                    List<VeilContainerManager.Container> filteredReal =
+                        BrowserController.resolveVisibleStripContainers(
+                            allReloaded,
+                            Arrays.asList(tDefNews, tHarkOpen, tUnrelated),
+                            "default",
+                            "https://hark.com/chat",
+                            "hark.com",
+                            home,
+                            filterBookmarks,
+                            cookieMgr,
+                            kaMgr,
+                            liveCookieIds
+                        );
+                    java.util.Set<String> visibleIds = new java.util.HashSet<String>();
+                    for (VeilContainerManager.Container vc : filteredReal) {
+                        visibleIds.add(vc.id);
+                    }
+                    assertTrue(visibleIds.contains("default"), "Active container always visible");
+                    assertTrue(visibleIds.contains("c1"), "c1 visible via open same-site tab");
+                    assertTrue(visibleIds.contains("c2"), "c2 visible via live cookie");
+                    assertTrue(visibleIds.contains("c3"), "c3 visible via bound bookmark");
+                    assertTrue(visibleIds.contains("c4"), "c4 visible via cookie snapshot");
+                    assertTrue(visibleIds.contains("c5"), "c5 visible via keep-alive rule");
+                    assertTrue(visibleIds.contains("c6"), "c6 visible via persisted knownSiteHosts");
+                    assertTrue(!visibleIds.contains("c7"), "Unrelated container c7 hidden on hark.com");
+                    assertEquals(Integer.valueOf(7), Integer.valueOf(filteredReal.size()),
+                        "Exactly 7 matching containers shown on real webpage");
+
+                    // Homepage shows ALL 8 containers including c7!
+                    List<VeilContainerManager.Container> homeVisible =
+                        BrowserController.resolveVisibleStripContainers(
+                            allReloaded,
+                            Arrays.asList(tDefOnHome, tHarkOpen, tUnrelated),
+                            "default",
+                            home,
+                            "",
+                            home,
+                            filterBookmarks,
+                            cookieMgr,
+                            kaMgr,
+                            null
+                        );
+                    assertEquals(Integer.valueOf(8), Integer.valueOf(homeVisible.size()),
+                        "All 8 containers shown on acid://home homepage");
+
+                    // Clearing knownSiteHosts removes host record
+                    assertTrue(cmReloaded.clearKnownSiteHosts("c6"), "Cleared knownSiteHosts on c6");
+                    assertTrue(!cmReloaded.getContainer("c6").hasKnownSiteHost("hark.com"),
+                        "c6 no longer matches hark.com after clearKnownSiteHosts");
+                } finally {
+                    cmReloaded.shutdown();
+                }
+            } finally {
+                kaMgr.shutdown(false);
+                cm.shutdown();
+            }
+
+            // 5. ACCOUNT_STRIP_COLLAPSED persistence & bilingual translations
             File settingsFile = new File(p3a4Dir, "strip_settings.json");
             InMemoryPrefs sPrefs = new InMemoryPrefs();
             BrowserDataStore sStore = new BrowserDataStore(sPrefs, new InMemoryPrefs(), settingsFile);

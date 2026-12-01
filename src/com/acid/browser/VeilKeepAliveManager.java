@@ -638,6 +638,9 @@ public final class VeilKeepAliveManager {
                 mRules.add(0, target);
             }
         }
+        if (mContainerManager != null) {
+            mContainerManager.recordKnownSiteHost(cid, host);
+        }
         saveSync();
         syncForegroundServiceIfContextAvailable();
         notifyChanged();

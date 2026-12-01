@@ -42,8 +42,12 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -522,6 +526,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public enum Action {
             ALREADY_ACTIVE,
             SWITCH_SAME_SITE_TAB,
+            OPEN_CURRENT_PAGE_IN_CONTAINER,
             SWITCH_EXISTING_TAB,
             OPEN_CONTAINER_HOME
         }
@@ -551,23 +556,29 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         boolean currentIsReal = activeTab != null && isRealWebPageUrl(activeTab.url, effectiveHomeUrl);
         String normHost = currentHost != null ? currentHost.trim().toLowerCase(java.util.Locale.ROOT) : "";
-        if (currentIsReal && !normHost.isEmpty() && tabs != null) {
-            TabSession bestSameSite = null;
-            for (int i = 0; i < tabs.size(); i++) {
-                TabSession t = tabs.get(i);
-                if (t != null && targetCid.equals(t.containerId)
-                    && normHost.equals(VeilCookieManager.extractRegistrableHost(t.url))) {
-                    if (bestSameSite == null || t.lastActiveAt >= bestSameSite.lastActiveAt) {
-                        bestSameSite = t;
+        if (currentIsReal && !normHost.isEmpty()) {
+            if (tabs != null) {
+                TabSession bestSameSite = null;
+                for (int i = 0; i < tabs.size(); i++) {
+                    TabSession t = tabs.get(i);
+                    if (t != null && targetCid.equals(t.containerId)
+                        && normHost.equals(VeilCookieManager.extractRegistrableHost(t.url))) {
+                        if (bestSameSite == null || t.lastActiveAt >= bestSameSite.lastActiveAt) {
+                            bestSameSite = t;
+                        }
                     }
                 }
+                if (bestSameSite != null) {
+                    return new ContainerCapsuleClickPlan(
+                        ContainerCapsuleClickPlan.Action.SWITCH_SAME_SITE_TAB,
+                        bestSameSite.id
+                    );
+                }
             }
-            if (bestSameSite != null) {
-                return new ContainerCapsuleClickPlan(
-                    ContainerCapsuleClickPlan.Action.SWITCH_SAME_SITE_TAB,
-                    bestSameSite.id
-                );
-            }
+            return new ContainerCapsuleClickPlan(
+                ContainerCapsuleClickPlan.Action.OPEN_CURRENT_PAGE_IN_CONTAINER,
+                -1
+            );
         }
         TabSession bestExisting = selectBestTabForContainer(tabs, targetCid, effectiveHomeUrl);
         if (bestExisting != null) {
@@ -580,6 +591,178 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             ContainerCapsuleClickPlan.Action.OPEN_CONTAINER_HOME,
             -1
         );
+    }
+
+    public boolean containerHasLiveCookiesForUrl(String containerId, String url, String registrableHost) {
+        if (mContainerManager == null) return false;
+        try {
+            CookieManager cm = VeilContainerManager.getCookieManagerForContainer(containerId);
+            if (cm == null) return false;
+            if (url != null && !url.trim().isEmpty()) {
+                String c1 = cm.getCookie(url);
+                if (c1 != null && !c1.trim().isEmpty()) return true;
+            }
+            if (registrableHost != null && !registrableHost.trim().isEmpty()) {
+                String c2 = cm.getCookie("https://" + registrableHost.trim() + "/");
+                if (c2 != null && !c2.trim().isEmpty()) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    public static List<VeilContainerManager.Container> resolveVisibleStripContainers(
+        List<VeilContainerManager.Container> allContainers,
+        List<TabSession> tabs,
+        String activeContainerId,
+        String currentUrl,
+        String currentHost,
+        String effectiveHomeUrl,
+        List<BrowserDataStore.EntryItem> bookmarks,
+        VeilCookieManager cookieManager,
+        VeilKeepAliveManager keepAliveManager,
+        Set<String> liveCookieContainerIds
+    ) {
+        if (allContainers == null || allContainers.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String normActiveId = VeilContainerManager.normalizeContainerId(activeContainerId);
+        boolean isRealPage = isRealWebPageUrl(currentUrl, effectiveHomeUrl);
+        String normHost = currentHost != null ? currentHost.trim().toLowerCase(Locale.ROOT) : "";
+
+        if (!isRealPage || normHost.isEmpty()) {
+            // Homepage / blank page: show ALL containers (active container first, then remaining)
+            List<VeilContainerManager.Container> prioritized = new ArrayList<VeilContainerManager.Container>();
+            List<VeilContainerManager.Container> others = new ArrayList<VeilContainerManager.Container>();
+            for (int i = 0; i < allContainers.size(); i++) {
+                VeilContainerManager.Container c = allContainers.get(i);
+                if (c == null) continue;
+                if (normActiveId.equals(c.id)) {
+                    prioritized.add(c);
+                } else {
+                    others.add(c);
+                }
+            }
+            List<VeilContainerManager.Container> out = new ArrayList<VeilContainerManager.Container>(allContainers.size());
+            out.addAll(prioritized);
+            out.addAll(others);
+            return out;
+        }
+
+        // Real webpage: ONLY show active container + containers having an account/record for normHost
+        Set<String> openSameSiteCids = new HashSet<String>();
+        if (tabs != null) {
+            for (int i = 0; i < tabs.size(); i++) {
+                TabSession t = tabs.get(i);
+                if (t != null && normHost.equals(VeilCookieManager.extractRegistrableHost(t.url))) {
+                    openSameSiteCids.add(t.containerId);
+                }
+            }
+        }
+
+        Set<String> bookmarkBoundCids = new HashSet<String>();
+        if (bookmarks != null) {
+            for (int i = 0; i < bookmarks.size(); i++) {
+                BrowserDataStore.EntryItem bm = bookmarks.get(i);
+                if (bm != null && bm.containerId != null && !bm.containerId.trim().isEmpty()
+                        && normHost.equals(VeilCookieManager.extractRegistrableHost(bm.url))) {
+                    bookmarkBoundCids.add(VeilContainerManager.normalizeContainerId(bm.containerId));
+                }
+            }
+        }
+
+        Set<String> keepAliveCids = new HashSet<String>();
+        if (keepAliveManager != null) {
+            List<VeilKeepAliveManager.KeepAliveRule> rules = keepAliveManager.listRules();
+            if (rules != null) {
+                for (int i = 0; i < rules.size(); i++) {
+                    VeilKeepAliveManager.KeepAliveRule r = rules.get(i);
+                    if (r != null && normHost.equals(r.host)) {
+                        keepAliveCids.add(r.containerId);
+                    }
+                }
+            }
+        }
+
+        List<VeilContainerManager.Container> prioritized = new ArrayList<VeilContainerManager.Container>();
+        List<VeilContainerManager.Container> others = new ArrayList<VeilContainerManager.Container>();
+        for (int i = 0; i < allContainers.size(); i++) {
+            VeilContainerManager.Container c = allContainers.get(i);
+            if (c == null) continue;
+            boolean isActive = normActiveId.equals(c.id);
+            boolean hasOpenTab = openSameSiteCids.contains(c.id);
+            boolean hasLiveCookie = liveCookieContainerIds != null && liveCookieContainerIds.contains(c.id);
+            boolean hasBookmark = bookmarkBoundCids.contains(c.id);
+            boolean hasKeepAlive = keepAliveCids.contains(c.id);
+            boolean hasKnownHost = c.hasKnownSiteHost(normHost);
+            boolean hasSnapshot = !hasOpenTab && !hasLiveCookie && !hasBookmark && !hasKeepAlive && !hasKnownHost
+                && cookieManager != null && !cookieManager.listSnapshots(c.id, normHost).isEmpty();
+
+            if (isActive || hasOpenTab || hasLiveCookie || hasBookmark || hasKeepAlive || hasKnownHost || hasSnapshot) {
+                if (isActive || hasOpenTab) {
+                    prioritized.add(c);
+                } else {
+                    others.add(c);
+                }
+            }
+        }
+
+        List<VeilContainerManager.Container> out = new ArrayList<VeilContainerManager.Container>(prioritized.size() + others.size());
+        out.addAll(prioritized);
+        out.addAll(others);
+        return out;
+    }
+
+    public List<VeilContainerManager.Container> getVisibleAccountStripContainers() {
+        if (mContainerManager == null) return Collections.emptyList();
+        List<VeilContainerManager.Container> all = mContainerManager.listContainers();
+        TabSession active = mActiveTab;
+        String activeId = active != null ? active.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+        String currentUrl = active != null ? active.url : "";
+        String currentHost = getCurrentRegistrableHost();
+        Set<String> liveCookieCids = null;
+        if (isRealWebPageUrl(currentUrl) && currentHost != null && !currentHost.isEmpty()) {
+            liveCookieCids = new HashSet<String>();
+            for (int i = 0; i < all.size(); i++) {
+                VeilContainerManager.Container c = all.get(i);
+                if (c != null && containerHasLiveCookiesForUrl(c.id, currentUrl, currentHost)) {
+                    liveCookieCids.add(c.id);
+                }
+            }
+        }
+        List<BrowserDataStore.EntryItem> bookmarks = mDataStore != null ? mDataStore.loadBookmarks() : null;
+        return resolveVisibleStripContainers(
+            all,
+            mTabs,
+            activeId,
+            currentUrl,
+            currentHost,
+            getHomeUrl(),
+            bookmarks,
+            mVeilCookieManager,
+            mKeepAliveManager,
+            liveCookieCids
+        );
+    }
+
+    public List<VeilContainerManager.Container> getHiddenAccountStripContainers() {
+        if (mContainerManager == null) return Collections.emptyList();
+        List<VeilContainerManager.Container> all = mContainerManager.listContainers();
+        List<VeilContainerManager.Container> visible = getVisibleAccountStripContainers();
+        if (visible.size() >= all.size()) {
+            return Collections.emptyList();
+        }
+        Set<String> visibleIds = new HashSet<String>(visible.size());
+        for (int i = 0; i < visible.size(); i++) {
+            visibleIds.add(visible.get(i).id);
+        }
+        List<VeilContainerManager.Container> hidden = new ArrayList<VeilContainerManager.Container>();
+        for (int i = 0; i < all.size(); i++) {
+            VeilContainerManager.Container c = all.get(i);
+            if (c != null && !visibleIds.contains(c.id)) {
+                hidden.add(c);
+            }
+        }
+        return hidden;
     }
 
     public static final class BookmarkOpenPlan {
@@ -1002,6 +1185,15 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
         if (mActiveTab != null) {
             flushContainerCookiesNow(mActiveTab.containerId);
+            if (mContainerManager != null && mActiveTab.url != null
+                    && (mActiveTab.url.startsWith("http://") || mActiveTab.url.startsWith("https://"))
+                    && containerHasLiveCookiesForUrl(
+                        mActiveTab.containerId,
+                        mActiveTab.url,
+                        VeilCookieManager.extractRegistrableHost(mActiveTab.url)
+                    )) {
+                mContainerManager.recordKnownSiteHost(mActiveTab.containerId, mActiveTab.url);
+            }
             if (mActiveTab.pinchZoom != null) {
                 mActiveTab.pinchZoom.hideIndicatorNow();
             }
@@ -1900,6 +2092,15 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 }
 
                 flushContainerCookiesNow(tab.containerId);
+                if (mContainerManager != null && url != null
+                        && (url.startsWith("http://") || url.startsWith("https://"))
+                        && containerHasLiveCookiesForUrl(
+                            tab.containerId,
+                            url,
+                            VeilCookieManager.extractRegistrableHost(url)
+                        )) {
+                    mContainerManager.recordKnownSiteHost(tab.containerId, url);
+                }
 
                 if (mDarkMode) {
                     injectDarkModeCss(view);

@@ -2915,27 +2915,11 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         colLp.rightMargin = dp(5);
         mAccountStripRow.addView(collapseBtn, colLp);
 
-        final List<VeilContainerManager.Container> all = mController.getContainerManager().listContainers();
+        final List<VeilContainerManager.Container> ordered = mController.getVisibleAccountStripContainers();
         final VeilContainerManager.Container active = mController.getActiveContainer();
         final String activeId = active != null ? active.id : VeilContainerManager.DEFAULT_CONTAINER_ID;
         final String currentHost = mController.getCurrentRegistrableHost();
         final boolean hasSite = currentHost != null && !currentHost.isEmpty();
-
-        // Order: containers with active tab or open tab for currentHost first, then remaining containers
-        List<VeilContainerManager.Container> prioritized = new ArrayList<VeilContainerManager.Container>();
-        List<VeilContainerManager.Container> others = new ArrayList<VeilContainerManager.Container>();
-        for (VeilContainerManager.Container c : all) {
-            boolean isActive = c.id.equals(activeId);
-            boolean hasSameSiteTab = hasSite && mController.hasTabInContainerForHost(c.id, currentHost);
-            if (isActive || hasSameSiteTab) {
-                prioritized.add(c);
-            } else {
-                others.add(c);
-            }
-        }
-        List<VeilContainerManager.Container> ordered = new ArrayList<VeilContainerManager.Container>(all.size());
-        ordered.addAll(prioritized);
-        ordered.addAll(others);
 
         for (final VeilContainerManager.Container c : ordered) {
             final boolean isActive = c.id.equals(activeId);
@@ -3034,11 +3018,142 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             @Override
             public void onClick(View v) {
                 if (blockIfChromeLocked()) return;
-                promptQuickCreateAccountContainer();
+                handleAccountStripPlusClick();
             }
         });
         LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(dp(24), dp(23));
         mAccountStripRow.addView(addBtn, addLp);
+    }
+
+    private void handleAccountStripPlusClick() {
+        if (mController == null || mController.getContainerManager() == null) return;
+        BrowserController.TabSession currentTab = mController.getActiveTab();
+        final String curUrl = (currentTab != null && mController.isRealWebPageUrl(currentTab.url))
+            ? currentTab.url
+            : null;
+        if (curUrl != null) {
+            List<VeilContainerManager.Container> hidden = mController.getHiddenAccountStripContainers();
+            if (hidden != null && !hidden.isEmpty()) {
+                showPickHiddenContainerOrNewDialog(curUrl, hidden);
+                return;
+            }
+        }
+        promptQuickCreateAccountContainer();
+    }
+
+    private void showPickHiddenContainerOrNewDialog(
+        final String curUrl,
+        final List<VeilContainerManager.Container> hiddenContainers
+    ) {
+        final boolean dark = mIsDarkMode;
+        LinearLayout listLayout = new LinearLayout(this);
+        listLayout.setOrientation(LinearLayout.VERTICAL);
+
+        final android.app.Dialog[] holder = new android.app.Dialog[1];
+
+        for (int i = 0; i < hiddenContainers.size(); i++) {
+            final VeilContainerManager.Container c = hiddenContainers.get(i);
+            int cColor;
+            try {
+                cColor = Color.parseColor(c.color);
+            } catch (Throwable ignored) {
+                cColor = AcidTheme.accent(dark);
+            }
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.setBackground(AcidTheme.interactiveBg(
+                this, AcidTheme.subtle(dark), AcidTheme.rowPressed(dark), AcidTheme.border(dark), AcidTheme.RADIUS_CONTROL
+            ));
+            row.setClickable(true);
+            row.setFocusable(true);
+
+            View dot = new View(this);
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(cColor);
+            dot.setBackground(dotBg);
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(9), dp(9));
+            dLp.rightMargin = dp(8);
+            row.addView(dot, dLp);
+
+            TextView tv = new TextView(this);
+            StringBuilder sb = new StringBuilder(AcidLocale.tr(c.label));
+            if (c.hasProxy()) {
+                sb.append(" · ").append(c.maskedProxyDisplay());
+            }
+            tv.setText(sb.toString());
+            tv.setTextColor(AcidTheme.text(dark));
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView actionTag = AcidWidgets.statusTag(this, dark, AcidLocale.tr("打开"), cColor);
+            row.addView(actionTag);
+
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (holder[0] != null) holder[0].dismiss();
+                    mController.openNewTabInContainer(curUrl, c.id, true);
+                    updateAccountStrip();
+                    AcidFeedback.info(
+                        BrowserActivity.this,
+                        AcidLocale.tr("已在「") + AcidLocale.tr(c.label) + AcidLocale.tr("」打开")
+                    );
+                }
+            });
+
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            rLp.bottomMargin = dp(6);
+            listLayout.addView(row, rLp);
+        }
+
+        LinearLayout createRow = new LinearLayout(this);
+        createRow.setOrientation(LinearLayout.HORIZONTAL);
+        createRow.setGravity(Gravity.CENTER);
+        createRow.setPadding(dp(12), dp(11), dp(12), dp(11));
+        int accent = AcidTheme.accent(dark);
+        createRow.setBackground(AcidTheme.interactiveBg(
+            this,
+            AcidTheme.softTint(accent, dark ? 36 : 22),
+            AcidTheme.rowPressed(dark),
+            accent,
+            AcidTheme.RADIUS_CONTROL
+        ));
+        createRow.setClickable(true);
+        createRow.setFocusable(true);
+        TextView tvCreate = new TextView(this);
+        tvCreate.setText(AcidLocale.tr("＋ 新建独立隔离容器"));
+        tvCreate.setTextColor(accent);
+        tvCreate.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+        tvCreate.setTypeface(Typeface.DEFAULT_BOLD);
+        createRow.addView(tvCreate);
+        createRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (holder[0] != null) holder[0].dismiss();
+                promptQuickCreateAccountContainer();
+            }
+        });
+        LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        crLp.topMargin = dp(4);
+        listLayout.addView(createRow, crLp);
+
+        holder[0] = new AcidDialog(this, dark)
+            .setTitle("在容器打开当前网站")
+            .setMessage("选择已有容器直接登录此站，或新建独立隔离容器")
+            .setCustomView(listLayout)
+            .setNegativeButton("取消", null)
+            .show();
     }
 
     private void handleAccountCapsuleClick(VeilContainerManager.Container target, String currentHost) {
@@ -3060,6 +3175,15 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 mController.switchToTab(plan.targetTabId);
                 AcidFeedback.info(this, AcidLocale.tr("已切换到 ") + AcidLocale.tr(target.label));
                 break;
+            case OPEN_CURRENT_PAGE_IN_CONTAINER: {
+                BrowserController.TabSession currentTab = mController.getActiveTab();
+                String targetUrl = (currentTab != null && mController.isRealWebPageUrl(currentTab.url))
+                    ? currentTab.url
+                    : mController.getHomeUrl();
+                mController.openNewTabInContainer(targetUrl, target.id, true);
+                AcidFeedback.info(this, AcidLocale.tr("已在「") + AcidLocale.tr(target.label) + AcidLocale.tr("」打开"));
+                break;
+            }
             case OPEN_CONTAINER_HOME:
             default:
                 mController.openNewTabInContainer(mController.getHomeUrl(), target.id, true);

@@ -819,6 +819,9 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
                         containerId, currentUrl, parsed
                     );
                     if (res.ok) {
+                        if (mController != null && mController.getContainerManager() != null) {
+                            mController.getContainerManager().recordKnownSiteHost(containerId, currentUrl);
+                        }
                         reloadActiveTabIfMatchingContainer(containerId);
                         AcidFeedback.ok(ctx, AcidLocale.tr(res.message));
                         refreshActivePage();
@@ -858,6 +861,9 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
                 public boolean onAction(Dialog dialog) {
                     String label = et.getText() != null ? et.getText().toString().trim() : "";
                     cookieMgr.saveSnapshot(containerId, host, label, entries, isHttps);
+                    if (mController != null && mController.getContainerManager() != null) {
+                        mController.getContainerManager().recordKnownSiteHost(containerId, host);
+                    }
                     AcidFeedback.ok(ctx, AcidLocale.tr("已保存 Cookie 快照到保险箱"));
                     refreshActivePage();
                     return true;
