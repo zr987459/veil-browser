@@ -636,12 +636,13 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
 
             head.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            Switch sw = new Switch(ctx);
+            final Switch sw = new Switch(ctx);
             sw.setChecked(rule.enabled);
-            AcidTheme.styleSwitch(sw, dark, AcidTheme.COLOR_BLUE);
+            AcidWidgets.styleSwitch(sw, dark, rule.enabled);
             sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
                 @Override
                 public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                    AcidWidgets.styleSwitch(sw, dark, isChecked);
                     keepAliveMgr.setRuleEnabled(rule.id, isChecked);
                 }
             });
