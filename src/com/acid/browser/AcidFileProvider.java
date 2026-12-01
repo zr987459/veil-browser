@@ -20,7 +20,7 @@ import java.io.FileNotFoundException;
  */
 public class AcidFileProvider extends ContentProvider {
 
-    public static final String AUTHORITY = "com.acid.browser.fileprovider";
+    public static final String AUTHORITY = "com.ziro.veil.fileprovider";
     public static final String BUCKET_PUBLIC = "public";
     public static final String BUCKET_EXT_PRIVATE = "ext_private";
     public static final String BUCKET_INT_PRIVATE = "int_private";
@@ -300,7 +300,7 @@ public class AcidFileProvider extends ContentProvider {
         if (path == null || path.isEmpty()) return false;
         if (path.startsWith("/proc/self") || "/proc/self".equals(path)) return false;
         String pkg = (ctx != null && ctx.getPackageName() != null && !ctx.getPackageName().trim().isEmpty())
-            ? ctx.getPackageName().trim() : "com.acid.browser";
+            ? ctx.getPackageName().trim() : "com.ziro.veil";
         if (isPathUnderBase(path, "/data/data/" + pkg)) return false;
         if (isPathUnderAndroidUserPkg(path, "/data/user/", pkg)) return false;
         if (isPathUnderAndroidUserPkg(path, "/data/user_de/", pkg)) return false;

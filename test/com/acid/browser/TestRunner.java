@@ -297,7 +297,10 @@ public final class TestRunner {
         assertTrue(bridgeContent.length() > 30000, "agent_bridge.js must contain complete implementation (>30KB)");
 
         // D. Inspect built APK if present (post-build.sh verification)
-        File apkFile = new File("build/Acid-browser.apk");
+        File apkFile = new File("build/Veil-browser.apk");
+        if (!apkFile.exists()) {
+            apkFile = new File("build/Acid-browser.apk");
+        }
         if (apkFile.exists() && apkFile.length() > 0) {
             assertTrue(apkFile.length() > 300 * 1024, "Built APK must be >= 300KB (actual: " + (apkFile.length() / 1024) + "KB)");
             assertTrue(apkFile.length() < 2 * 1024 * 1024, "Built APK must remain ultra-lightweight < 2MB (actual: " + (apkFile.length() / 1024) + "KB)");
@@ -1913,16 +1916,16 @@ public final class TestRunner {
 
         // 4. AcidFileProvider FileChooser URI security & accept MIME normalization
         assertTrue(!AcidFileProvider.isSafeFileChooserUri(
-            null, Uri.parse("content://com.acid.browser.fileprovider/int_private/x")),
+            null, Uri.parse("content://com.ziro.veil.fileprovider/int_private/x")),
             "Reject own FileProvider content URI");
         assertTrue(!AcidFileProvider.isSafeFileChooserUri(
-            null, Uri.parse("file:///data/data/com.acid.browser/shared_prefs/x.xml")),
+            null, Uri.parse("file:///data/data/com.ziro.veil/shared_prefs/x.xml")),
             "Reject app /data/data private file URI");
         assertTrue(!AcidFileProvider.isSafeFileChooserUri(
-            null, Uri.parse("file:///data/user/0/com.acid.browser/files/k")),
+            null, Uri.parse("file:///data/user/0/com.ziro.veil/files/k")),
             "Reject app /data/user private file URI");
         assertTrue(!AcidFileProvider.isSafeFileChooserUri(
-            null, Uri.parse("file:///data/user_de/0/com.acid.browser/files/k")),
+            null, Uri.parse("file:///data/user_de/0/com.ziro.veil/files/k")),
             "Reject app /data/user_de private file URI");
         assertTrue(!AcidFileProvider.isSafeFileChooserUri(
             null, Uri.parse("file:///proc/self/environ")),

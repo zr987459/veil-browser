@@ -5,6 +5,14 @@ build/
 *.dex
 *.class
 
+# Keystores, signing secrets & local configs (NEVER commit)
+*.jks
+*.keystore
+*.p12
+*.pk8
+*.pem
+local.properties
+
 # Sensitive: local credentials or cookie dumps must never be committed
 *_cookies.json
 *.cookies.db

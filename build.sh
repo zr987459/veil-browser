@@ -4,17 +4,71 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/lib/android-sdk}"
-ANDROID_JAR="${ANDROID_JAR:-$ANDROID_SDK_ROOT/platforms/android-23/android.jar}"
-DX="${DX:-$ANDROID_SDK_ROOT/build-tools/debian/dx}"
-AAPT="${AAPT:-$(command -v aapt || echo /usr/bin/aapt)}"
-ZIPALIGN="${ZIPALIGN:-$(command -v zipalign || echo /usr/bin/zipalign)}"
-APKSIGNER="${APKSIGNER:-$(command -v apksigner || echo /usr/bin/apksigner)}"
+# Resolve Android SDK root (supports Debian /usr/lib/android-sdk and GitHub runner /usr/local/lib/android/sdk)
+if [ -z "${ANDROID_SDK_ROOT:-}" ]; then
+    if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ]; then
+        ANDROID_SDK_ROOT="$ANDROID_HOME"
+    elif [ -d "/usr/local/lib/android/sdk" ]; then
+        ANDROID_SDK_ROOT="/usr/local/lib/android/sdk"
+    else
+        ANDROID_SDK_ROOT="/usr/lib/android-sdk"
+    fi
+fi
+export ANDROID_SDK_ROOT
+
+# Resolve android.jar (prefer android-23, then android-28, then latest installed platform)
+if [ -z "${ANDROID_JAR:-}" ] || [ ! -f "$ANDROID_JAR" ]; then
+    if [ -f "$ANDROID_SDK_ROOT/platforms/android-23/android.jar" ]; then
+        ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-23/android.jar"
+    elif [ -f "$ANDROID_SDK_ROOT/platforms/android-28/android.jar" ]; then
+        ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-28/android.jar"
+    else
+        ANDROID_JAR="$(ls -1v "$ANDROID_SDK_ROOT"/platforms/android-*/android.jar 2>/dev/null | tail -n 1 || true)"
+    fi
+fi
+if [ -z "${ANDROID_JAR:-}" ] || [ ! -f "$ANDROID_JAR" ]; then
+    echo "[Veil-browser] ERROR: android.jar not found under $ANDROID_SDK_ROOT/platforms/" >&2
+    exit 1
+fi
+export ANDROID_JAR
+
+find_build_tool() {
+    local name="$1"
+    local found
+    found="$(command -v "$name" 2>/dev/null || true)"
+    if [ -n "$found" ] && [ -x "$found" ]; then
+        echo "$found"
+        return 0
+    fi
+    found="$(ls -1v "$ANDROID_SDK_ROOT"/build-tools/*/"$name" 2>/dev/null | tail -n 1 || true)"
+    if [ -n "$found" ] && [ -x "$found" ]; then
+        echo "$found"
+        return 0
+    fi
+    return 1
+}
+
+AAPT="${AAPT:-$(find_build_tool aapt || echo /usr/bin/aapt)}"
+ZIPALIGN="${ZIPALIGN:-$(find_build_tool zipalign || echo /usr/bin/zipalign)}"
+APKSIGNER="${APKSIGNER:-$(find_build_tool apksigner || echo /usr/bin/apksigner)}"
+
+# Prefer dx if explicitly set or available; otherwise fallback to d8 from modern Android build-tools
+if [ -z "${DX:-}" ] || [ ! -x "$DX" ]; then
+    if [ -x "$ANDROID_SDK_ROOT/build-tools/debian/dx" ]; then
+        DX="$ANDROID_SDK_ROOT/build-tools/debian/dx"
+    else
+        DX="$(find_build_tool dx || true)"
+    fi
+fi
+D8="${D8:-$(find_build_tool d8 || true)}"
+
+APP_PACKAGE="${APP_PACKAGE:-com.ziro.veil}"
+APK_OUT="${APK_OUT:-build/Veil-browser.apk}"
 
 KEYSTORE_FILE="${KEYSTORE_FILE:-/root/debug.keystore}"
-KEYSTORE_PASS="${KEYSTORE_PASS:-android}"
+KEYSTORE_PASS="${KEYSTORE_PASSWORD:-${KEYSTORE_PASS:-android}}"
 KEY_ALIAS="${KEY_ALIAS:-androiddebugkey}"
-KEY_PASS="${KEY_PASS:-android}"
+KEY_PASS="${KEY_PASSWORD:-${KEY_PASS:-android}}"
 
 # Extract single-source-of-truth version metadata from AndroidManifest.xml
 VERSION_CODE=$(sed -n 's/.*android:versionCode="\([0-9][0-9]*\)".*/\1/p' AndroidManifest.xml | head -1)
@@ -30,21 +84,24 @@ package com.acid.browser;
 
 /** Auto-generated from AndroidManifest.xml by build.sh. Do not edit by hand. */
 public final class BuildInfo {
+    public static final String APPLICATION_ID = "${APP_PACKAGE}";
     public static final int VERSION_CODE = ${VERSION_CODE};
     public static final String VERSION_NAME = "${VERSION_NAME}";
     private BuildInfo() {}
 }
 EOF
 
-echo "[Acid-browser] 1. Generating R.java and initial package with aapt (v${VERSION_NAME} / ${VERSION_CODE})..."
+echo "[Veil-browser] SDK: $ANDROID_SDK_ROOT | Platform: $(basename "$(dirname "$ANDROID_JAR")") | Package: $APP_PACKAGE"
+echo "[Veil-browser] 1. Generating R.java and initial package with aapt (v${VERSION_NAME} / ${VERSION_CODE})..."
 "$AAPT" package -f -m -0 arsc \
     -S res \
     -J build/gen \
     -M AndroidManifest.xml \
     -I "$ANDROID_JAR" \
+    --rename-manifest-package "$APP_PACKAGE" \
     -F build/apk/unaligned.apk
 
-echo "[Acid-browser] 2. Compiling Java sources..."
+echo "[Veil-browser] 2. Compiling Java sources..."
 javac -proc:none -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:-options \
     -cp "$ANDROID_JAR" \
     $(find src build/gen -name "*.java") \
@@ -54,12 +111,19 @@ if [ "${SKIP_TESTS:-0}" != "1" ] && [ -x "./test.sh" ]; then
     FROM_BUILD_SH=1 ./test.sh
 fi
 
-echo "[Acid-browser] 3. Converting classes to classes.dex (minSdk=24)..."
+echo "[Veil-browser] 3. Converting classes to classes.dex (minSdk=24)..."
 cd build/classes
-"$DX" --dex --min-sdk-version=24 --output=../classes.dex $(find . -name "*.class")
+if [ -n "${DX:-}" ] && [ -x "$DX" ]; then
+    "$DX" --dex --min-sdk-version=24 --output=../classes.dex $(find . -name "*.class")
+elif [ -n "${D8:-}" ] && [ -x "$D8" ]; then
+    "$D8" --min-api 24 --lib "$ANDROID_JAR" --output .. $(find . -name "*.class")
+else
+    echo "[Veil-browser] ERROR: Neither dx nor d8 found under $ANDROID_SDK_ROOT/build-tools/" >&2
+    exit 1
+fi
 cd "$SCRIPT_DIR"
 
-echo "[Acid-browser] 4. Adding classes.dex and assets to APK..."
+echo "[Veil-browser] 4. Adding classes.dex and assets to APK..."
 cd build
 "$AAPT" add "apk/unaligned.apk" "classes.dex"
 cd "$SCRIPT_DIR"
@@ -67,11 +131,12 @@ for a in $(find assets -type f); do
     "$AAPT" add "build/apk/unaligned.apk" "$a"
 done
 
-echo "[Acid-browser] 5. Zipaligning APK to 4-byte boundary..."
+echo "[Veil-browser] 5. Zipaligning APK to 4-byte boundary..."
 "$ZIPALIGN" -p -f 4 "build/apk/unaligned.apk" "build/apk/aligned.apk"
 
-echo "[Acid-browser] 6. Signing APK..."
+echo "[Veil-browser] 6. Signing APK..."
 if [ ! -f "$KEYSTORE_FILE" ]; then
+    echo "[Veil-browser] Keystore not found at $KEYSTORE_FILE; generating ephemeral debug keystore..."
     keytool -genkey -v -keystore "$KEYSTORE_FILE" \
         -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS" -keypass "$KEY_PASS" \
         -keyalg RSA -keysize 2048 -validity 10000 \
@@ -82,8 +147,8 @@ fi
     --ks-pass "pass:$KEYSTORE_PASS" \
     --ks-key-alias "$KEY_ALIAS" \
     --key-pass "pass:$KEY_PASS" \
-    --out "build/Acid-browser.apk" \
+    --out "$APK_OUT" \
     "build/apk/aligned.apk"
 
-echo "[Acid-browser] Build successful: build/Acid-browser.apk"
-ls -lh build/Acid-browser.apk
+echo "[Veil-browser] Build successful: $APK_OUT"
+ls -lh "$APK_OUT"

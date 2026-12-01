@@ -1,4 +1,14 @@
-# Acid Browser
+# Veil Browser
+
+> **Veil Browser** (`com.ziro.veil`) 是基于 [`AcidGr/Acid-Browser`](https://github.com/AcidGr/Acid-Browser)（MIT License）二次开发的**无指纹多容器 Android 浏览器**。
+>
+> - 架构规划：[ARCHITECTURE.md](ARCHITECTURE.md)
+> - 演进路线：[ROADMAP.md](ROADMAP.md)
+> - 开源许可：保留上游 MIT [LICENSE](LICENSE) 与全部原作者归属声明。
+
+---
+
+## 上游基线说明（Acid Browser）
 
 **Acid Browser** 是一款基于 Android 系统原生 `WebView` 构建的浏览器，无 AndroidX 或第三方大型 SDK 依赖，内置自主 AI Agent 对话循环、本地沙盒工作区、用户脚本引擎、ABP 广告拦截与本地 MCP 服务网关。
 
