@@ -7167,11 +7167,11 @@ public final class TestRunner {
             assertEquals("c2", reloadedBm.get(1).containerId, "Updated containerId persisted to bookmarks.json");
 
             // JSON import preserves containerId
-            NetscapeBookmarkCodec.ImportParseResult parsedJson = NetscapeBookmarkCodec.parseImport(
+            NetscapeBookmarkCodec.ImportParseResult parsedJson = NetscapeBookmarkCodec.parseImportContent(
                 "[{\"title\":\"Imported\",\"url\":\"https://imp.example\",\"folder\":\"Ops\",\"containerId\":\"c9\"}]"
             );
-            assertTrue(parsedJson.ok && parsedJson.bookmarks.size() == 1, "Parsed JSON bookmark");
-            assertEquals("c9", parsedJson.bookmarks.get(0).containerId, "JSON import preserved containerId");
+            assertTrue(parsedJson.ok && parsedJson.items.size() == 1, "Parsed JSON bookmark");
+            assertEquals("c9", parsedJson.items.get(0).containerId, "JSON import preserved containerId");
 
             // 2. URL normalization & smart bookmark routing (resolveBookmarkOpenPlan)
             assertTrue(
@@ -7461,10 +7461,10 @@ public final class TestRunner {
             assertTrue(!sStore.isAccountStripCollapsed(), "ACCOUNT_STRIP_COLLAPSED defaults to false");
             sStore.setAccountStripCollapsed(true);
             assertTrue(sStore.isAccountStripCollapsed(), "ACCOUNT_STRIP_COLLAPSED set to true");
-            sStore.saveSettingsToJsonFile();
+            sStore.syncSettingsJsonFile();
 
             BrowserDataStore sStoreReload = new BrowserDataStore(new InMemoryPrefs(), new InMemoryPrefs(), settingsFile);
-            sStoreReload.reloadSettingsFromJsonFile(true);
+            sStoreReload.reloadFromJsonFile(true);
             assertTrue(sStoreReload.isAccountStripCollapsed(), "ACCOUNT_STRIP_COLLAPSED persisted via settings.json");
 
             boolean prevEn = AcidLocale.isEn();
