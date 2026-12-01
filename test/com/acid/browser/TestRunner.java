@@ -7041,7 +7041,7 @@ public final class TestRunner {
             File cFile = File.createTempFile("veil_c_node_", ".json");
             cFile.deleteOnExit();
             cFile.delete();
-            VeilContainerManager cm = new VeilContainerManager(cFile);
+            VeilContainerManager cm = new VeilContainerManager(cFile, null);
             VeilContainerManager.Container c = cm.createContainerWithProfile("NodeC", null, nodeUri, true);
             assertTrue(c.hasProxy(), "Container with veil-node:// reports hasProxy()");
             String masked = c.maskedProxyDisplay();
