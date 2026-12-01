@@ -50,7 +50,7 @@ public final class VeilContainerManager {
     public static final String DEFAULT_CONTAINER_LABEL = "默认容器";
     public static final String DEFAULT_COLOR_HEX = "#64748B";
     public static final String CONTAINERS_FILE = "veil_containers.json";
-    public static final String LEGACY_ENV_FILE = VeilContainerEnv.ENV_FILE;
+    public static final String LEGACY_ENV_FILE = "veil_container_env.json";
     public static final String PROFILE_PREFIX = "veil_";
 
     /** 8 high-contrast rotating container badge colors. */
@@ -234,7 +234,7 @@ public final class VeilContainerManager {
 
             if (mContainersFile != null && mContainersFile.exists()) {
                 try {
-                    String raw = AcidIo.readUtf8(mContainersFile);
+                    String raw = AcidIo.readFileUtf8(mContainersFile);
                     if (raw != null && !raw.trim().isEmpty()) {
                         JSONObject root = new JSONObject(raw);
                         int savedNext = root.optInt("nextIndex", 1);
@@ -259,7 +259,7 @@ public final class VeilContainerManager {
                 VeilContainerEnv.Profile migrated = null;
                 if (mLegacyEnvFile != null && mLegacyEnvFile.exists()) {
                     try {
-                        String rawLegacy = AcidIo.readUtf8(mLegacyEnvFile);
+                        String rawLegacy = AcidIo.readFileUtf8(mLegacyEnvFile);
                         if (rawLegacy != null && !rawLegacy.trim().isEmpty()) {
                             migrated = VeilContainerEnv.fromJson(new JSONObject(rawLegacy));
                         }
@@ -648,9 +648,9 @@ public final class VeilContainerManager {
                 parent.mkdirs();
             }
             File tmp = new File(mContainersFile.getAbsolutePath() + ".tmp");
-            AcidIo.writeUtf8(tmp, payload);
+            AcidIo.writeFileUtf8(tmp, payload);
             if (!tmp.renameTo(mContainersFile)) {
-                AcidIo.writeUtf8(mContainersFile, payload);
+                AcidIo.writeFileUtf8(mContainersFile, payload);
                 tmp.delete();
             }
             return true;

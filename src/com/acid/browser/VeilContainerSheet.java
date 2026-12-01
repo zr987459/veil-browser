@@ -331,7 +331,7 @@ public class VeilContainerSheet extends AcidBottomSheetView {
             .setTitle("删除容器")
             .setMessage(msg)
             .setNegativeButton("取消", null)
-            .setPositiveButton("删除", true, new AcidDialog.OnActionListener() {
+            .setDangerButton("删除", new AcidDialog.OnActionListener() {
                 @Override
                 public boolean onAction(Dialog dialog) {
                     mController.deleteContainerAndTabs(c.id);
@@ -475,6 +475,7 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                     dark,
                     rtcLabels,
                     rtcIndex,
+                    accentColor,
                     new AcidWidgets.OnTabSelectedListener() {
                         @Override
                         public void onTabSelected(int index) {
@@ -590,12 +591,14 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                     keepCard.addView(AcidWidgets.switchRow(
                         ctx,
                         dark,
+                        AcidIcons.ICON_SHIELD,
+                        accentColor,
                         "关闭所有标签后保留容器",
                         "关闭后再次打开时将自动清理临时容器的隔离数据",
                         draftKeep[0],
-                        new AcidWidgets.OnCheckedChangeListener() {
+                        new AcidWidgets.OnToggleListener() {
                             @Override
-                            public void onCheckedChanged(boolean isChecked) {
+                            public void onToggle(boolean isChecked) {
                                 draftKeep[0] = isChecked;
                             }
                         }
@@ -633,7 +636,7 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                                 mController.openNewTabInContainer(null, created.id, true);
                                 notifyContainersChanged();
                                 AcidFeedback.info(ctx, AcidLocale.tr("已创建并切换到容器: ") + created.label);
-                                popToRoot();
+                                popPage();
                                 dismiss();
                             } else {
                                 mController.updateContainerAndSync(
