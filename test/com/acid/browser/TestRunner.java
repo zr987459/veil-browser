@@ -6519,16 +6519,19 @@ public final class TestRunner {
         }
 
         // 4. Verify VeilProxyTunnel never returns 407 to WebView when upstream HTTP proxy returns 407
+        //    (covers both CONNECT and plain http:// forward requests)
         final ServerSocket mock407 = new ServerSocket(0, 4, InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 }));
         Thread t407 = new Thread(new Runnable() {
             @Override
             public void run() {
-                try (Socket s = mock407.accept()) {
-                    VeilProxyTunnel.readHttpHeaderBlock(s.getInputStream());
-                    OutputStream out = s.getOutputStream();
-                    out.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
-                    out.flush();
-                } catch (Throwable ignored) {}
+                for (int i = 0; i < 2; i++) {
+                    try (Socket s = mock407.accept()) {
+                        VeilProxyTunnel.readHttpHeaderBlock(s.getInputStream());
+                        OutputStream out = s.getOutputStream();
+                        out.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                        out.flush();
+                    } catch (Throwable ignored) {}
+                }
             }
         });
         t407.setDaemon(true);
@@ -6537,15 +6540,25 @@ public final class TestRunner {
         VeilProxyTunnel.ProxyEndpoint httpEp = new VeilProxyTunnel.ProxyEndpoint(
             "http", "127.0.0.1", mock407.getLocalPort(), "u", "p"
         );
-        try (VeilProxyTunnel tunnel = new VeilProxyTunnel(httpEp);
-             Socket client = new Socket("127.0.0.1", tunnel.getPort())) {
-            client.setSoTimeout(5000);
-            client.getOutputStream().write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
-            client.getOutputStream().flush();
-            byte[] hdr = VeilProxyTunnel.readHttpHeaderBlock(client.getInputStream());
-            String resp = new String(hdr, StandardCharsets.ISO_8859_1);
-            assertTrue(resp.contains("502"), "Upstream 407 converted to 502 Bad Gateway (never 407): " + resp);
-            assertTrue(!resp.contains("407"), "Never returns 407 to WebView");
+        try (VeilProxyTunnel tunnel = new VeilProxyTunnel(httpEp)) {
+            try (Socket client = new Socket("127.0.0.1", tunnel.getPort())) {
+                client.setSoTimeout(5000);
+                client.getOutputStream().write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                client.getOutputStream().flush();
+                byte[] hdr = VeilProxyTunnel.readHttpHeaderBlock(client.getInputStream());
+                String resp = new String(hdr, StandardCharsets.ISO_8859_1);
+                assertTrue(resp.contains("502"), "CONNECT upstream 407 converted to 502 Bad Gateway (never 407): " + resp);
+                assertTrue(!resp.contains("407"), "CONNECT never returns 407 to WebView");
+            }
+            try (Socket client = new Socket("127.0.0.1", tunnel.getPort())) {
+                client.setSoTimeout(5000);
+                client.getOutputStream().write("GET http://example.com/hello HTTP/1.1\r\nHost: example.com\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                client.getOutputStream().flush();
+                byte[] hdr = VeilProxyTunnel.readHttpHeaderBlock(client.getInputStream());
+                String resp = new String(hdr, StandardCharsets.ISO_8859_1);
+                assertTrue(resp.contains("502"), "Plain HTTP upstream 407 converted to 502 Bad Gateway (never 407): " + resp);
+                assertTrue(!resp.contains("407"), "Plain HTTP never returns 407 to WebView");
+            }
         } finally {
             try { mock407.close(); } catch (Throwable ignored) {}
         }

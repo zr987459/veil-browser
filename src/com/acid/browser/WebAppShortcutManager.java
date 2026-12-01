@@ -171,7 +171,7 @@ public final class WebAppShortcutManager {
             wv.evaluateJavascript(PROBE_JS, new ValueCallback<String>() {
                 @Override
                 public void onReceiveValue(String value) {
-                    if (activity.isFinishing()) return;
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
                     showShortcutDialog(activity, url, fallbackTitle, value, webViewFavicon, isDarkMode, activeContainer);
                 }
             });

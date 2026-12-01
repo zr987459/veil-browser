@@ -398,6 +398,32 @@ public final class VeilProxyTunnel implements AutoCloseable {
                     OutputStream rout = remote.getOutputStream();
                     rout.write(outHdr);
                     rout.flush();
+
+                    client.setSoTimeout(PLAIN_HTTP_SO_TIMEOUT_MS);
+                    remote.setSoTimeout(PLAIN_HTTP_SO_TIMEOUT_MS);
+                    final Socket cRef = client;
+                    final Socket rRef = remote;
+                    relayPool.submit(new Runnable() {
+                        @Override
+                        public void run() {
+                            pump(cRef, rRef);
+                        }
+                    });
+
+                    byte[] respHdr = readHttpHeaderBlock(remote.getInputStream());
+                    if (respHdr == null || respHdr.length == 0) {
+                        throw new EOFException("Upstream HTTP proxy closed without response");
+                    }
+                    String firstLine = extractFirstHttpLine(respHdr);
+                    int code = parseHttpStatusCode(firstLine);
+                    if (code == 407) {
+                        recordHandshakeError(target.host, target.port, "HTTP upstream failed: " + firstLine);
+                        throw new IOException("HTTP upstream failed: " + firstLine);
+                    }
+                    cout.write(respHdr);
+                    cout.flush();
+                    responseStarted = true;
+                    pump(remote, client);
                 } else {
                     remote = openTargetViaProxy(target.host, target.port);
                     String reqLine = method + " " + target.pathAndQuery + " HTTP/1.1\r\n";
@@ -405,12 +431,12 @@ public final class VeilProxyTunnel implements AutoCloseable {
                     OutputStream rout = remote.getOutputStream();
                     rout.write(outHdr);
                     rout.flush();
-                }
 
-                responseStarted = true;
-                client.setSoTimeout(PLAIN_HTTP_SO_TIMEOUT_MS);
-                remote.setSoTimeout(PLAIN_HTTP_SO_TIMEOUT_MS);
-                relay(client, remote, false);
+                    responseStarted = true;
+                    client.setSoTimeout(PLAIN_HTTP_SO_TIMEOUT_MS);
+                    remote.setSoTimeout(PLAIN_HTTP_SO_TIMEOUT_MS);
+                    relay(client, remote, false);
+                }
             }
         } catch (Throwable t) {
             if (!responseStarted && !client.isClosed()) {
@@ -488,20 +514,31 @@ public final class VeilProxyTunnel implements AutoCloseable {
         if (respHdr == null || respHdr.length == 0) {
             throw new EOFException("HTTP CONNECT upstream closed without response");
         }
-        String respText = new String(respHdr, StandardCharsets.ISO_8859_1);
-        String[] lines = splitHttpLines(respText);
-        if (lines.length == 0) {
+        String firstLine = extractFirstHttpLine(respHdr);
+        if (firstLine == null) {
             throw new IOException("Invalid HTTP CONNECT response");
         }
-        String[] parts = lines[0].trim().split("\\s+", 3);
-        int code = -1;
-        if (parts.length >= 2) {
-            try {
-                code = Integer.parseInt(parts[1]);
-            } catch (NumberFormatException ignored) {}
-        }
+        int code = parseHttpStatusCode(firstLine);
         if (code < 200 || code >= 300) {
-            throw new IOException("HTTP CONNECT failed: " + lines[0]);
+            throw new IOException("HTTP CONNECT failed: " + firstLine);
+        }
+    }
+
+    private static String extractFirstHttpLine(byte[] respHdr) {
+        if (respHdr == null || respHdr.length == 0) return null;
+        String respText = new String(respHdr, StandardCharsets.ISO_8859_1);
+        String[] lines = splitHttpLines(respText);
+        return lines.length == 0 ? null : lines[0];
+    }
+
+    private static int parseHttpStatusCode(String statusLine) {
+        if (statusLine == null || statusLine.isEmpty()) return -1;
+        String[] parts = statusLine.trim().split("\\s+", 3);
+        if (parts.length < 2) return -1;
+        try {
+            return Integer.parseInt(parts[1]);
+        } catch (NumberFormatException ignored) {
+            return -1;
         }
     }
 

@@ -3284,16 +3284,24 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         mTabs.clear();
         mActiveTab = null;
         for (TabSession t : tabsCopy) {
-            if (t != null && t.webView != null) {
-                try {
-                    removeVeilScriptHandler(t);
-                    if (mWebViewContainer != null) {
-                        mWebViewContainer.removeView(t.webView);
-                    }
-                    t.webView.stopLoading();
-                    t.webView.removeAllViews();
-                    t.webView.destroy();
-                } catch (Exception ignored) {}
+            if (t != null) {
+                if (t.pinchZoom != null) {
+                    try {
+                        t.pinchZoom.detach();
+                    } catch (Exception ignored) {}
+                    t.pinchZoom = null;
+                }
+                if (t.webView != null) {
+                    try {
+                        removeVeilScriptHandler(t);
+                        if (mWebViewContainer != null) {
+                            mWebViewContainer.removeView(t.webView);
+                        }
+                        t.webView.stopLoading();
+                        t.webView.removeAllViews();
+                        t.webView.destroy();
+                    } catch (Exception ignored) {}
+                }
             }
         }
         if (mDownloadCoordinator != null) {
