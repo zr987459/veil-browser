@@ -123,6 +123,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private VeilFingerprintSheet mStealthSheet;
     private VeilContainerSheet mVeilContainerSheet;
     private VeilCookieKeepAliveSheet mCookieKeepAliveSheet;
+    private VeilProxySubscriptionSheet mProxySubSheet;
     private BrowserSettingsSheet mSettingsSheet;
     private AboutSheet mAboutSheet;
     private McpSheet mMcpSheet;
@@ -675,6 +676,31 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                         mTabsOverview.renderTabsGrid();
                     }
                 }
+
+                @Override
+                public void onOpenProxySubscriptions() {
+                    if (mProxySubSheet == null) return;
+                    mProxySubSheet.prepareBrowseMode();
+                    if (mVeilContainerSheet != null && mVeilContainerSheet.isShowing()) {
+                        mOverlayStack.pushModal(mVeilContainerSheet, mProxySubSheet);
+                    } else {
+                        mOverlayStack.openRootModal(mProxySubSheet);
+                    }
+                }
+
+                @Override
+                public void onPickProxyNode(
+                    String currentProxyUri,
+                    VeilProxySubscriptionSheet.OnNodeSelectedListener listener
+                ) {
+                    if (mProxySubSheet == null) return;
+                    mProxySubSheet.preparePickerMode(currentProxyUri, listener);
+                    if (mVeilContainerSheet != null && mVeilContainerSheet.isShowing()) {
+                        mOverlayStack.pushModal(mVeilContainerSheet, mProxySubSheet);
+                    } else {
+                        mOverlayStack.openRootModal(mProxySubSheet);
+                    }
+                }
             }
         );
         attachModalSheet(mVeilContainerSheet);
@@ -682,6 +708,10 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         // 7d. Veil Isolated Container Cookie & Keep-Alive Console
         mCookieKeepAliveSheet = new VeilCookieKeepAliveSheet(this, mController);
         attachModalSheet(mCookieKeepAliveSheet);
+
+        // 7e. Veil Proxy Subscriptions & IP Purity Console
+        mProxySubSheet = new VeilProxySubscriptionSheet(this, mController);
+        attachModalSheet(mProxySubSheet);
 
         // 8. Model Provider Configuration
         mProviderConfigSheet = new ModelProviderConfigSheet(
@@ -1052,6 +1082,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 if (mVeilContainerSheet != null) {
                     mVeilContainerSheet.renderContent();
                     mOverlayStack.openRootModal(mVeilContainerSheet);
+                }
+            }
+
+            @Override
+            public void onOpenProxySubscriptions() {
+                if (mProxySubSheet != null) {
+                    mProxySubSheet.prepareBrowseMode();
+                    mOverlayStack.openRootModal(mProxySubSheet);
                 }
             }
 
@@ -1878,7 +1916,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
         AcidBottomSheetView[] allSheets = new AcidBottomSheetView[]{
             mSettingsSheet, mAboutSheet, mMcpSheet, mAdBlockSheet, mStealthSheet,
-            mVeilContainerSheet, mCookieKeepAliveSheet, mUserscriptSheet, mSkillSheet, mBookmarksHistorySheet,
+            mVeilContainerSheet, mCookieKeepAliveSheet, mProxySubSheet, mUserscriptSheet, mSkillSheet, mBookmarksHistorySheet,
             mDownloadsSheet, mDownloadConfirmSheet, mSessionsSheet,
             mModelSelectorSheet, mProviderConfigSheet
         };
@@ -3329,6 +3367,9 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
         if (mCookieKeepAliveSheet != null) {
             mCookieKeepAliveSheet.detach();
+        }
+        if (mProxySubSheet != null) {
+            mProxySubSheet.detach();
         }
         if (mDataStore != null) {
             mDataStore.setOnSettingsChangedListener(null);

@@ -23,6 +23,7 @@
         android:hardwareAccelerated="true"
         android:largeHeap="true"
         android:allowBackup="false"
+        android:extractNativeLibs="true"
         android:hasCode="true">
 
         <provider

@@ -111,6 +111,8 @@ public final class VeilProxyManager {
     private final Object mPendingLock = new Object();
     private final List<PendingCallback> mPendingCallbacks = new ArrayList<PendingCallback>();
     private volatile boolean mShutDown = false;
+    private volatile VeilProxySubscriptionManager mSubManager = null;
+    private volatile VeilMihomoEngine mMihomoEngine = null;
     private volatile String mActiveContainerId = VeilContainerManager.DEFAULT_CONTAINER_ID;
     private volatile String mActiveLabel = VeilContainerManager.DEFAULT_CONTAINER_LABEL;
     private volatile String mActiveSignature = DIRECT_SIGNATURE;
@@ -170,6 +172,14 @@ public final class VeilProxyManager {
         mProxySupported = supported;
     }
 
+    public void setSubscriptionRuntime(
+        VeilProxySubscriptionManager subManager,
+        VeilMihomoEngine mihomoEngine
+    ) {
+        mSubManager = subManager;
+        mMihomoEngine = mihomoEngine;
+    }
+
     public boolean isProxySupported() {
         return mProxySupported;
     }
@@ -208,10 +218,26 @@ public final class VeilProxyManager {
 
     public boolean matchesActiveSignature(String proxyUrl) {
         if (mSwitching) return false;
-        return mActiveSignature.equals(signatureForUrl(proxyUrl));
+        return mActiveSignature.equals(resolveSignature(proxyUrl));
+    }
+
+    public String resolveSignature(String proxyUrl) {
+        if (VeilProxySubscriptionManager.isVeilNodeUri(proxyUrl)) {
+            String nodeId = VeilProxySubscriptionManager.extractNodeId(proxyUrl);
+            VeilProxySubscriptionManager sm = mSubManager;
+            VeilProxySubscriptionManager.ProxyNode node = sm != null ? sm.getNode(nodeId) : null;
+            if (node == null) return DIRECT_SIGNATURE;
+            if (node.isDirectTunnelSupported()) return "VEIL_NODE:" + node.id;
+            return "VEIL_NODE:" + node.id + ":"
+                + (node.clashYamlBlock != null ? node.clashYamlBlock.hashCode() : 0);
+        }
+        return signatureForUrl(proxyUrl);
     }
 
     public static String signatureForUrl(String proxyUrl) {
+        if (VeilProxySubscriptionManager.isVeilNodeUri(proxyUrl)) {
+            return "VEIL_NODE:" + VeilProxySubscriptionManager.extractNodeId(proxyUrl);
+        }
         VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(proxyUrl);
         return ep != null ? ep.signature() : DIRECT_SIGNATURE;
     }
@@ -246,22 +272,68 @@ public final class VeilProxyManager {
         final String cId = container != null ? container.id : VeilContainerManager.DEFAULT_CONTAINER_ID;
         final String cLabel = container != null ? container.label : VeilContainerManager.DEFAULT_CONTAINER_LABEL;
         final String rawProxy = container != null ? container.proxyUrl : "";
-        final VeilProxyTunnel.ProxyEndpoint endpoint = VeilProxyTunnel.ProxyEndpoint.parse(rawProxy);
-        final boolean wantProxy = endpoint != null;
-        final boolean invalidNonEmptyProxy = !wantProxy && rawProxy != null
-            && !rawProxy.trim().isEmpty()
-            && !"direct".equalsIgnoreCase(rawProxy.trim());
-        final String targetSig = wantProxy ? endpoint.signature() : DIRECT_SIGNATURE;
-        final String targetMasked = wantProxy ? endpoint.toMaskedDisplay() : "";
+        final boolean isNodeUri = VeilProxySubscriptionManager.isVeilNodeUri(rawProxy);
+        final VeilProxySubscriptionManager.ProxyNode resolvedNode;
+        final VeilProxyTunnel.ProxyEndpoint endpoint;
+        final boolean wantMihomo;
+        final boolean wantProxy;
+        final boolean invalidNonEmptyProxy;
+        final String targetSig;
+        final String targetMasked;
+
+        if (isNodeUri) {
+            String nodeId = VeilProxySubscriptionManager.extractNodeId(rawProxy);
+            VeilProxySubscriptionManager sm = mSubManager;
+            resolvedNode = sm != null ? sm.getNode(nodeId) : null;
+            if (resolvedNode == null) {
+                endpoint = null;
+                wantMihomo = false;
+                wantProxy = false;
+                invalidNonEmptyProxy = true;
+                targetSig = DIRECT_SIGNATURE;
+                targetMasked = "";
+            } else if (resolvedNode.isDirectTunnelSupported()) {
+                endpoint = VeilProxyTunnel.ProxyEndpoint.parse(resolvedNode.rawProxyUrl);
+                wantMihomo = false;
+                wantProxy = endpoint != null;
+                invalidNonEmptyProxy = !wantProxy;
+                targetSig = wantProxy ? ("VEIL_NODE:" + resolvedNode.id) : DIRECT_SIGNATURE;
+                targetMasked = wantProxy ? resolvedNode.toFriendlyDisplay() : "";
+            } else {
+                endpoint = null;
+                wantMihomo = true;
+                wantProxy = true;
+                invalidNonEmptyProxy = false;
+                targetSig = "VEIL_NODE:" + resolvedNode.id + ":"
+                    + (resolvedNode.clashYamlBlock != null ? resolvedNode.clashYamlBlock.hashCode() : 0);
+                targetMasked = resolvedNode.toFriendlyDisplay();
+            }
+        } else {
+            resolvedNode = null;
+            endpoint = VeilProxyTunnel.ProxyEndpoint.parse(rawProxy);
+            wantMihomo = false;
+            wantProxy = endpoint != null;
+            invalidNonEmptyProxy = !wantProxy && rawProxy != null
+                && !rawProxy.trim().isEmpty()
+                && !"direct".equalsIgnoreCase(rawProxy.trim());
+            targetSig = wantProxy ? endpoint.signature() : DIRECT_SIGNATURE;
+            targetMasked = wantProxy ? endpoint.toMaskedDisplay() : "";
+        }
 
         VeilProxyTunnel curTunnel = mActiveTunnel;
-        if (!mSwitching
-            && targetSig.equals(mActiveSignature)
-            && (!wantProxy || (curTunnel != null && curTunnel.isOpen() && mActiveLocalPort > 0))) {
+        VeilMihomoEngine mihomo = mMihomoEngine;
+        boolean currentBackendAlive = !wantProxy
+            || (wantMihomo
+                ? (mihomo != null && mihomo.isActiveRunning()
+                    && mActiveLocalPort > 0 && mActiveLocalPort == mihomo.getActivePort())
+                : (curTunnel != null && curTunnel.isOpen() && mActiveLocalPort > 0));
+        if (!mSwitching && targetSig.equals(mActiveSignature) && currentBackendAlive) {
             mActiveContainerId = cId;
             mActiveLabel = cLabel;
             mActiveMaskedDisplay = targetMasked;
-            mLastError = invalidNonEmptyProxy ? "代理地址格式无效，已回退直连" : "";
+            mLastError = invalidNonEmptyProxy
+                ? (isNodeUri ? "订阅节点不存在，已回退直连" : "代理地址格式无效，已回退直连")
+                : "";
             syncTabsFreezeState(tabs, containerManager);
             notifyChanged();
             if (cb != null) mMainExecutor.execute(cb::runOnce);
@@ -280,7 +352,9 @@ public final class VeilProxyManager {
             mPendingCallbacks.clear();
             gen = ++mSwitchGen;
             mSwitching = true;
-            mLastError = invalidNonEmptyProxy ? "代理地址格式无效，已回退直连" : "";
+            mLastError = invalidNonEmptyProxy
+                ? (isNodeUri ? "订阅节点不存在，已回退直连" : "代理地址格式无效，已回退直连")
+                : "";
             if (cb != null) mPendingCallbacks.add(cb);
         }
         if (superseded != null) {
@@ -313,16 +387,29 @@ public final class VeilProxyManager {
                     @Override
                     public void run() {
                         final VeilProxyTunnel newTunnel;
+                        final int targetLocalPort;
                         try {
-                            newTunnel = new VeilProxyTunnel(endpoint);
+                            if (wantMihomo) {
+                                VeilMihomoEngine engine = mMihomoEngine;
+                                if (engine == null) {
+                                    throw new IOException("Mihomo 引擎未初始化");
+                                }
+                                targetLocalPort = engine.startOrUpdateActive(resolvedNode);
+                                newTunnel = null;
+                            } else {
+                                stopMihomoQuietly();
+                                newTunnel = new VeilProxyTunnel(endpoint);
+                                targetLocalPort = newTunnel.getPort();
+                            }
                         } catch (Throwable t) {
-                            Log.w(TAG, "Failed to start local proxy tunnel", t);
+                            Log.w(TAG, "Failed to start local proxy backend", t);
                             postMain(new Runnable() {
                                 @Override
                                 public void run() {
                                     if (!mShutDown && gen == mSwitchGen) {
                                         mSwitching = false;
-                                        mLastError = "启动本地代理隧道失败: " + describeThrowable(t);
+                                        mLastError = (wantMihomo ? "启动 Mihomo 节点失败: " : "启动本地代理隧道失败: ")
+                                            + describeThrowable(t);
                                         syncTabsFreezeState(tabs, containerManager);
                                         notifyChanged();
                                     }
@@ -340,7 +427,7 @@ public final class VeilProxyManager {
                                     return;
                                 }
                                 try {
-                                    ProxyConfig cfg = buildWebViewProxyConfig(newTunnel.getPort());
+                                    ProxyConfig cfg = buildWebViewProxyConfig(targetLocalPort);
                                     ProxyController.getInstance().setProxyOverride(cfg, mMainExecutor, new Runnable() {
                                         @Override
                                         public void run() {
@@ -355,7 +442,7 @@ public final class VeilProxyManager {
                                             mActiveLabel = cLabel;
                                             mActiveSignature = targetSig;
                                             mActiveMaskedDisplay = targetMasked;
-                                            mActiveLocalPort = newTunnel.getPort();
+                                            mActiveLocalPort = targetLocalPort;
                                             mSwitching = false;
                                             mLastError = "";
                                             if (oldTunnel != null && oldTunnel != newTunnel) {
@@ -402,6 +489,7 @@ public final class VeilProxyManager {
                     mActiveLocalPort = 0;
                     mSwitching = false;
                     if (oldTunnel != null) closeTunnelBg(oldTunnel);
+                    stopMihomoBg();
                     syncTabsFreezeState(tabs, containerManager);
                     notifyChanged();
                 }
@@ -425,6 +513,7 @@ public final class VeilProxyManager {
                         mActiveLocalPort = 0;
                         mSwitching = false;
                         if (oldTunnel != null) closeTunnelBg(oldTunnel);
+                        stopMihomoBg();
                         syncTabsFreezeState(tabs, containerManager);
                         notifyChanged();
                         finishCallback(cb);
@@ -442,6 +531,7 @@ public final class VeilProxyManager {
                     mActiveLocalPort = 0;
                     mSwitching = false;
                     if (oldTunnel != null) closeTunnelBg(oldTunnel);
+                    stopMihomoBg();
                     syncTabsFreezeState(tabs, containerManager);
                     notifyChanged();
                 }
@@ -456,6 +546,45 @@ public final class VeilProxyManager {
      */
     public void testProxyAsync(final String proxyUrl, final TestCallback callback) {
         if (callback == null) return;
+        if (VeilProxySubscriptionManager.isVeilNodeUri(proxyUrl)) {
+            final String nodeId = VeilProxySubscriptionManager.extractNodeId(proxyUrl);
+            final VeilProxySubscriptionManager sm = mSubManager;
+            final VeilProxySubscriptionManager.ProxyNode node = sm != null ? sm.getNode(nodeId) : null;
+            if (node == null) {
+                postMain(new Runnable() {
+                    @Override
+                    public void run() {
+                        callback.onResult(new TestResult(false, 0, 0L, "", "", "", "订阅节点不存在"));
+                    }
+                });
+                return;
+            }
+            try {
+                mBgExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final TestResult result = VeilNodeProbeManager.probeNodeAsProxyTestSync(node, mMihomoEngine);
+                        if (sm != null) {
+                            sm.updateSingleNodeProbeResult(node);
+                        }
+                        postMain(new Runnable() {
+                            @Override
+                            public void run() {
+                                callback.onResult(result);
+                            }
+                        });
+                    }
+                });
+            } catch (RejectedExecutionException rex) {
+                postMain(new Runnable() {
+                    @Override
+                    public void run() {
+                        callback.onResult(new TestResult(false, 0, 0L, "", "", "", "代理管理器已关闭"));
+                    }
+                });
+            }
+            return;
+        }
         final VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(proxyUrl);
         if (ep == null) {
             postMain(new Runnable() {
@@ -639,6 +768,28 @@ public final class VeilProxyManager {
         }
     }
 
+    private void stopMihomoQuietly() {
+        VeilMihomoEngine eng = mMihomoEngine;
+        if (eng != null) {
+            try { eng.stopActive(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void stopMihomoBg() {
+        final VeilMihomoEngine eng = mMihomoEngine;
+        if (eng == null) return;
+        try {
+            mBgExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try { eng.stopActive(); } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {
+            try { eng.stopActive(); } catch (Throwable ignored2) {}
+        }
+    }
+
     private void closeTunnelBg(final VeilProxyTunnel t) {
         if (t == null) return;
         try {
@@ -705,6 +856,10 @@ public final class VeilProxyManager {
                 }
                 if (t != null) {
                     closeTunnelBg(t);
+                }
+                VeilMihomoEngine eng = mMihomoEngine;
+                if (eng != null) {
+                    try { eng.destroy(); } catch (Throwable ignored) {}
                 }
                 try {
                     mBgExecutor.shutdown();

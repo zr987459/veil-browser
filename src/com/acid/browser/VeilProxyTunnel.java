@@ -93,6 +93,20 @@ public final class VeilProxyTunnel implements AutoCloseable {
             return type + "://" + hostPort;
         }
 
+        public static final String NODE_URI_PREFIX = "veil-node://";
+
+        public static boolean isVeilNodeUri(String raw) {
+            return raw != null && raw.trim().toLowerCase(Locale.ROOT).startsWith(NODE_URI_PREFIX);
+        }
+
+        public static String formatMaskedDisplay(String raw) {
+            if (isVeilNodeUri(raw)) {
+                return VeilProxySubscriptionManager.resolveMaskedDisplay(raw);
+            }
+            ProxyEndpoint ep = parse(raw);
+            return ep != null ? ep.toMaskedDisplay() : "***";
+        }
+
         /**
          * Parses an upstream proxy URL such as:
          * <ul>

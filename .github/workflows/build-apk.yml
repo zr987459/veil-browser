@@ -55,6 +55,17 @@ jobs:
           chmod +x scripts/fetch-deps.sh
           ./scripts/fetch-deps.sh
 
+      - name: Cache Mihomo ARM64 native core (v1.19.34)
+        uses: actions/cache@v4
+        with:
+          path: native-libs/arm64-v8a/libmihomo.so
+          key: veil-mihomo-v1.19.34-${{ hashFiles('scripts/fetch-mihomo.sh') }}
+
+      - name: Fetch Mihomo ARM64 native core
+        run: |
+          chmod +x scripts/fetch-mihomo.sh
+          ./scripts/fetch-mihomo.sh
+
       - name: Prepare signing keystore (release secret or debug fallback)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -99,6 +110,10 @@ jobs:
 
           echo "$BADGING" | grep -q "package: name='com.ziro.veil'"
           echo "$BADGING" | grep -q "application-label:'Veil'"
+
+          echo "=== Verify Mihomo native lib & extractNativeLibs ==="
+          unzip -l build/Veil-browser.apk | grep "lib/arm64-v8a/libmihomo.so"
+          "$AAPT" dump xmltree build/Veil-browser.apk AndroidManifest.xml | grep -q "extractNativeLibs.*=.*true\|extractNativeLibs.*0xffffffff"
 
           echo "=== apksigner verify ==="
           "$APKSIGNER" verify --verbose --print-certs build/Veil-browser.apk

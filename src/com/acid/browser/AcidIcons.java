@@ -87,6 +87,7 @@ public class AcidIcons {
     public static final int ICON_CONTAINER = 54;      // 3D isometric multi-container cube
     public static final int ICON_COOKIE = 55;         // cookie with chocolate chips
     public static final int ICON_HEARTBEAT = 56;      // pulse / keep-alive heartbeat
+    public static final int ICON_PROXY_SUB = 57;      // proxy subscription / network node route
 
     /**
      * Parses a subset of SVG path data ("M x y L x y H x V y C x1 y1 x2 y2 x y Z")
@@ -656,6 +657,14 @@ public class AcidIcons {
             case ICON_HEARTBEAT:
                 // Pulse / heartbeat ECG line
                 p.addPath(parseSvgPath("M 2.5 12 H 6.8 L 9.6 5.2 L 13.8 18.8 L 16.8 12 H 21.5"));
+                break;
+
+            case ICON_PROXY_SUB:
+                // Connected routing nodes (proxy subscription & purity)
+                p.addCircle(12f, 5f, 2.2f, Path.Direction.CW);
+                p.addCircle(5.5f, 18f, 2.2f, Path.Direction.CW);
+                p.addCircle(18.5f, 18f, 2.2f, Path.Direction.CW);
+                p.addPath(parseSvgPath("M 10.9 6.9 L 6.6 16.1 M 13.1 6.9 L 17.4 16.1 M 7.8 18 H 16.2"));
                 break;
 
 

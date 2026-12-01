@@ -7,7 +7,7 @@
 ## 核心定位
 
 - **独立包名与并存能力**：通过 `aapt --rename-manifest-package com.ziro.veil` 与独立 `FileProvider` authority（`com.ziro.veil.fileprovider`），在不入侵改造原 Java 包结构的前提下与原版 Acid Browser 同机并存。
-- **极简轻量构建**：以 `compileSdk = android-34`（`minSdk = 24`、`targetSdk = 28`）构建，通过 `scripts/fetch-deps.sh` 按需从 Google Maven 缓存 `androidx.webkit:webkit:1.12.1` 及最小编译/运行依赖至 `.gitignore` 忽略的 `libs/cache/`，保持源码仓库零大体积二进制提交与 < 2MB 交付形态。
+- **极简轻量构建**：以 `compileSdk = android-34`（`minSdk = 24`、`targetSdk = 28`）构建，通过 `scripts/fetch-deps.sh` 按需从 Google Maven 缓存 `androidx.webkit:webkit:1.12.1` 及最小编译/运行依赖至 `.gitignore` 忽略的 `libs/cache/`，并通过 `scripts/fetch-mihomo.sh` 按需拉取 `MetaCubeX/mihomo v1.19.34` ARM64 原生内核至 `native-libs/arm64-v8a/libmihomo.so`（均不入库），保持源码仓库零大体积二进制提交与按需内置内核交付形态。
 - **云端 CI 签发**：全量编译、回归测试与永久正式 keystore 签名由 GitHub Actions 完成，保证多端升级签名一致性。
 
 ---
@@ -56,4 +56,9 @@
     - `VeilCookieManager` 严格通过 `VeilContainerManager.getCookieManagerForContainer(containerId)` 路由至对应容器隔离 `ProfileStore`（严禁非默认容器回退至全局 `CookieManager`），支持含 `HttpOnly` 的 Cookie Header 与 Cookie-Editor JSON 双向解析格式化、页面 `localStorage` 提取及应用私有 `veil_cookie_vault.json` 保险箱快照保存/还原。
     - `VeilKeepAliveManager` + `VeilKeepAliveService` 实现双层保活：Layer 1 在页面加载完成、标签切换与 `onPause`/`onStop` 对容器隔离 `CookieManager` 及时 `flush()`；Layer 2 按 `containerId × host` 规则（`veil_keepalive.json`，支持 `5/15/30/60` 分钟 ±15% 抖动）优先经对应容器 `VeilProxyTunnel` 发送轻量 GET 心跳（10s 超时、16KB 截断、≤3 跳同源重定向、`Set-Cookie` 写回隔离容器并检测 `401/403` 或登录跳转），并支持开关可控的低打扰前台常驻服务（关闭即 `stopSelf()`）。
     - `VeilCookieKeepAliveSheet` 收纳于底部菜单 `BrowserMenuSheet` 磁贴网格与账号胶囊长按快捷菜单，整合 Cookie 预览/导出/注入/保险箱与保活规则调度控制台。
+  - **内置 Mihomo 多协议代理订阅引擎与 IP 纯净度检测（Phase 3A.3 已落地）**：
+    - `scripts/fetch-mihomo.sh` 与 `build.sh` / CI 在构建期按需缓存并打包 `MetaCubeX/mihomo v1.19.34` ARM64 原生二进制至 `lib/arm64-v8a/libmihomo.so`（开启 `android:extractNativeLibs="true"`，仓库零二进制提交）。
+    - `VeilMihomoEngine` 采用按需最小化运行策略：纯直连与标准 `http://` / `socks5://` 节点零额外进程开销；仅在使用或探测 `vless`（含 Reality）、`vmess`、`trojan`、`ss`、`hysteria2`/`hy2`、`tuic` 等协议时生成极简 `config.yaml`（`log-level: silent`、`geodata-mode: false`、`dns: {enable: false}`、`find-process-mode: off`、严格绑定 `127.0.0.1`），支持单节点常驻实例及单进程最多 24 端口并发批测的 `BatchProbeSession`。
+    - `VeilProxySubscriptionManager` 持久化至 `veil_proxy_subscriptions.json`，支持 Clash/Mihomo YAML（flow 与 block 风格）、Base64 与明文 URI 列表解析、`clash.meta/v1.19.34` UA 拉取（支持直连或经当前活跃代理拉取）及 `Subscription-Userinfo` 流量/到期解析；`VeilNodeProbeManager` 通过节点实际本地端口完成 4 并发端到端延迟探测（`cp.cloudflare.com` / `gstatic` 204）与双源 IP 纯净度评分（`ipquery.io` 主通道 + `ip-api.com` 回退，0–100 分与原生住宅/移动/商宽/机房/高危分级）。
+    - 全链路统一以 `veil-node://<nodeId>` 路由，贯穿 `VeilProxyManager`、`VeilKeepAliveManager`（保活严格走对应节点隔离出口，禁止泄漏真实 IP）、`VeilContainerSheet`（一键选节点并自动对齐地区/时区指纹预设）与 `VeilProxySubscriptionSheet`（订阅胶囊、搜索排序、单/批量延迟与纯净度探测、导入导出及中英双语）。
   - **MCP / Bridge 自动化平替（Phase 4 规划）**：在现有 `HttpControlServer` + `agent_bridge.js` + `WebAutomationDriver` 基础上扩展容器路由参数（`containerId`）、多容器并发调度与抗风控事件派发，无缝对接外部 Agent 控制面。

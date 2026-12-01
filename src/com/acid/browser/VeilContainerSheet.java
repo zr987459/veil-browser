@@ -33,6 +33,8 @@ public class VeilContainerSheet extends AcidBottomSheetView {
 
     public interface OnContainerSheetActionListener {
         void onContainersChanged();
+        void onOpenProxySubscriptions();
+        void onPickProxyNode(String currentProxyUri, VeilProxySubscriptionSheet.OnNodeSelectedListener listener);
     }
 
     private final BrowserController mController;
@@ -176,7 +178,7 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                     container.addView(buildContainerCard(ctx, dark, c, isCurrent));
                 }
 
-                // 3. + New Container Button
+                // 3. + New Container & Proxy Subscriptions Buttons
                 LinearLayout addBtnRow = new LinearLayout(ctx);
                 addBtnRow.setOrientation(LinearLayout.HORIZONTAL);
                 addBtnRow.setPadding(0, AcidTheme.dp(ctx, 8), 0, AcidTheme.dp(ctx, 6));
@@ -187,8 +189,22 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                     }
                 });
                 addBtnRow.addView(btnNew, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                 ));
+
+                TextView btnSubs = buildActionButton(ctx, dark, AcidLocale.tr("订阅节点与纯净度"), accentColor, false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (mListener != null) {
+                            mListener.onOpenProxySubscriptions();
+                        }
+                    }
+                });
+                LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                );
+                subLp.leftMargin = AcidTheme.dp(ctx, 8);
+                addBtnRow.addView(btnSubs, subLp);
                 container.addView(addBtnRow);
             }
         });
@@ -369,6 +385,7 @@ public class VeilContainerSheet extends AcidBottomSheetView {
         final boolean[] draftKeep = new boolean[] {
             initialC == null || initialC.keep
         };
+        final boolean[] autoSyncPresetFromNode = new boolean[] { true };
         final String[] testResultText = new String[] { "" };
         final int[] testResultColor = new int[] { 0 };
 
@@ -494,8 +511,8 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                 ));
                 container.addView(rtcCard);
 
-                // 4. Upstream Proxy Configuration + Live 6s Test
-                container.addView(AcidWidgets.sectionHeader(ctx, dark, "独立代理隧道 (HTTP / SOCKS5 远程DNS)"));
+                // 4. Upstream Proxy Configuration + Subscription Node Picker + Live 6s Test
+                container.addView(AcidWidgets.sectionHeader(ctx, dark, "独立代理隧道 (HTTP / SOCKS5 / 订阅节点)"));
                 LinearLayout proxyCard = AcidWidgets.contentCard(ctx, dark);
 
                 final EditText etProxy = new EditText(ctx);
@@ -510,12 +527,42 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                 etProxy.setBackground(AcidTheme.pillBg(ctx, AcidTheme.formInputBg(dark), AcidTheme.border(dark), AcidTheme.RADIUS_CONTROL));
                 proxyCard.addView(etProxy);
 
+                if (VeilProxySubscriptionManager.isVeilNodeUri(draftProxy[0])) {
+                    TextView tvResolvedNode = new TextView(ctx);
+                    tvResolvedNode.setText(VeilProxySubscriptionManager.resolveMaskedDisplay(draftProxy[0]));
+                    tvResolvedNode.setTextColor(accentColor);
+                    tvResolvedNode.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+                    tvResolvedNode.setTypeface(Typeface.DEFAULT_BOLD);
+                    tvResolvedNode.setPadding(0, AcidTheme.dp(ctx, 6), 0, 0);
+                    proxyCard.addView(tvResolvedNode);
+                }
+
                 TextView tvProxyHint = new TextView(ctx);
-                tvProxyHint.setText(AcidLocale.tr("支持 http:// 与 socks5:// (可选账号密码)，留空即直连。本地端口 127.0.0.1/localhost 自动绕过。"));
+                tvProxyHint.setText(AcidLocale.tr("支持 http://、socks5:// 或通过下方按钮选择订阅节点，留空即直连。"));
                 tvProxyHint.setTextColor(mutedColor);
                 tvProxyHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
                 tvProxyHint.setPadding(0, AcidTheme.dp(ctx, 6), 0, AcidTheme.dp(ctx, 8));
                 proxyCard.addView(tvProxyHint);
+
+                LinearLayout syncRowWrap = new LinearLayout(ctx);
+                syncRowWrap.setOrientation(LinearLayout.VERTICAL);
+                syncRowWrap.setPadding(0, 0, 0, AcidTheme.dp(ctx, 8));
+                syncRowWrap.addView(AcidWidgets.switchRow(
+                    ctx,
+                    dark,
+                    AcidIcons.ICON_PROXY_SUB,
+                    accentColor,
+                    "自动同步节点地区指纹预设",
+                    "匹配已探测出口国家/时区，避免 IP 与指纹地区错位",
+                    autoSyncPresetFromNode[0],
+                    new AcidWidgets.OnToggleListener() {
+                        @Override
+                        public void onToggle(boolean isChecked) {
+                            autoSyncPresetFromNode[0] = isChecked;
+                        }
+                    }
+                ));
+                proxyCard.addView(syncRowWrap);
 
                 final TextView tvTestStatus = new TextView(ctx);
                 tvTestStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
@@ -529,6 +576,39 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                 }
                 proxyCard.addView(tvTestStatus);
 
+                TextView btnPickNode = buildActionButton(ctx, dark, AcidLocale.tr("从订阅选择节点"), accentColor, false, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        draftLabel[0] = etLabel.getText() != null ? etLabel.getText().toString() : "";
+                        final String curRaw = etProxy.getText() != null ? etProxy.getText().toString().trim() : "";
+                        draftProxy[0] = curRaw;
+                        if (mListener != null) {
+                            mListener.onPickProxyNode(curRaw, new VeilProxySubscriptionSheet.OnNodeSelectedListener() {
+                                @Override
+                                public void onNodeSelected(VeilProxySubscriptionManager.ProxyNode node) {
+                                    if (node == null) return;
+                                    draftProxy[0] = node.toVeilNodeUri();
+                                    if (autoSyncPresetFromNode[0]) {
+                                        String presetId = VeilNodeProbeManager.suggestPresetForCountry(
+                                            node.countryCode, node.timezone
+                                        );
+                                        if (presetId != null) {
+                                            draftProfile[0] = VeilContainerEnv.switchPreset(draftProfile[0], presetId);
+                                            AcidFeedback.info(ctx, AcidLocale.tr("已同步指纹预设: ") + presetId.toUpperCase(Locale.ROOT));
+                                        }
+                                    }
+                                    refreshActivePage();
+                                }
+                            });
+                        }
+                    }
+                });
+                LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                pickLp.bottomMargin = AcidTheme.dp(ctx, 8);
+                proxyCard.addView(btnPickNode, pickLp);
+
                 LinearLayout proxyBtns = new LinearLayout(ctx);
                 proxyBtns.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -537,8 +617,9 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                     public void onClick(View v) {
                         String raw = etProxy.getText() != null ? etProxy.getText().toString().trim() : "";
                         draftProxy[0] = raw;
-                        VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(raw);
-                        if (ep == null) {
+                        boolean validInput = VeilProxySubscriptionManager.isVeilNodeUri(raw)
+                            || VeilProxyTunnel.ProxyEndpoint.parse(raw) != null;
+                        if (!validInput) {
                             testResultText[0] = AcidLocale.tr("代理格式无效，请填写 http:// 或 socks5://host:port");
                             testResultColor[0] = AcidTheme.COLOR_RED;
                             tvTestStatus.setText(testResultText[0]);
@@ -630,6 +711,7 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                             String label = etLabel.getText() != null ? etLabel.getText().toString().trim() : "";
                             String rawProxy = etProxy.getText() != null ? etProxy.getText().toString().trim() : "";
                             if (!rawProxy.isEmpty() && !"direct".equalsIgnoreCase(rawProxy)
+                                && !VeilProxySubscriptionManager.isVeilNodeUri(rawProxy)
                                 && VeilProxyTunnel.ProxyEndpoint.parse(rawProxy) == null) {
                                 AcidFeedback.error(ctx, AcidLocale.tr("代理地址格式无效，请修正或清空"));
                                 return;

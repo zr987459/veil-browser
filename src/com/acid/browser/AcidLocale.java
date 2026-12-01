@@ -1723,5 +1723,92 @@ public final class AcidLocale {
         EN_MAP.put("立即测试保活", "Run Now");
         EN_MAP.put("正在发送保活心跳...", "Sending keep-alive heartbeat...");
         EN_MAP.put("已删除保活规则", "Keep-alive rule deleted");
+
+        // Phase 3A.3: Proxy Subscriptions, Mihomo Runtime & IP Purity
+        EN_MAP.put("代理订阅", "Subscriptions");
+        EN_MAP.put("代理订阅与节点纯净度", "Proxy Subscriptions & Purity");
+        EN_MAP.put("选择代理节点", "Select Proxy Node");
+        EN_MAP.put("订阅节点与纯净度", "Node Subscriptions & Purity");
+        EN_MAP.put("从订阅选择节点", "Pick from Subscription");
+        EN_MAP.put("自动同步节点地区指纹预设", "Auto-sync region fingerprint preset from node");
+        EN_MAP.put("匹配已探测出口国家/时区，避免 IP 与指纹地区错位",
+            "Aligns locale/timezone preset with the node's probed exit region");
+        EN_MAP.put("已同步指纹预设: ", "Synced fingerprint preset: ");
+        EN_MAP.put("Mihomo 内核 v1.19.34", "Mihomo Core v1.19.34");
+        EN_MAP.put("内核就绪", "Core Ready");
+        EN_MAP.put("仅 HTTP/SOCKS5", "HTTP/SOCKS5 Only");
+        EN_MAP.put("当前容器: 直连 (无订阅节点)", "Active Container: Direct (No node)");
+        EN_MAP.put("当前容器 (", "Active Container (");
+        EN_MAP.put("未检测到 libmihomo.so，VLESS/VMess/Trojan/SS/HY2/TUIC 将不可用，HTTP/SOCKS5 仍可直通。",
+            "libmihomo.so not found; VLESS/VMess/Trojan/SS/HY2/TUIC disabled, HTTP/SOCKS5 still supported.");
+        EN_MAP.put("全部节点", "All Nodes");
+        EN_MAP.put("+ 添加订阅", "+ Add Sub");
+        EN_MAP.put("异常: ", "Error: ");
+        EN_MAP.put("刷新订阅", "Refresh");
+        EN_MAP.put("代理刷新", "Proxy Refresh");
+        EN_MAP.put("删除订阅", "Delete Sub");
+        EN_MAP.put("搜索节点名 / 国家代码 / 协议 / ISP...", "Search name / country / protocol / ISP...");
+        EN_MAP.put("默认排序", "Default");
+        EN_MAP.put("延迟排序", "Latency");
+        EN_MAP.put("纯净度排序", "Purity");
+        EN_MAP.put("停止探测", "Stop Probe");
+        EN_MAP.put("批量测延迟", "Test Latency");
+        EN_MAP.put("批量测纯净度", "Test IP Purity");
+        EN_MAP.put("暂无节点。点击上方「+ 添加订阅」导入 Clash YAML、Base64 或单条代理链接。",
+            "No nodes yet. Tap [+ Add Sub] above to import Clash YAML, Base64, or proxy links.");
+        EN_MAP.put("未匹配到符合条件的节点。", "No matching nodes found.");
+        EN_MAP.put("超时", "Timeout");
+        EN_MAP.put("未测", "Untested");
+        EN_MAP.put("未检纯净", "Unchecked");
+        EN_MAP.put("原生住宅", "Residential");
+        EN_MAP.put("移动网络", "Mobile");
+        EN_MAP.put("较纯净/商宽", "Clean/ISP");
+        EN_MAP.put("机房IP", "Datacenter");
+        EN_MAP.put("高危脏IP", "High Risk");
+        EN_MAP.put("纯净", "Purity ");
+        EN_MAP.put("节点", "Node");
+        EN_MAP.put("订阅节点", "Sub Node");
+        EN_MAP.put("测纯净度", "Check Purity");
+        EN_MAP.put("已选中 (点击确认)", "Selected (Confirm)");
+        EN_MAP.put("选择此节点", "Select Node");
+        EN_MAP.put("当前已应用", "Active");
+        EN_MAP.put("应用到当前容器", "Use in Container");
+        EN_MAP.put("已切换当前容器代理为: ", "Active container proxy set to: ");
+        EN_MAP.put("正在探测节点: ", "Probing node: ");
+        EN_MAP.put("当前列表没有可探测的节点", "No nodes available to probe");
+        EN_MAP.put("正在批量检测 IP 纯净度: 0/", "Probing IP purity: 0/");
+        EN_MAP.put("正在批量测速: 0/", "Probing latency: 0/");
+        EN_MAP.put("探测进度: ", "Probe progress: ");
+        EN_MAP.put("正在拉取订阅: ", "Fetching subscription: ");
+        EN_MAP.put("订阅已更新: ", "Subscription updated: ");
+        EN_MAP.put(" 个节点", " nodes");
+        EN_MAP.put("确定删除订阅", "Delete subscription");
+        EN_MAP.put("及其全部节点？", "and all its nodes?");
+        EN_MAP.put("已删除订阅", "Subscription deleted");
+        EN_MAP.put("导入代理订阅", "Import Proxy Subscription");
+        EN_MAP.put("订阅链接", "Subscription URL");
+        EN_MAP.put("粘贴节点 / YAML", "Paste Links / YAML");
+        EN_MAP.put("订阅名称 (可选)", "Subscription Name (Optional)");
+        EN_MAP.put("例如: 自建机场 / 住宅专线", "e.g. Private Pool / Residential");
+        EN_MAP.put("订阅地址 (Clash / Base64 / URI)", "Subscription URL (Clash / Base64 / URI)");
+        EN_MAP.put("通过当前容器代理拉取订阅", "Fetch via active container proxy");
+        EN_MAP.put("适用于被屏蔽或需代理访问的机场订阅链接",
+            "Useful when the subscription endpoint requires proxy access");
+        EN_MAP.put("拉取并解析节点", "Fetch & Parse Nodes");
+        EN_MAP.put("请输入订阅链接", "Please enter a subscription URL");
+        EN_MAP.put("正在拉取订阅...", "Fetching subscription...");
+        EN_MAP.put("成功导入 ", "Imported ");
+        EN_MAP.put("粘贴 Clash YAML / Base64 / 代理链接", "Paste Clash YAML / Base64 / Proxy Links");
+        EN_MAP.put("解析并导入节点", "Parse & Import Nodes");
+        EN_MAP.put("请粘贴节点内容", "Please paste node content");
+        EN_MAP.put("余 ", "Left ");
+        EN_MAP.put("已过期", "Expired");
+        EN_MAP.put("今日到期", "Expires today");
+        EN_MAP.put("天后到期", "d left");
+        EN_MAP.put("已取消探测 (已完成 ", "Probe cancelled (completed ");
+        EN_MAP.put("探测完成: ", "Probe done: ");
+        EN_MAP.put(" 个节点可用", " nodes reachable");
+        EN_MAP.put("支持 http://、socks5:// 或通过下方按钮选择订阅节点，留空即直连。",
+            "Supports http://, socks5://, or subscription nodes via picker below. Empty = direct.");
     }
 }

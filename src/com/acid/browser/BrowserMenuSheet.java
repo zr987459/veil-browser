@@ -50,6 +50,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         void onOpenAdBlock();
         void onOpenStealth();
         void onOpenContainers();
+        void onOpenProxySubscriptions();
         void onOpenCookieKeepAlive();
         void onOpenSettings();
         void onToggleFullscreenMode();
@@ -493,6 +494,9 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         }));
         list.add(TileSpec.routeWithStatus(AcidIcons.ICON_CONTAINER, "容器隔离", mContainerState, new Runnable() {
             @Override public void run() { if (listener != null) listener.onOpenContainers(); }
+        }));
+        list.add(TileSpec.route(AcidIcons.ICON_PROXY_SUB, "代理订阅", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenProxySubscriptions(); }
         }));
         list.add(TileSpec.route(AcidIcons.ICON_COOKIE, "Cookie 与保活", new Runnable() {
             @Override public void run() { if (listener != null) listener.onOpenCookieKeepAlive(); }

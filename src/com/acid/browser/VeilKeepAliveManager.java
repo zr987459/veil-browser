@@ -177,6 +177,8 @@ public final class VeilKeepAliveManager {
     private final File mConfigFile;
     private final VeilContainerManager mContainerManager;
     private final VeilProxyManager mProxyManager;
+    private volatile VeilProxySubscriptionManager mSubManager;
+    private volatile VeilMihomoEngine mMihomoEngine;
     private final Handler mMainHandler;
     private final Object mLock = new Object();
     private final List<KeepAliveRule> mRules = new ArrayList<KeepAliveRule>();
@@ -242,6 +244,14 @@ public final class VeilKeepAliveManager {
         loadConfig();
         startTimerLoop();
         syncForegroundServiceIfContextAvailable();
+    }
+
+    public void setSubscriptionRuntime(
+        VeilProxySubscriptionManager subManager,
+        VeilMihomoEngine mihomoEngine
+    ) {
+        mSubManager = subManager;
+        mMihomoEngine = mihomoEngine;
     }
 
     // ------------------------------------------------------------------ Pure Static Helpers
@@ -794,18 +804,10 @@ public final class VeilKeepAliveManager {
         String acceptLang = prof != null ? prof.acceptLanguage : "";
 
         VeilProxyTunnel tempTunnel = null;
+        VeilMihomoEngine.BatchProbeSession tempMihomoSession = null;
         Proxy proxyToUse = Proxy.NO_PROXY;
         try {
             if (container != null && container.hasProxy()) {
-                VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(container.proxyUrl);
-                if (ep == null) {
-                    HttpKeepAliveResult fail = new HttpKeepAliveResult(
-                        false, 0, rule.url, Collections.<String>emptyList(), false,
-                        "代理配置无效，已中止以防真实 IP 泄漏", "Invalid container proxy"
-                    );
-                    recordRuleOutcome(rule.id, rule.intervalMinutes, fail);
-                    return fail;
-                }
                 if (mProxyManager != null
                     && !mProxyManager.isSwitching()
                     && mProxyManager.matchesActiveSignature(container.proxyUrl)
@@ -814,7 +816,78 @@ public final class VeilKeepAliveManager {
                         Proxy.Type.HTTP,
                         new InetSocketAddress("127.0.0.1", mProxyManager.getActiveLocalPort())
                     );
+                } else if (VeilProxySubscriptionManager.isVeilNodeUri(container.proxyUrl)) {
+                    String nodeId = VeilProxySubscriptionManager.extractNodeId(container.proxyUrl);
+                    VeilProxySubscriptionManager sm = mSubManager;
+                    VeilProxySubscriptionManager.ProxyNode node = sm != null ? sm.getNode(nodeId) : null;
+                    if (node == null) {
+                        HttpKeepAliveResult fail = new HttpKeepAliveResult(
+                            false, 0, rule.url, Collections.<String>emptyList(), false,
+                            "订阅节点不存在，已中止以防真实 IP 泄漏", "Missing veil-node " + nodeId
+                        );
+                        recordRuleOutcome(rule.id, rule.intervalMinutes, fail);
+                        return fail;
+                    }
+                    if (node.isDirectTunnelSupported()) {
+                        VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(node.rawProxyUrl);
+                        if (ep == null) {
+                            HttpKeepAliveResult fail = new HttpKeepAliveResult(
+                                false, 0, rule.url, Collections.<String>emptyList(), false,
+                                "订阅节点配置无效，已中止以防真实 IP 泄漏", "Invalid direct node"
+                            );
+                            recordRuleOutcome(rule.id, rule.intervalMinutes, fail);
+                            return fail;
+                        }
+                        try {
+                            tempTunnel = new VeilProxyTunnel(ep);
+                            proxyToUse = new Proxy(
+                                Proxy.Type.HTTP,
+                                new InetSocketAddress("127.0.0.1", tempTunnel.getPort())
+                            );
+                        } catch (IOException ioe) {
+                            HttpKeepAliveResult fail = new HttpKeepAliveResult(
+                                false, 0, rule.url, Collections.<String>emptyList(), false,
+                                "代理隧道启动失败，已中止保活: " + describeThrowable(ioe), describeThrowable(ioe)
+                            );
+                            recordRuleOutcome(rule.id, rule.intervalMinutes, fail);
+                            return fail;
+                        }
+                    } else {
+                        VeilMihomoEngine eng = mMihomoEngine;
+                        if (eng == null || !eng.isBinaryAvailable()) {
+                            HttpKeepAliveResult fail = new HttpKeepAliveResult(
+                                false, 0, rule.url, Collections.<String>emptyList(), false,
+                                "Mihomo 内核不可用，已中止以防真实 IP 泄漏", "Mihomo unavailable"
+                            );
+                            recordRuleOutcome(rule.id, rule.intervalMinutes, fail);
+                            return fail;
+                        }
+                        try {
+                            tempMihomoSession = eng.startBatchProbeSession(Collections.singletonList(node));
+                            int localPort = tempMihomoSession.getPortForNode(node.id);
+                            proxyToUse = new Proxy(
+                                Proxy.Type.HTTP,
+                                new InetSocketAddress("127.0.0.1", localPort)
+                            );
+                        } catch (IOException ioe) {
+                            HttpKeepAliveResult fail = new HttpKeepAliveResult(
+                                false, 0, rule.url, Collections.<String>emptyList(), false,
+                                "Mihomo 代理启动失败，已中止保活: " + describeThrowable(ioe), describeThrowable(ioe)
+                            );
+                            recordRuleOutcome(rule.id, rule.intervalMinutes, fail);
+                            return fail;
+                        }
+                    }
                 } else {
+                    VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(container.proxyUrl);
+                    if (ep == null) {
+                        HttpKeepAliveResult fail = new HttpKeepAliveResult(
+                            false, 0, rule.url, Collections.<String>emptyList(), false,
+                            "代理配置无效，已中止以防真实 IP 泄漏", "Invalid container proxy"
+                        );
+                        recordRuleOutcome(rule.id, rule.intervalMinutes, fail);
+                        return fail;
+                    }
                     try {
                         tempTunnel = new VeilProxyTunnel(ep);
                         proxyToUse = new Proxy(
@@ -848,6 +921,9 @@ public final class VeilKeepAliveManager {
             recordRuleOutcome(rule.id, rule.intervalMinutes, result);
             return result;
         } finally {
+            if (tempMihomoSession != null) {
+                tempMihomoSession.close();
+            }
             if (tempTunnel != null) {
                 tempTunnel.close();
             }

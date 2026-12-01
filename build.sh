@@ -153,6 +153,19 @@ for a in $(find assets -type f); do
     "$AAPT" add "build/apk/unaligned.apk" "$a"
 done
 
+MIHOMO_SO="${MIHOMO_SO:-$SCRIPT_DIR/native-libs/arm64-v8a/libmihomo.so}"
+if [ "${SKIP_MIHOMO:-0}" != "1" ] && [ ! -f "$MIHOMO_SO" ] && [ -x "$SCRIPT_DIR/scripts/fetch-mihomo.sh" ]; then
+    "$SCRIPT_DIR/scripts/fetch-mihomo.sh"
+fi
+if [ -f "$MIHOMO_SO" ]; then
+    echo "[Veil-browser] 4b. Packaging Mihomo ARM64 native core (lib/arm64-v8a/libmihomo.so)..."
+    mkdir -p build/native/lib/arm64-v8a
+    cp "$MIHOMO_SO" build/native/lib/arm64-v8a/libmihomo.so
+    cd build/native
+    "$AAPT" add "$SCRIPT_DIR/build/apk/unaligned.apk" "lib/arm64-v8a/libmihomo.so"
+    cd "$SCRIPT_DIR"
+fi
+
 echo "[Veil-browser] 5. Zipaligning APK to 4-byte boundary..."
 "$ZIPALIGN" -p -f 4 "build/apk/unaligned.apk" "build/apk/aligned.apk"
 
@@ -171,6 +184,13 @@ fi
     --key-pass "pass:$KEY_PASS" \
     --out "$APK_OUT" \
     "build/apk/aligned.apk"
+
+if [ -f "$MIHOMO_SO" ]; then
+    if ! unzip -l "$APK_OUT" | grep -q "lib/arm64-v8a/libmihomo.so"; then
+        echo "[Veil-browser] ERROR: lib/arm64-v8a/libmihomo.so missing from signed APK $APK_OUT" >&2
+        exit 1
+    fi
+fi
 
 echo "[Veil-browser] Build successful: $APK_OUT"
 ls -lh "$APK_OUT"

@@ -101,6 +101,11 @@
     <string name="cookie_tab_keepalive">登录态保活</string>
     <string name="keepalive_bg_service">后台锁屏持续保活</string>
 
+    <!-- Veil Phase 3A.3: Proxy Subscriptions & IP Purity -->
+    <string name="menu_proxy_subscriptions">代理订阅</string>
+    <string name="proxy_sub_title">代理订阅与节点纯净度</string>
+    <string name="proxy_sub_pick_node">从订阅选择节点</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">确定</string>
     <string name="action_cancel">取消</string>

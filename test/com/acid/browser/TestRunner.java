@@ -248,6 +248,11 @@ public final class TestRunner {
             @Override public void execute() throws Exception { testPhase3a2AccountBarCookieAndKeepAlive(); }
         });
 
+        // 39. Phase 3A.3: Built-in Mihomo Runtime, Multi-Format Subscriptions, IP Purity Scoring & veil-node:// Routing
+        run("39. Phase 3A.3: Clash YAML/URI Parsing, Subscription-Userinfo, Mihomo Config Gen, IP Purity Scoring, Persistence, Mock Fetch & veil-node:// Routing", new TestCase() {
+            @Override public void execute() throws Exception { testPhase3a3ProxySubscriptionsAndPurity(); }
+        });
+
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
         System.exit(sFailed > 0 ? 1 : 0);
     }
@@ -323,10 +328,19 @@ public final class TestRunner {
         }
         if (apkFile.exists() && apkFile.length() > 0) {
             assertTrue(apkFile.length() > 300 * 1024, "Built APK must be >= 300KB (actual: " + (apkFile.length() / 1024) + "KB)");
-            assertTrue(apkFile.length() < 2 * 1024 * 1024, "Built APK must remain ultra-lightweight < 2MB (actual: " + (apkFile.length() / 1024) + "KB)");
 
             ZipFile zip = new ZipFile(apkFile);
             try {
+                ZipEntry mihomoSo = zip.getEntry("lib/arm64-v8a/libmihomo.so");
+                if (mihomoSo != null) {
+                    assertTrue(mihomoSo.getSize() > 1024 * 1024,
+                        "Packaged lib/arm64-v8a/libmihomo.so must be > 1MB (actual: " + mihomoSo.getSize() + ")");
+                    assertTrue(apkFile.length() < 35 * 1024 * 1024,
+                        "Built APK with Mihomo core must remain compact < 35MB (actual: " + (apkFile.length() / (1024 * 1024)) + "MB)");
+                } else {
+                    assertTrue(apkFile.length() < 2 * 1024 * 1024,
+                        "Built APK without Mihomo must remain ultra-lightweight < 2MB (actual: " + (apkFile.length() / 1024) + "KB)");
+                }
                 // Verify classes.dex
                 ZipEntry dex = zip.getEntry("classes.dex");
                 assertTrue(dex != null, "APK must contain classes.dex");
@@ -6853,6 +6867,243 @@ public final class TestRunner {
             assertEquals("Cookies & Keep-Alive", AcidLocale.tr("Cookie 与保活"), "EN menu tile for Cookie & Keep-Alive");
             assertEquals("Bottom Account Switch Strip", AcidLocale.tr("显示底部账号快捷切换条"), "EN setting for account strip");
             assertEquals("Background & Lock-Screen Keep-Alive", AcidLocale.tr("后台锁屏持续保活"), "EN keep-alive service switch");
+        } finally {
+            AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
+        }
+    }
+
+    // =========================================================================
+    // 39. Phase 3A.3: Proxy Subscriptions, Mihomo Config, Purity & Routing
+    // =========================================================================
+
+    private static void testPhase3a3ProxySubscriptionsAndPurity() throws Exception {
+        // 1. Clash YAML parser (flow-style + block-style + nested Reality/WS)
+        String clashYaml = ""
+            + "mixed-port: 7890\n"
+            + "proxies:\n"
+            + "  - {name: \"US-Reality\", type: vless, server: 1.2.3.4, port: 443, uuid: u1, tls: true, reality-opts: {public-key: pub123, short-id: sid1}}\n"
+            + "  - name: \"JP-Trojan\"\n"
+            + "    type: trojan\n"
+            + "    server: jp.example.com\n"
+            + "    port: 8443\n"
+            + "    password: sec\n"
+            + "    ws-opts:\n"
+            + "      path: /ws\n"
+            + "      headers:\n"
+            + "        Host: cdn.example.com\n"
+            + "  - name: \"Direct-S5\"\n"
+            + "    type: socks5\n"
+            + "    server: 10.0.0.1\n"
+            + "    port: 1080\n"
+            + "    username: u1\n"
+            + "    password: secret_password_xyz\n";
+
+        List<VeilProxySubscriptionManager.ProxyNode> yamlNodes =
+            VeilProxySubscriptionManager.parseSubscriptionContent("sub-yaml", clashYaml);
+        assertEquals(Integer.valueOf(3), Integer.valueOf(yamlNodes.size()), "Parsed 3 Clash YAML nodes");
+        assertEquals("vless", yamlNodes.get(0).type, "Flow YAML vless parsed");
+        assertTrue(yamlNodes.get(0).clashYamlBlock.contains("public-key: pub123"), "Flow YAML reality-opts preserved");
+        assertTrue(!yamlNodes.get(0).isDirectTunnelSupported(), "VLESS requires Mihomo");
+        assertEquals("trojan", yamlNodes.get(1).type, "Block YAML trojan parsed");
+        assertTrue(yamlNodes.get(1).clashYamlBlock.contains("Host: cdn.example.com"), "Block YAML nested ws-opts preserved");
+        assertEquals("socks5", yamlNodes.get(2).type, "Block YAML socks5 parsed");
+        assertTrue(yamlNodes.get(2).isDirectTunnelSupported(), "Plain SOCKS5 node supports direct VeilProxyTunnel");
+
+        // 2. Multi-protocol link parsing + Base64 subscription decoding
+        String vmessJson = "{\"v\":\"2\",\"ps\":\"VMess-SG\",\"add\":\"sg.example.com\",\"port\":\"443\",\"id\":\"11111111-2222-3333-4444-555555555555\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"host\":\"ws.sg.example.com\",\"path\":\"/vm\",\"tls\":\"tls\"}";
+        String vmessB64 = android.util.Base64.encodeToString(
+            vmessJson.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP
+        );
+        String ssSip002User = android.util.Base64.encodeToString(
+            "aes-256-gcm:sspass1".getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP
+        );
+        String ssLegacyBody = android.util.Base64.encodeToString(
+            "chacha20-ietf-poly1305:sspass2@ss2.example.com:9000".getBytes(StandardCharsets.UTF_8),
+            android.util.Base64.NO_WRAP
+        );
+
+        String multiLines = ""
+            + "vless://uuid-vless@vless.example.com:443?security=reality&sni=www.microsoft.com&fp=chrome&pbk=KEY123&sid=AB&type=tcp#US%20Reality\n"
+            + "vmess://" + vmessB64 + "\n"
+            + "ss://" + ssSip002User + "@ss1.example.com:8388#SS-SIP002\n"
+            + "ss://" + ssLegacyBody + "#SS-Legacy\n"
+            + "trojan://tpass@tr.example.com:443?sni=tr.example.com#Trojan-Node\n"
+            + "hy2://hypass@hy.example.com:443?sni=hy.example.com&obfs=salamander&obfs-password=obf#HY2-Node\n"
+            + "tuic://tuic-uuid:tuic-pass@tuic.example.com:443?congestion_control=bbr#TUIC-Node\n"
+            + "socks5://user1:p%2B1@s5.example.com:1080#Socks-Direct\n"
+            + "https://u:p@https-proxy.example.com:443#HTTPS-Proxy\n";
+
+        String fullB64Sub = android.util.Base64.encodeToString(
+            multiLines.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP
+        );
+        List<VeilProxySubscriptionManager.ProxyNode> b64Nodes =
+            VeilProxySubscriptionManager.parseSubscriptionContent("sub-b64", fullB64Sub);
+        assertEquals(Integer.valueOf(9), Integer.valueOf(b64Nodes.size()),
+            "Decoded Base64 subscription with all 9 link variants");
+        assertEquals("vless", b64Nodes.get(0).type, "VLESS scheme");
+        assertTrue(b64Nodes.get(0).clashYamlBlock.contains("public-key: \"KEY123\""), "VLESS Reality pbk mapped");
+        assertEquals("vmess", b64Nodes.get(1).type, "VMess scheme");
+        assertTrue(b64Nodes.get(1).clashYamlBlock.contains("path: \"/vm\""), "VMess ws path mapped");
+        assertEquals("ss", b64Nodes.get(2).type, "SS SIP002 scheme");
+        assertEquals("ss", b64Nodes.get(3).type, "SS legacy scheme");
+        assertEquals("trojan", b64Nodes.get(4).type, "Trojan scheme");
+        assertEquals("hysteria2", b64Nodes.get(5).type, "hy2 normalized to hysteria2");
+        assertEquals("tuic", b64Nodes.get(6).type, "TUIC scheme");
+        assertTrue(b64Nodes.get(7).isDirectTunnelSupported(), "SOCKS5 link direct tunnel supported");
+        assertTrue(b64Nodes.get(7).rawProxyUrl.contains("p+1@"), "SOCKS5 credential '+' preserved");
+        assertTrue(!b64Nodes.get(8).isDirectTunnelSupported(), "HTTPS upstream routed via Mihomo TLS");
+        assertTrue(b64Nodes.get(8).clashYamlBlock.contains("tls: true"), "HTTPS proxy sets tls: true");
+
+        // 3. Subscription-Userinfo parser
+        long[] ui = VeilProxySubscriptionManager.parseSubscriptionUserinfo(
+            "upload=1073741824; download=2147483648; total=10737418240; expire=1900000000"
+        );
+        assertEquals(Long.valueOf(1073741824L), Long.valueOf(ui[0]), "Upload bytes");
+        assertEquals(Long.valueOf(2147483648L), Long.valueOf(ui[1]), "Download bytes");
+        assertEquals(Long.valueOf(10737418240L), Long.valueOf(ui[2]), "Total bytes");
+        assertEquals(Long.valueOf(1900000000L), Long.valueOf(ui[3]), "Expire epoch sec");
+
+        // 4. Mihomo config YAML builder & name rewrite
+        List<VeilProxySubscriptionManager.ProxyNode> batch = Arrays.asList(yamlNodes.get(0), b64Nodes.get(5));
+        List<Integer> ports = Arrays.asList(18081, 18082);
+        String mihomoYaml = VeilMihomoEngine.buildBatchConfigYaml(batch, ports);
+        assertTrue(mihomoYaml.contains("log-level: silent"), "Mihomo silent logging");
+        assertTrue(mihomoYaml.contains("geodata-mode: false"), "Mihomo geodata disabled");
+        assertTrue(mihomoYaml.contains("find-process-mode: off"), "Mihomo find-process disabled");
+        assertTrue(mihomoYaml.contains("listen: 127.0.0.1"), "Mihomo loopback-only listen");
+        assertTrue(mihomoYaml.contains("port: 18081") && mihomoYaml.contains("port: 18082"), "Batch ports present");
+        assertTrue(mihomoYaml.contains("veil_n_0") && mihomoYaml.contains("veil_n_1"), "Rewritten proxy names");
+
+        // 5. Purity dual-source JSON scoring & region preset suggestion
+        String ipQueryRes = "{\"ip\":\"73.1.2.3\",\"isp\":{\"asn\":\"AS7922\",\"org\":\"Comcast\",\"isp\":\"Comcast Cable\"},\"location\":{\"country\":\"United States\",\"country_code\":\"US\",\"city\":\"Seattle\",\"timezone\":\"America/Los_Angeles\"},\"risk\":{\"is_mobile\":false,\"is_vpn\":false,\"is_tor\":false,\"is_proxy\":false,\"is_datacenter\":false,\"risk_score\":0}}";
+        VeilNodeProbeManager.PurityResult pRes = VeilNodeProbeManager.evaluateIpQueryJson(ipQueryRes);
+        assertTrue(pRes.ok && pRes.score == 100, "Clean residential ipquery score == 100");
+        assertEquals("原生住宅", pRes.label, "Residential label");
+        assertEquals("US", pRes.countryCode, "Country code");
+        assertEquals("🇺🇸", VeilNodeProbeManager.countryFlagEmoji("US"), "Flag emoji");
+        assertEquals(VeilContainerEnv.PRESET_US_WEST,
+            VeilNodeProbeManager.suggestPresetForCountry(pRes.countryCode, pRes.timezone),
+            "US Los_Angeles timezone suggests US West preset");
+
+        String ipQueryDc = "{\"ip\":\"45.1.2.3\",\"isp\":{\"isp\":\"Vultr\"},\"location\":{\"country_code\":\"JP\",\"city\":\"Tokyo\",\"timezone\":\"Asia/Tokyo\"},\"risk\":{\"is_mobile\":false,\"is_vpn\":false,\"is_tor\":false,\"is_proxy\":false,\"is_datacenter\":true,\"risk_score\":20}}";
+        VeilNodeProbeManager.PurityResult pDc = VeilNodeProbeManager.evaluateIpQueryJson(ipQueryDc);
+        assertTrue(pDc.ok && pDc.score >= 35 && pDc.score < 65, "Datacenter ipquery score in [35,65)");
+        assertEquals("机房IP", pDc.label, "Datacenter label");
+        assertEquals(VeilContainerEnv.PRESET_JP_JA,
+            VeilNodeProbeManager.suggestPresetForCountry(pDc.countryCode, pDc.timezone),
+            "JP suggests JP_JA preset");
+
+        String ipApiHighRisk = "{\"status\":\"success\",\"country\":\"Germany\",\"countryCode\":\"DE\",\"city\":\"Frankfurt\",\"isp\":\"Hetzner\",\"org\":\"Hetzner Online\",\"hosting\":true,\"proxy\":true,\"mobile\":false,\"query\":\"88.1.2.3\"}";
+        VeilNodeProbeManager.PurityResult pRisk = VeilNodeProbeManager.evaluateIpApiJson(ipApiHighRisk);
+        assertTrue(pRisk.ok && pRisk.score < 35, "Hosting+Proxy ip-api flagged high risk (<35)");
+        assertEquals("高危脏IP", pRisk.label, "High risk label");
+
+        // 6. Persistence round-trip, sorting, mock HTTP fetch & veil-node:// routing
+        File tempSubFile = File.createTempFile("veil_sub_test_", ".json");
+        tempSubFile.deleteOnExit();
+        tempSubFile.delete();
+
+        VeilProxySubscriptionManager subMgr = new VeilProxySubscriptionManager(tempSubFile);
+        VeilProxySubscriptionManager.setDefaultInstance(subMgr);
+        try {
+            VeilProxySubscriptionManager.FetchResult manualRes = subMgr.addManualSubscription("TestPool", clashYaml);
+            assertTrue(manualRes.ok && manualRes.nodeCount == 3, "Manual subscription persisted 3 nodes");
+
+            List<VeilProxySubscriptionManager.ProxyNode> persisted =
+                subMgr.listNodes(manualRes.subscription.id, "", VeilProxySubscriptionManager.SORT_DEFAULT);
+            persisted.get(0).latencyMs = 180;
+            persisted.get(0).purityScore = 95;
+            persisted.get(0).purityLabel = "原生住宅";
+            persisted.get(0).countryCode = "US";
+            persisted.get(1).latencyMs = 85;
+            persisted.get(1).purityScore = 45;
+            persisted.get(1).purityLabel = "机房IP";
+            subMgr.updateNodesProbeResults(persisted);
+
+            VeilProxySubscriptionManager reloaded = new VeilProxySubscriptionManager(tempSubFile);
+            List<VeilProxySubscriptionManager.ProxyNode> byLatency =
+                reloaded.listNodes(null, "", VeilProxySubscriptionManager.SORT_LATENCY);
+            assertEquals("JP-Trojan", byLatency.get(0).name, "Latency sort puts 85ms first");
+            List<VeilProxySubscriptionManager.ProxyNode> byPurity =
+                reloaded.listNodes(null, "", VeilProxySubscriptionManager.SORT_PURITY);
+            assertEquals("US-Reality", byPurity.get(0).name, "Purity sort puts score 95 first");
+            List<VeilProxySubscriptionManager.ProxyNode> filtered =
+                reloaded.listNodes(null, "reality", VeilProxySubscriptionManager.SORT_DEFAULT);
+            assertEquals(Integer.valueOf(1), Integer.valueOf(filtered.size()), "Query filters by node name");
+
+            // Verify veil-node:// URI routing & secret masking
+            VeilProxySubscriptionManager.ProxyNode chosen = persisted.get(2); // Direct-S5 with secret_password_xyz
+            String nodeUri = chosen.toVeilNodeUri();
+            assertTrue(VeilProxySubscriptionManager.isVeilNodeUri(nodeUri), "veil-node:// URI recognized");
+            assertTrue(VeilProxyTunnel.ProxyEndpoint.parse(nodeUri) == null, "Direct ProxyEndpoint ignores veil-node://");
+            assertTrue(VeilProxyManager.signatureForUrl(nodeUri).startsWith("VEIL_NODE:"), "VeilProxyManager resolves node signature");
+
+            File cFile = File.createTempFile("veil_c_node_", ".json");
+            cFile.deleteOnExit();
+            cFile.delete();
+            VeilContainerManager cm = new VeilContainerManager(cFile);
+            VeilContainerManager.Container c = cm.createContainerWithProfile("NodeC", null, nodeUri, true);
+            assertTrue(c.hasProxy(), "Container with veil-node:// reports hasProxy()");
+            String masked = c.maskedProxyDisplay();
+            assertTrue(masked.contains("Direct-S5") && !masked.contains("secret_password_xyz"),
+                "Masked display shows node name and never leaks credentials: " + masked);
+            cm.shutdown();
+
+            // 7. Mock HTTP subscription server fetch (verifies clash.meta UA & Subscription-Userinfo)
+            final List<String> capturedUa = Collections.synchronizedList(new ArrayList<String>());
+            final ServerSocket mockSubServer = new ServerSocket(0, 8, InetAddress.getByAddress(new byte[]{127, 0, 0, 1}));
+            int subPort = mockSubServer.getLocalPort();
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try (Socket s = mockSubServer.accept()) {
+                        BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
+                        String line;
+                        while ((line = br.readLine()) != null && !line.isEmpty()) {
+                            if (line.toLowerCase(java.util.Locale.ROOT).startsWith("user-agent:")) {
+                                capturedUa.add(line.substring(11).trim());
+                            }
+                        }
+                        byte[] bodyBytes = ("vless://u2@mock.example.com:443?security=tls#MockNode\n").getBytes(StandardCharsets.UTF_8);
+                        OutputStream out = s.getOutputStream();
+                        out.write(("HTTP/1.1 200 OK\r\n"
+                            + "Subscription-Userinfo: upload=100; download=200; total=1000; expire=1999999999\r\n"
+                            + "Content-Length: " + bodyBytes.length + "\r\n"
+                            + "Connection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                        out.write(bodyBytes);
+                        out.flush();
+                    } catch (IOException ignored) {}
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+            try {
+                VeilProxySubscriptionManager.FetchResult httpRes = subMgr.fetchSubscriptionSync(
+                    null, "MockSub", "http://127.0.0.1:" + subPort + "/sub", 0
+                );
+                assertTrue(httpRes.ok && httpRes.nodeCount == 1, "HTTP subscription fetch succeeded");
+                assertEquals(Long.valueOf(1000L), Long.valueOf(httpRes.subscription.totalBytes),
+                    "Fetched Subscription-Userinfo totalBytes");
+                assertTrue(!capturedUa.isEmpty() && capturedUa.get(0).contains("clash.meta/"),
+                    "Sent Mihomo clash.meta User-Agent");
+            } finally {
+                try { mockSubServer.close(); } catch (IOException ignored) {}
+            }
+
+            assertTrue(subMgr.deleteSubscription(manualRes.subscription.id), "Subscription deleted");
+        } finally {
+            subMgr.shutdown();
+            VeilProxySubscriptionManager.setDefaultInstance(null);
+            tempSubFile.delete();
+        }
+
+        // 8. Bilingual AcidLocale Phase 3A.3 translations
+        boolean prevEn = AcidLocale.isEn();
+        try {
+            AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+            assertEquals("Subscriptions", AcidLocale.tr("代理订阅"), "EN menu tile for Subscriptions");
+            assertEquals("Proxy Subscriptions & Purity", AcidLocale.tr("代理订阅与节点纯净度"), "EN sheet title");
+            assertEquals("Residential", AcidLocale.tr("原生住宅"), "EN purity label");
         } finally {
             AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
         }

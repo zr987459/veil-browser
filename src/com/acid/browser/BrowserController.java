@@ -176,6 +176,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private VeilProxyManager mProxyManager = null;
     private VeilCookieManager mVeilCookieManager = null;
     private VeilKeepAliveManager mKeepAliveManager = null;
+    private VeilProxySubscriptionManager mSubscriptionManager = null;
+    private VeilMihomoEngine mMihomoEngine = null;
+    private VeilNodeProbeManager mNodeProbeManager = null;
     private VeilContainerEnv.Profile mContainerEnv = VeilContainerEnv.NATIVE;
     private boolean mApplyingHotReload = false;
     private static final long TAB_SESSION_SAVE_DEBOUNCE_MS = 350L;
@@ -277,14 +280,19 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         mUserscriptManager = new UserscriptManager(context);
         mUserscriptManager.setHost(new UserscriptHostBridge(this, mUserscriptManager, mMainHandler, context));
         mContainerManager = new VeilContainerManager(context);
+        mSubscriptionManager = new VeilProxySubscriptionManager(context);
+        mMihomoEngine = new VeilMihomoEngine(context);
+        mNodeProbeManager = new VeilNodeProbeManager(mSubscriptionManager, mMihomoEngine);
         mProxyManager = new VeilProxyManager(context, new Runnable() {
             @Override
             public void run() {
                 notifyActiveContainerChanged();
             }
         });
+        mProxyManager.setSubscriptionRuntime(mSubscriptionManager, mMihomoEngine);
         mVeilCookieManager = new VeilCookieManager(context);
         mKeepAliveManager = new VeilKeepAliveManager(context, mContainerManager, mProxyManager);
+        mKeepAliveManager.setSubscriptionRuntime(mSubscriptionManager, mMihomoEngine);
         VeilContainerManager.Container defContainer = mContainerManager.getDefaultContainer();
         mContainerEnv = defContainer != null ? defContainer.profile : VeilContainerEnv.createAuto();
         mIsDesktopMode = mContainerEnv.desktop;
@@ -401,6 +409,18 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
     public VeilKeepAliveManager getKeepAliveManager() {
         return mKeepAliveManager;
+    }
+
+    public VeilProxySubscriptionManager getSubscriptionManager() {
+        return mSubscriptionManager;
+    }
+
+    public VeilMihomoEngine getMihomoEngine() {
+        return mMihomoEngine;
+    }
+
+    public VeilNodeProbeManager getNodeProbeManager() {
+        return mNodeProbeManager;
     }
 
     public String getCurrentRegistrableHost() {
@@ -3378,11 +3398,20 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         if (mDownloadCoordinator != null) {
             mDownloadCoordinator.destroy();
         }
+        if (mNodeProbeManager != null) {
+            mNodeProbeManager.shutdown();
+        }
         if (mKeepAliveManager != null) {
             mKeepAliveManager.shutdown(true);
         }
         if (mProxyManager != null) {
             mProxyManager.shutdown();
+        }
+        if (mMihomoEngine != null) {
+            mMihomoEngine.destroy();
+        }
+        if (mSubscriptionManager != null) {
+            mSubscriptionManager.shutdown();
         }
         if (mContainerManager != null) {
             mContainerManager.shutdown();

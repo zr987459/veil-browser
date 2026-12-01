@@ -113,6 +113,9 @@ public final class VeilContainerManager {
 
         public String maskedProxyDisplay() {
             if (!hasProxy()) return "";
+            if (VeilProxySubscriptionManager.isVeilNodeUri(proxyUrl)) {
+                return VeilProxySubscriptionManager.resolveMaskedDisplay(proxyUrl);
+            }
             VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(proxyUrl);
             return ep != null ? ep.toMaskedDisplay() : "***";
         }

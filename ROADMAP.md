@@ -46,6 +46,15 @@
 
 ---
 
+## Phase 3A.3：内置 Mihomo 多协议代理订阅 + 批测延迟 + IP 纯净度检测（当前阶段）
+- [x] 构建管线内置 Mihomo ARM64 核心（`scripts/fetch-mihomo.sh` + `build.sh` + `.github/workflows/build-apk.yml` + `AndroidManifest.xml`）：按需缓存并打包 `MetaCubeX/mihomo v1.19.34` 至 `lib/arm64-v8a/libmihomo.so`，开启 `extractNativeLibs="true"`，仓库零二进制提交并支持 `SKIP_MIHOMO=1`
+- [x] 按需轻量化 Mihomo 运行时（`VeilMihomoEngine`）：纯直连与 `http`/`socks5` 节点零子进程开销；非直接协议生成极简 `127.0.0.1` 混合监听 `config.yaml`，支持单节点常驻与单进程最多 24 节点并发批测 `BatchProbeSession`，应用退出彻底强杀回收
+- [x] 多格式订阅解析与持久化（`VeilProxySubscriptionManager`）：`veil_proxy_subscriptions.json` 持久化，支持 Clash YAML（flow/block 嵌套）、Base64 与明文链接（`http`/`https`/`socks5`/`ss`/`vmess`/`vless` Reality/`trojan`/`hysteria2`/`tuic`），支持 `clash.meta/v1.19.34` UA 直连/代理拉取与 `Subscription-Userinfo` 流量到期解析
+- [x] 端到端延迟与双源 IP 纯净度探测（`VeilNodeProbeManager`）：经节点实际代理端口并发探测 `cp.cloudflare.com/generate_204` 延迟与 `ipquery.io` / `ip-api.com` 纯净度（0–100 分 + 原生住宅/移动/商宽/机房/高危标签 + 国家/城市/ISP/时区）
+- [x] 全链路 `veil-node://<nodeId>` 路由与控制台集成（`VeilProxySubscriptionSheet` + `VeilContainerSheet` + `VeilProxyManager` + `VeilKeepAliveManager` + `BrowserMenuSheet`）：支持节点一键选入容器并自动匹配区域指纹预设、订阅管理/搜索/排序/批测、中英双语适配与 `TestRunner` 第 39 项全链路回归验证
+
+---
+
 ## Phase 3B：多进程 / 更新源切换（后续规划）
 - [ ] 多容器并发与跨容器多进程/独立 `DataDirectorySuffix` 进一步隔离探索
 - [ ] `AboutSheet` / `AppUpdateChecker` 切换至 `zr987459/veil-browser` Releases 源
