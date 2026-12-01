@@ -77,3 +77,7 @@ node test/test_fill_readback.js
 
 echo "[VeilTests] Running Batch-1 JS bridge & runtime shim regression tests..."
 node test/test_bridge_batch1.js
+
+echo "[VeilTests] Running Phase 2 Anti-Detect JS syntax & VM behavioral tests..."
+node --check test/test_veil_antidetect.js
+node test/test_veil_antidetect.js

@@ -23,6 +23,7 @@
     <string name="menu_settings">设置</string>
     <string name="menu_model_config">模型配置</string>
     <string name="menu_adblock">广告拦截</string>
+    <string name="menu_stealth">防指纹</string>
     <string name="menu_userscripts">脚本管理</string>
     <string name="menu_skills">技能管理</string>
     <string name="menu_fullscreen">全屏模式</string>
@@ -65,6 +66,20 @@
     <string name="agent_sample_2">帮我做一个贪吃蛇游戏并直接展示在页面上</string>
     <string name="agent_sample_3">帮我去掉当前页面上的广告</string>
     <string name="agent_sample_4">帮我下载当前页面上的媒体内容</string>
+
+    <!-- Veil Stealth & Anti-Detect Console -->
+    <string name="stealth_sheet_title">隐身防指纹控制台</string>
+    <string name="stealth_status_active">防指纹隐身已激活</string>
+    <string name="stealth_status_native">原机直出模式（未隔离）</string>
+    <string name="stealth_section_presets">区域与语言预设</string>
+    <string name="stealth_section_webrtc">WebRTC 泄漏防护</string>
+    <string name="stealth_webrtc_sanitize">仅中继 (防泄漏)</string>
+    <string name="stealth_webrtc_block">彻底禁用</string>
+    <string name="stealth_webrtc_off">原机直连</string>
+    <string name="stealth_btn_randomize">一键轮换新指纹</string>
+    <string name="stealth_section_verify">检测页验证</string>
+    <string name="stealth_btn_browserleaks">BrowserLeaks WebRTC 检测</string>
+    <string name="stealth_btn_pixelscan">PixelScan 全项指纹检测</string>
 
     <!-- Common Dialog Actions -->
     <string name="action_confirm">确定</string>

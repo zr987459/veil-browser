@@ -233,6 +233,11 @@ public final class TestRunner {
             @Override public void execute() throws Exception { testPhase1PinchPwaAndLeakGuard(); }
         });
 
+        // 36. Phase 2: VeilContainerEnv, VeilAntiDetectJs, WebRTC Guard & Stealth Bridge Isolation
+        run("36. Phase 2: VeilContainerEnv Presets/Seed/JSON/Persistence, VeilAntiDetectJs Generation & Node Syntax, WebRTC Modes & Stealth Locale", new TestCase() {
+            @Override public void execute() throws Exception { testPhase2AntiDetectAndContainerEnv(); }
+        });
+
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
         System.exit(sFailed > 0 ? 1 : 0);
     }
@@ -6177,6 +6182,155 @@ public final class TestRunner {
             assertTrue(!um.hasApplicableEnabledScripts("https://other.example/page"), "Unmatched page skips bootstrap injection");
         } finally {
             SkillStorageVault.deleteRecursiveSafe(tmpWs);
+        }
+    }
+
+    // =========================================================================
+    // 36. Phase 2: VeilContainerEnv, VeilAntiDetectJs, WebRTC Guard
+    // =========================================================================
+
+    private static void testPhase2AntiDetectAndContainerEnv() throws Exception {
+        // 1. All 9 presets defined & deterministic derivation
+        List<VeilContainerEnv.PresetDef> presets = VeilContainerEnv.allPresets();
+        assertEquals(Integer.valueOf(9), Integer.valueOf(presets.size()), "All 9 presets registered");
+
+        String[] expectedIds = new String[]{
+            VeilContainerEnv.PRESET_NATIVE,
+            VeilContainerEnv.PRESET_AUTO,
+            VeilContainerEnv.PRESET_CN_ZH,
+            VeilContainerEnv.PRESET_US_EN,
+            VeilContainerEnv.PRESET_US_WEST,
+            VeilContainerEnv.PRESET_UK_EN,
+            VeilContainerEnv.PRESET_JP_JA,
+            VeilContainerEnv.PRESET_CA_EN,
+            VeilContainerEnv.PRESET_AU_EN
+        };
+        for (String id : expectedIds) {
+            assertTrue(VeilContainerEnv.getPresetDef(id) != null, "Preset exists: " + id);
+        }
+
+        VeilContainerEnv.Profile us1 = VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_US_EN, 987654321L);
+        VeilContainerEnv.Profile us2 = VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_US_EN, 987654321L);
+        assertTrue(us1.isIsolated(), "us-en profile is isolated");
+        assertEquals("America/New_York", us1.timezone, "us-en timezone");
+        assertEquals("en-US", us1.locale, "us-en locale");
+        assertEquals(us1.device, us2.device, "Same seed deterministically selects identical device");
+        assertEquals(Long.valueOf(us1.seed), Long.valueOf(us2.seed), "Same seed preserved");
+        assertEquals(VeilContainerEnv.WEBRTC_SANITIZE, us1.webrtcMode, "Default isolated WebRTC mode is sanitize");
+
+        VeilContainerEnv.Profile nat = VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_NATIVE, 999L);
+        assertTrue(!nat.isIsolated(), "native profile is not isolated");
+        assertEquals(Long.valueOf(0L), Long.valueOf(nat.seed), "native seed is 0");
+        assertEquals(VeilContainerEnv.WEBRTC_OFF, nat.webrtcMode, "native WebRTC mode is off");
+        assertTrue(VeilContainerEnv.extraHeaders(nat) == null, "native extraHeaders is null");
+
+        // 2. Preset switching & randomization
+        VeilContainerEnv.Profile switched = VeilContainerEnv.switchPreset(us1.withWebrtcMode(VeilContainerEnv.WEBRTC_BLOCK).withDesktop(true).withProxyUrl("socks5://127.0.0.1:1080"), VeilContainerEnv.PRESET_JP_JA);
+        assertEquals(VeilContainerEnv.PRESET_JP_JA, switched.preset, "Switched to jp-ja");
+        assertEquals("Asia/Tokyo", switched.timezone, "jp-ja timezone");
+        assertEquals("ja-JP", switched.locale, "jp-ja locale");
+        assertEquals(Long.valueOf(us1.seed), Long.valueOf(switched.seed), "switchPreset preserves seed");
+        assertEquals(VeilContainerEnv.WEBRTC_BLOCK, switched.webrtcMode, "switchPreset preserves webrtcMode");
+        assertTrue(switched.desktop, "switchPreset preserves desktop flag");
+        assertEquals("socks5://127.0.0.1:1080", switched.proxyUrl, "switchPreset preserves Phase 3 proxyUrl");
+
+        VeilContainerEnv.Profile randomized = VeilContainerEnv.randomize(us1);
+        assertTrue(randomized.seed != us1.seed, "randomize picks a new seed");
+        assertTrue(!randomized.device.equals(us1.device), "randomize picks a distinct device");
+        assertEquals(us1.preset, randomized.preset, "randomize keeps preset");
+        assertEquals(us1.timezone, randomized.timezone, "randomize keeps timezone");
+
+        // 3. Timezone validation & JSON / File persistence round-trip
+        assertEquals("America/Los_Angeles", VeilContainerEnv.normalizeTimezone("america/los_angeles"), "Valid timezone normalized");
+        assertTrue(VeilContainerEnv.normalizeTimezone("Invalid/Zone_99") == null, "Invalid timezone rejected");
+
+        JSONObject json = VeilContainerEnv.toJson(switched);
+        VeilContainerEnv.Profile roundTrip = VeilContainerEnv.fromJson(json);
+        assertEquals(switched.preset, roundTrip.preset, "JSON round-trip preset");
+        assertEquals(switched.timezone, roundTrip.timezone, "JSON round-trip timezone");
+        assertEquals(switched.locale, roundTrip.locale, "JSON round-trip locale");
+        assertEquals(switched.languages, roundTrip.languages, "JSON round-trip languages");
+        assertEquals(switched.acceptLanguage, roundTrip.acceptLanguage, "JSON round-trip Accept-Language");
+        assertEquals(switched.device, roundTrip.device, "JSON round-trip device");
+        assertEquals(Long.valueOf(switched.seed), Long.valueOf(roundTrip.seed), "JSON round-trip seed");
+        assertEquals(switched.webrtcMode, roundTrip.webrtcMode, "JSON round-trip webrtcMode");
+        assertEquals(Boolean.valueOf(switched.desktop), Boolean.valueOf(roundTrip.desktop), "JSON round-trip desktop");
+        assertEquals(switched.proxyUrl, roundTrip.proxyUrl, "JSON round-trip proxyUrl");
+
+        File tmpDir = new File(System.getProperty("java.io.tmpdir"), "veil_phase2_env_" + System.nanoTime());
+        tmpDir.mkdirs();
+        try {
+            File envFile = new File(tmpDir, "veil_container_env.json");
+            assertTrue(VeilContainerEnv.saveProfile(envFile, switched), "Profile saved to file");
+            VeilContainerEnv.Profile loaded = VeilContainerEnv.loadProfile(envFile);
+            assertTrue(loaded != null, "Profile loaded from file");
+            assertEquals(switched.seed, loaded.seed, "Persisted seed matches");
+            assertEquals(switched.proxyUrl, loaded.proxyUrl, "Persisted proxyUrl matches");
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(tmpDir);
+        }
+
+        // 4. Headers & Clean UA generation
+        Map<String, String> headers = VeilContainerEnv.extraHeaders(us1);
+        assertTrue(headers != null && "en-US,en;q=0.9".equals(headers.get("Accept-Language")), "Accept-Language header aligned");
+
+        String mobileUa = VeilContainerEnv.buildEffectiveUa(null, us1, false, null);
+        assertTrue(!mobileUa.contains("; wv") && !mobileUa.contains("Version/"), "Mobile stealth UA has no ; wv: " + mobileUa);
+        assertTrue(mobileUa.contains("Android") && mobileUa.contains("Chrome/"), "Mobile stealth UA is standalone Chrome");
+
+        String desktopUa = VeilContainerEnv.buildEffectiveUa(null, us1, true, null);
+        assertTrue(!desktopUa.contains("; wv") && !desktopUa.contains("Mobile"), "Desktop stealth UA is desktop Chrome: " + desktopUa);
+
+        // 5. VeilAntiDetectJs generation & cleanliness
+        assertEquals("", VeilAntiDetectJs.build(null, nat, false, mobileUa), "Native profile emits empty anti-detect JS");
+        String jsSanitize = VeilAntiDetectJs.build(null, us1, false, mobileUa, "acid://");
+        String jsBlock = VeilAntiDetectJs.build(null, switched, true, desktopUa, "acid://");
+        assertTrue(jsSanitize.length() > 5000, "Generated anti-detect JS is substantial");
+        assertTrue(!jsSanitize.toLowerCase(java.util.Locale.ROOT).contains("pimet"), "Zero pimet leftovers in generated JS");
+        assertTrue(jsSanitize.contains("iceTransportPolicy") && jsSanitize.contains("relay"), "Sanitize mode enforces relay policy");
+        assertTrue(jsBlock.contains("WebRTC is blocked in this profile"), "Block mode blocks RTCPeerConnection");
+        assertTrue(jsSanitize.contains("HTMLIFrameElement") && jsSanitize.contains("WrappedWorker"), "Protects same-origin iframe & Blob Worker");
+
+        // 6. Verify generated JS syntax with Node.js (node --check)
+        File tmpJsDir = new File(System.getProperty("java.io.tmpdir"), "veil_phase2_js_" + System.nanoTime());
+        tmpJsDir.mkdirs();
+        try {
+            File f1 = new File(tmpJsDir, "sanitize.js");
+            File f2 = new File(tmpJsDir, "block_desktop.js");
+            AcidIo.writeFileUtf8Safe(f1, jsSanitize);
+            AcidIo.writeFileUtf8Safe(f2, jsBlock);
+            for (File jsFile : new File[]{f1, f2}) {
+                Process proc = new ProcessBuilder("node", "--check", jsFile.getAbsolutePath())
+                    .redirectErrorStream(true)
+                    .start();
+                String out = AcidIo.readStreamUtf8(proc.getInputStream());
+                int code = proc.waitFor();
+                assertEquals(Integer.valueOf(0), Integer.valueOf(code), "node --check passed for " + jsFile.getName() + ": " + out);
+            }
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(tmpJsDir);
+        }
+
+        // 7. Userscript stealth bridge hide toggle & Bilingual Locale strings
+        File tmpUs = new File(System.getProperty("java.io.tmpdir"), "veil_phase2_us_" + System.nanoTime());
+        tmpUs.mkdirs();
+        try {
+            UserscriptManager um = new UserscriptManager(tmpUs);
+            assertTrue(!um.isStealthHideBridge(), "Default stealth bridge hide is false");
+            um.setStealthHideBridge(true);
+            assertTrue(um.isStealthHideBridge(), "Stealth bridge hide toggled to true");
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(tmpUs);
+        }
+
+        boolean prevEn = AcidLocale.isEn();
+        try {
+            AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+            assertEquals("Stealth", AcidLocale.tr("防指纹"), "EN translation for menu tile");
+            assertEquals("Stealth & Anti-Detect", AcidLocale.tr("隐身防指纹控制台"), "EN translation for sheet title");
+            assertEquals("Relay Only (Safe)", AcidLocale.tr("仅中继 (防泄漏)"), "EN translation for WebRTC sanitize");
+        } finally {
+            AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
         }
     }
 }

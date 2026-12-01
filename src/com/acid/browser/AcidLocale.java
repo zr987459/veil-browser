@@ -1536,5 +1536,41 @@ public final class AcidLocale {
         EN_MAP.put("在 Veil 中打开", "Open in Veil");
         EN_MAP.put("退出应用模式", "Exit App Mode");
         EN_MAP.put("已切换回 Veil 浏览器模式", "Switched to Veil Browser");
+
+        // Phase 2: Stealth & Anti-Detect Console
+        EN_MAP.put("防指纹", "Stealth");
+        EN_MAP.put("隐身防指纹控制台", "Stealth & Anti-Detect");
+        EN_MAP.put("防指纹隐身已激活", "Stealth Protection Active");
+        EN_MAP.put("原机直出模式（未隔离）", "Native Mode (Unisolated)");
+        EN_MAP.put("区域与语言预设", "Region & Locale Presets");
+        EN_MAP.put("WebRTC 泄漏防护", "WebRTC Leak Protection");
+        EN_MAP.put("仅中继 (防泄漏)", "Relay Only (Safe)");
+        EN_MAP.put("彻底禁用", "Block All");
+        EN_MAP.put("原机直连", "Native");
+        EN_MAP.put("一键轮换新指纹", "Randomize Fingerprint");
+        EN_MAP.put("检测页验证", "Fingerprint Verification");
+        EN_MAP.put("BrowserLeaks WebRTC 检测", "Test BrowserLeaks WebRTC");
+        EN_MAP.put("PixelScan 全项指纹检测", "Test PixelScan Fingerprint");
+        EN_MAP.put("环境预设", "Preset");
+        EN_MAP.put("设备模型", "Device");
+        EN_MAP.put("时区 / 语言", "Timezone / Locale");
+        EN_MAP.put("指纹种子", "Seed");
+        EN_MAP.put("泄漏防护", "Leak Guard");
+        EN_MAP.put("已剥离 X-Requested-With · 隐身桥接已隔离", "X-Requested-With stripped · Bridge isolated");
+        EN_MAP.put("已剥离 X-Requested-With · 标准模式", "X-Requested-With stripped · Standard");
+        EN_MAP.put("跟随系统", "System");
+        EN_MAP.put("原机直出 (Native)", "Native");
+        EN_MAP.put("自动防指纹 (Auto)", "Auto Stealth");
+        EN_MAP.put("中国 (cn-zh)", "China (cn-zh)");
+        EN_MAP.put("美国 (us-en)", "US East (us-en)");
+        EN_MAP.put("美西 (us-west)", "US West (us-west)");
+        EN_MAP.put("英国 (uk-en)", "UK (uk-en)");
+        EN_MAP.put("日本 (jp-ja)", "Japan (jp-ja)");
+        EN_MAP.put("加拿大 (ca-en)", "Canada (ca-en)");
+        EN_MAP.put("澳洲 (au-en)", "Australia (au-en)");
+        EN_MAP.put("自定义环境 (Custom)", "Custom Profile");
+        EN_MAP.put("原生 WebView", "Native WebView");
+        EN_MAP.put("Canvas / WebGL / Audio 已绑定确定性噪点，同种子结果稳定一致。",
+            "Canvas / WebGL / Audio noise is deterministically seeded for this profile.");
     }
 }

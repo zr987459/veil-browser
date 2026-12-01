@@ -20,11 +20,12 @@
 
 ---
 
-## Phase 2：无指纹确定性引擎 + WebRTC 防泄漏
-- [ ] 容器级指纹配置模型（Profile Seed）：确定性生成 UA / Platform / HardwareConcurrency / DeviceMemory / Screen / Locale / Timezone
-- [ ] Early-Injection 注入管线：确保所有指纹 Hook 在页面首行脚本执行前生效并覆盖 iframe/Worker 边界
-- [ ] Canvas / WebGL / AudioContext / FontMetrics / ClientRects 确定性微扰动算法与自检页验证
-- [ ] WebRTC 防泄漏开关与 ICE 候选过滤策略
+## Phase 2：无指纹确定性引擎 + WebRTC 防泄漏 + 隐身控制台（当前阶段）
+- [x] 容器级指纹配置模型（`VeilContainerEnv`）：9 套区域预设（`native` / `auto` / `cn-zh` / `us-en` / `us-west` / `uk-en` / `jp-ja` / `ca-en` / `au-en`）、32-bit Seed 确定性设备映射、JSON 持久化与 `UserAgentMetadata` / `Accept-Language` 请求头对齐
+- [x] Document-Start 注入管线（`VeilAntiDetectJs` + `BrowserController`）：基于 `addDocumentStartJavaScript`（`TabSession` 管理 `ScriptHandler` + 老版本 `onPageStarted` 回退），覆盖 `iframe` 与 Blob `Worker` 边界，隐身模式彻底隐藏 `__acid_gm_host__`
+- [x] `navigator.*`、DST 精确 `Date`/`Intl` 时区、Canvas 2D / WebGL / AudioContext 确定性微扰动、`Screen`/DPR 与 `Function.prototype.toString` 原生签名伪装
+- [x] WebRTC 防泄漏开关（`sanitize` 中继隔离与 SDP/ICE 过滤 / `block` 彻底禁用 / `off` 原机直连）
+- [x] 隐身防指纹控制台（`VeilFingerprintSheet`）：状态总览卡、区域预设胶囊、WebRTC 切换、一键轮换指纹与 BrowserLeaks / PixelScan 检测页直达
 
 ---
 

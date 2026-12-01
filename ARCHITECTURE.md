@@ -34,8 +34,11 @@
 - **目标**：构建确定性、可复现的浏览器指纹伪装与底层网络/硬件特征防泄漏层。
 - **设计要点**：
   - **基础防泄漏（Phase 1 已落地）**：通过 `androidx.webkit` (`WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST` + `WebSettingsCompat.setRequestedWithHeaderOriginAllowList(..., emptySet())`) 移除 WebView 默认携带的 `X-Requested-With` 应用包名头；`BrowserController.sanitizeDefaultUserAgent` 彻底清理默认 UA 中的 `; wv` 与 `Version/x.x` 标识；`UserscriptManager` 在无启用脚本或非匹配域名页面上禁止注入 `page_bootstrap.js` 与 `__acid_gm_host__` 原生桥，并确保 `agent_bridge.js` 仅在 Agent/MCP 激活时按需注入。
-  - **WebRTC 防泄漏（Phase 2）**：拦截 `RTCPeerConnection` / `enumerateDevices` 防止通过 STUN/TURN 暴露真实局域网或出口 IP。
-  - **确定性指纹引擎（Phase 2）**：基于容器种子（Seeded PRNG）在文档早期统一重写 Canvas 2D / WebGL / AudioContext / ClientRects / `navigator` / `screen` / 时区与语言指纹，确保同容器内稳定一致、跨容器互不关联。
+  - **WebRTC 防泄漏（Phase 2 已落地）**：支持 `sanitize`（强制 `iceTransportPolicy: 'relay'`、过滤 `host`/`srflx`/`prflx`/内网与 `.local` ICE 候选并清洗 SDP）、`block`（拦截 `RTCPeerConnection` 构造抛出 `NotAllowedError`）与 `off` 三档策略。
+  - **确定性指纹引擎与隐身控制台（Phase 2 已落地）**：
+    - `VeilContainerEnv` 提供 9 套预设（`native` / `auto` / `cn-zh` / `us-en` / `us-west` / `uk-en` / `jp-ja` / `ca-en` / `au-en`）、32-bit 种子确定性设备映射（12 款主流移动端与 Win/Mac 桌面 Profile）、JSON 私有目录持久化（`veil_container_env.json`，预留 `containerId` 与 Phase 3 `proxyUrl`）、纯净 Chrome UA 生成、`UserAgentMetadata` Client Hints 与 `Accept-Language` 请求头对齐。
+    - `VeilAntiDetectJs` 经 `WebViewCompat.addDocumentStartJavaScript`（`TabSession` 持有 `ScriptHandler` 生命周期并在低版本 WebView 自动回退至 `onPageStarted`）在页面首行脚本前注入全闭包防指纹脚本：覆盖 `Navigator` / `UserAgentData`、DST 精确 `Date` / `Intl` 时区与语言、`hash32` 确定性 Canvas 2D / WebGL / AudioContext 噪点、`Screen` / `devicePixelRatio`、`Function.prototype.toString` 原生签名伪装、同源 `iframe` 同步注入与 Blob `Worker` CSP 自动回退垫片，并在隐身模式下彻底卸载 `__acid_gm_host__` 原生桥。
+    - `VeilFingerprintSheet` 提供状态总览卡、3×3 区域预设胶囊、WebRTC 三态切换、一键轮换新指纹以及 BrowserLeaks WebRTC / PixelScan 一键直达检测。
 
 ### 模块四：多容器与多进程独立代理 + MCP/Bridge 平替 Pi 浏览器
 - **目标**：实现真正物理隔离的多身份工作空间，并对外提供标准化的 MCP / HTTP Bridge 自动化能力以平替 Pi 浏览器。

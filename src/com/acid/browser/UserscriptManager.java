@@ -58,6 +58,7 @@ public class UserscriptManager {
     private UserscriptNativeBridge.Host mHost;
     private final UserscriptDependencyResolver mDepResolver;
     private String mBridgeJs = "";
+    private volatile boolean mStealthHideBridge = false;
 
     /**
      * Parsed scripts, refreshed from disk when the directory changes. Guarded by itself
@@ -152,8 +153,20 @@ public class UserscriptManager {
         return false;
     }
 
+    public void setStealthHideBridge(boolean hide) {
+        mStealthHideBridge = hide;
+    }
+
+    public boolean isStealthHideBridge() {
+        return mStealthHideBridge;
+    }
+
     public void syncBridgeAttachment(WebView wv, String url) {
         if (wv == null) return;
+        if (mStealthHideBridge) {
+            detachFromWebView(wv);
+            return;
+        }
         if (hasAnyEnabledScript() || isScriptSite(url)) {
             attachToWebView(wv);
         } else {
@@ -173,6 +186,10 @@ public class UserscriptManager {
 
     public void injectBootstrap(WebView wv, String url) {
         if (wv == null || url == null || url.isEmpty()) return;
+        if (mStealthHideBridge) {
+            detachFromWebView(wv);
+            return;
+        }
         boolean scriptSite = isScriptSite(url);
         UserscriptNativeBridge existing;
         synchronized (mBridges) {
@@ -360,6 +377,10 @@ public class UserscriptManager {
 
     public void attachToWebView(WebView wv) {
         if (wv == null) return;
+        if (mStealthHideBridge) {
+            detachFromWebView(wv);
+            return;
+        }
         try {
             synchronized (mBridges) {
                 UserscriptNativeBridge bridge = mBridges.get(wv);

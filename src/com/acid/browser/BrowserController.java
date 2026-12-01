@@ -32,7 +32,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
-import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.ScriptHandler;
+import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import com.acid.browser.download.DownloadCoordinator;
@@ -102,6 +103,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public volatile boolean pendingLazyLoad = false;
         public volatile int zoomPercent = 100;
         public VeilPinchZoom pinchZoom = null;
+        public ScriptHandler veilScriptHandler = null;
+        public String lastAppliedVeilKey = "";
         public Bitmap snapshot = null;
 
         public TabSession(int id, WebView webView) {
@@ -161,6 +164,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private boolean mFileChooserAllowMultiple = false;
     private int mFileChooserTabId = -1;
     private BrowserDataStore mDataStore = null;
+    private VeilContainerEnv.Profile mContainerEnv = VeilContainerEnv.NATIVE;
     private boolean mApplyingHotReload = false;
     private static final long TAB_SESSION_SAVE_DEBOUNCE_MS = 350L;
     private volatile boolean mSuppressTabSessionPersistence = false;
@@ -260,6 +264,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
         mUserscriptManager = new UserscriptManager(context);
         mUserscriptManager.setHost(new UserscriptHostBridge(this, mUserscriptManager, mMainHandler, context));
+        mContainerEnv = VeilContainerEnv.loadDefaultProfile(context);
+        if (mContainerEnv == null) {
+            mContainerEnv = VeilContainerEnv.createAuto();
+        }
+        mIsDesktopMode = mContainerEnv.desktop;
+        mUserscriptManager.setStealthHideBridge(mContainerEnv.isIsolated());
         mSkillManager = new SkillManager(context, getWorkspaceDir());
         if (mDataStore != null) {
             mDataStore.setWorkspaceDir(getWorkspaceDir());
@@ -416,7 +426,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             if (initialUrl != null && !initialUrl.isEmpty()) {
                 loadUrlWithTab(tab, targetUrl, true);
             } else {
-                wv.loadUrl(targetUrl);
+                loadWebViewUrlWithVeilHeaders(wv, targetUrl);
             }
         }
 
@@ -435,7 +445,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         if (tab.title == null || tab.title.isEmpty()) {
             tab.title = targetUrl;
         }
-        tab.webView.loadUrl(targetUrl);
+        loadWebViewUrlWithVeilHeaders(tab.webView, targetUrl);
     }
 
     public void suppressTabSessionPersistence() {
@@ -700,6 +710,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             toRemove.pinchZoom.detach();
             toRemove.pinchZoom = null;
         }
+        removeVeilScriptHandler(toRemove);
         if (mUserscriptManager != null) {
             mUserscriptManager.detachFromWebView(toRemove.webView);
         }
@@ -772,6 +783,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     t.pinchZoom.detach();
                     t.pinchZoom = null;
                 }
+                removeVeilScriptHandler(t);
                 if (mUserscriptManager != null) {
                     mUserscriptManager.detachFromWebView(t.webView);
                 }
@@ -1090,6 +1102,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
 
         applyIdentityToSettings(wv, tab.isDesktopMode);
+        installVeilDocumentStartScript(tab, false);
         applyDarkModeToSettings(wv, mDarkMode);
         applyIncognitoToSettings(wv, mIncognitoMode);
         int textZoom = mDataStore != null ? mDataStore.getWebTextZoom() : AcidSettings.WEB_TEXT_ZOOM_DEFAULT;
@@ -1098,14 +1111,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         s.setLoadsImagesAutomatically(!blockImages);
         s.setBlockNetworkImage(blockImages);
 
-        // Phase 1 Leak Guard: Strip default X-Requested-With package header from WebView requests
-        try {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, Collections.<String>emptySet());
-            }
-        } catch (Throwable ignored) {}
-
-        // Attach Userscript Native Bridge only when userscripts are enabled (or on script sites)
+        // Attach Userscript Native Bridge only when userscripts are enabled and not in Veil stealth mode
         if (mUserscriptManager != null) {
             mUserscriptManager.syncBridgeAttachment(wv, tab.url);
         }
@@ -1330,6 +1336,16 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     cancelPendingFileChooser("navigated");
                 }
                 mUploadManager.cancelForTab(tab.id, "navigated");
+                // Fallback for older WebViews lacking DOCUMENT_START_SCRIPT support
+                if (mContainerEnv != null && mContainerEnv.isIsolated() && tab.veilScriptHandler == null
+                    && url != null && !url.startsWith("file://") && !url.startsWith("about:")
+                    && !url.startsWith("data:") && !url.startsWith("acid://")) {
+                    String effectiveUa = VeilContainerEnv.buildEffectiveUa(mContext, mContainerEnv, tab.isDesktopMode, null);
+                    String fallbackJs = VeilAntiDetectJs.build(mContext, mContainerEnv, tab.isDesktopMode, effectiveUa, "acid://");
+                    if (fallbackJs != null && !fallbackJs.isEmpty()) {
+                        view.evaluateJavascript(fallbackJs, null);
+                    }
+                }
                 // Install the phase bootstrap first; it reports document-start / end / idle
                 // back to us when the page really reaches them.
                 mUserscriptManager.injectBootstrap(view, url);
@@ -1793,16 +1809,122 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
     private void applyIdentityToSettings(WebView wv, boolean desktopMode) {
         if (wv == null) return;
-        WebSettings s = wv.getSettings();
-        if (desktopMode) {
-            s.setUserAgentString(UA_DESKTOP);
-        } else {
-            // Restore genuine native WebView default UA - "do not spoof, just be yourself"
-            String defaultUa = getDefaultUserAgent();
-            s.setUserAgentString(defaultUa != null ? defaultUa : null);
+        VeilContainerEnv.applyToWebSettings(mContext, wv.getSettings(), mContainerEnv, desktopMode, null);
+    }
+
+    private void removeVeilScriptHandler(TabSession tab) {
+        if (tab == null) return;
+        if (tab.veilScriptHandler != null) {
+            try {
+                tab.veilScriptHandler.remove();
+            } catch (Throwable ignored) {}
+            tab.veilScriptHandler = null;
         }
-        s.setUseWideViewPort(true);
-        s.setLoadWithOverviewMode(desktopMode);
+        tab.lastAppliedVeilKey = "";
+    }
+
+    private void installVeilDocumentStartScript(TabSession tab, boolean forceReinstall) {
+        if (tab == null || tab.webView == null) return;
+        VeilContainerEnv.Profile env = mContainerEnv != null ? mContainerEnv : VeilContainerEnv.NATIVE;
+        if (!env.isIsolated()) {
+            removeVeilScriptHandler(tab);
+            return;
+        }
+        boolean effectiveDesktop = tab.isDesktopMode || env.desktop;
+        String effectiveUa = VeilContainerEnv.buildEffectiveUa(mContext, env, effectiveDesktop, null);
+        String key = env.preset + "|" + env.timezone + "|" + env.locale + "|" + env.acceptLanguage
+            + "|" + env.device + "|" + effectiveDesktop + "|" + env.seed + "|" + env.webrtcMode + "|" + effectiveUa;
+        if (!forceReinstall && tab.veilScriptHandler != null && key.equals(tab.lastAppliedVeilKey)) {
+            return;
+        }
+        removeVeilScriptHandler(tab);
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                String antiJs = VeilAntiDetectJs.build(mContext, env, effectiveDesktop, effectiveUa, "acid://");
+                if (antiJs != null && !antiJs.isEmpty()) {
+                    tab.veilScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                        tab.webView, antiJs, Collections.singleton("*")
+                    );
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "addDocumentStartJavaScript failed, using onPageStarted fallback", t);
+            tab.veilScriptHandler = null;
+        }
+        tab.lastAppliedVeilKey = key;
+    }
+
+    private void loadWebViewUrlWithVeilHeaders(WebView wv, String url) {
+        if (wv == null || url == null) return;
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+            Map<String, String> headers = VeilContainerEnv.extraHeaders(mContainerEnv);
+            if (headers != null && !headers.isEmpty()) {
+                wv.loadUrl(url, headers);
+                return;
+            }
+        }
+        wv.loadUrl(url);
+    }
+
+    public VeilContainerEnv.Profile getContainerEnv() {
+        return mContainerEnv != null ? mContainerEnv : VeilContainerEnv.NATIVE;
+    }
+
+    public void setContainerEnv(VeilContainerEnv.Profile profile, boolean reloadActive) {
+        VeilContainerEnv.Profile prev = getContainerEnv();
+        VeilContainerEnv.Profile next = profile != null ? profile : VeilContainerEnv.NATIVE;
+        boolean desktopChanged = next.desktop != prev.desktop;
+        mContainerEnv = next;
+        VeilContainerEnv.saveDefaultProfile(mContext, next);
+        if (desktopChanged) {
+            mIsDesktopMode = next.desktop;
+        }
+        if (mUserscriptManager != null) {
+            mUserscriptManager.setStealthHideBridge(next.isIsolated());
+        }
+        for (TabSession t : mTabs) {
+            if (t == null || t.webView == null) continue;
+            if (desktopChanged) {
+                t.isDesktopMode = next.desktop;
+            }
+            if (mUserscriptManager != null) {
+                if (next.isIsolated()) {
+                    mUserscriptManager.detachFromWebView(t.webView);
+                } else {
+                    mUserscriptManager.syncBridgeAttachment(t.webView, t.url);
+                }
+            }
+            applyIdentityToSettings(t.webView, t.isDesktopMode);
+            installVeilDocumentStartScript(t, true);
+        }
+        if (reloadActive && mActiveTab != null && mActiveTab.webView != null && !mActiveTab.pendingLazyLoad) {
+            String curUrl = mActiveTab.url;
+            if (curUrl != null && (curUrl.startsWith("http://") || curUrl.startsWith("https://"))) {
+                loadWebViewUrlWithVeilHeaders(mActiveTab.webView, curUrl);
+            } else {
+                mActiveTab.webView.reload();
+            }
+        }
+        if (mListener != null) {
+            mListener.onModeChanged(isDesktopMode(), mOverlayView != null ? mOverlayView.getControlMode() : AgentOverlayView.MODE_HUMAN, mSomEnabled);
+        }
+        schedulePersistTabSession();
+    }
+
+    public void switchVeilPreset(String presetId, boolean reloadActive) {
+        VeilContainerEnv.Profile next = VeilContainerEnv.switchPreset(getContainerEnv(), presetId);
+        setContainerEnv(next, reloadActive);
+    }
+
+    public void setVeilWebrtcMode(String webrtcMode, boolean reloadActive) {
+        VeilContainerEnv.Profile cur = getContainerEnv();
+        if (!cur.isIsolated()) return;
+        setContainerEnv(cur.withWebrtcMode(webrtcMode), reloadActive);
+    }
+
+    public void randomizeVeilFingerprint(boolean reloadActive) {
+        VeilContainerEnv.Profile next = VeilContainerEnv.randomize(getContainerEnv());
+        setContainerEnv(next, reloadActive);
     }
 
     private void applyIncognitoToSettings(WebView wv, boolean incognito) {
@@ -2465,7 +2587,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         if (mUserscriptManager != null) {
             mUserscriptManager.syncBridgeAttachment(tab.webView, url);
         }
-        tab.webView.loadUrl(url);
+        loadWebViewUrlWithVeilHeaders(tab.webView, url);
         schedulePersistTabSession();
     }
 
@@ -2492,6 +2614,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         if (tab == null || tab.webView == null) return;
         tab.isDesktopMode = desktop;
         applyIdentityToSettings(tab.webView, desktop);
+        installVeilDocumentStartScript(tab, false);
         if (!tab.pendingLazyLoad && DesktopViewportManager.isEligibleUrl(tab.url)) {
             DesktopViewportManager.applyDesktopViewport(tab.webView, desktop);
             if (tab.pinchZoom != null && tab.zoomPercent != 100 && VeilPinchZoom.isEligibleZoomUrl(tab.url)) {
@@ -2526,6 +2649,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
         mAutomationDriver.clearAllScreenshotFrames();
         mIsDesktopMode = desktop;
+        if (mContainerEnv != null && mContainerEnv.desktop != desktop) {
+            mContainerEnv = mContainerEnv.withDesktop(desktop);
+            VeilContainerEnv.saveDefaultProfile(mContext, mContainerEnv);
+        }
         for (TabSession t : mTabs) {
             if (t != mActiveTab && isTabDrivenByAgent(t.id)) {
                 continue;
@@ -2863,6 +2990,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         for (TabSession t : tabsCopy) {
             if (t != null && t.webView != null) {
                 try {
+                    removeVeilScriptHandler(t);
                     if (mWebViewContainer != null) {
                         mWebViewContainer.removeView(t.webView);
                     }

@@ -109,6 +109,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private UserscriptSheet mUserscriptSheet;
     private SkillSheet mSkillSheet;
     private AdBlockSheet mAdBlockSheet;
+    private VeilFingerprintSheet mStealthSheet;
     private BrowserSettingsSheet mSettingsSheet;
     private AboutSheet mAboutSheet;
     private McpSheet mMcpSheet;
@@ -630,6 +631,20 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         );
         attachModalSheet(mAdBlockSheet);
 
+        // 7b. Veil Stealth & Anti-Detect Console
+        mStealthSheet = new VeilFingerprintSheet(
+            this,
+            mController,
+            new VeilFingerprintSheet.OnStealthStateChangeListener() {
+                @Override
+                public void onStealthStateChanged(VeilContainerEnv.Profile profile) {
+                    updateShieldVisual();
+                    updateMenuSheetCards();
+                }
+            }
+        );
+        attachModalSheet(mStealthSheet);
+
         // 8. Model Provider Configuration
         mProviderConfigSheet = new ModelProviderConfigSheet(
             this, mAgentLoop.getModelStore(),
@@ -979,6 +994,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             public void onOpenAdBlock() {
                 mAdBlockSheet.renderContent();
                 mOverlayStack.openRootModal(mAdBlockSheet);
+            }
+
+            @Override
+            public void onOpenStealth() {
+                if (mStealthSheet != null) {
+                    mStealthSheet.renderContent();
+                    mOverlayStack.openRootModal(mStealthSheet);
+                }
             }
 
             @Override
@@ -1747,7 +1770,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             mTabsOverview.renderTabsGrid();
         }
         AcidBottomSheetView[] allSheets = new AcidBottomSheetView[]{
-            mSettingsSheet, mAboutSheet, mMcpSheet, mAdBlockSheet,
+            mSettingsSheet, mAboutSheet, mMcpSheet, mAdBlockSheet, mStealthSheet,
             mUserscriptSheet, mSkillSheet, mBookmarksHistorySheet,
             mDownloadsSheet, mDownloadConfirmSheet, mSessionsSheet,
             mModelSelectorSheet, mProviderConfigSheet
@@ -2182,6 +2205,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             mController != null && mController.isDesktopMode(),
             mIsFullscreenMode,
             mHttpServer != null && mHttpServer.isRunning(),
+            mController != null && mController.getContainerEnv().isIsolated(),
             providerCount,
             modelCount
         );
@@ -2190,7 +2214,10 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private void updateShieldVisual() {
         if (mBtnShield == null) return;
         boolean adBlockEnabled = AdBlockManager.getInstance(this).isEnabled();
-        int normalColor = adBlockEnabled ? AcidTheme.accent(mIsDarkMode) : AcidTheme.muted(mIsDarkMode);
+        boolean stealthEnabled = mController != null && mController.getContainerEnv().isIsolated();
+        int normalColor = (adBlockEnabled || stealthEnabled)
+            ? AcidTheme.accent(mIsDarkMode)
+            : AcidTheme.muted(mIsDarkMode);
         AgentLockChromeOverlay.applyIconButtonLockStyle(
             mShieldBox, mBtnShield, isChromeLockedByAgent(), true,
             mIsDarkMode, normalColor, AcidTheme.RADIUS_CONTROL

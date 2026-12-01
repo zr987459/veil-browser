@@ -83,6 +83,7 @@ public class AcidIcons {
     public static final int ICON_FULLSCREEN_EXIT = 50;// fullscreen collapse corners
     public static final int ICON_TEXT_SIZE = 51;      // typographic "TT" text size icon
     public static final int ICON_ADD_TO_HOME = 52;    // rounded app tile with plus (add to home screen)
+    public static final int ICON_STEALTH = 53;        // stealth anti-detect shield with visor
 
     /**
      * Parses a subset of SVG path data ("M x y L x y H x V y C x1 y1 x2 y2 x y Z")
@@ -625,6 +626,13 @@ public class AcidIcons {
                 // Rounded app tile with plus glyph
                 p.addRoundRect(new RectF(4f, 4f, 20f, 20f), 4f, 4f, Path.Direction.CW);
                 p.addPath(parseSvgPath("M 12 8.2 V 15.8 M 8.2 12 H 15.8"));
+                break;
+
+            case ICON_STEALTH:
+                // Security shield with stealth mask/visor geometry
+                p.addPath(parseSvgPath("M 12 2.5 L 4 6 V 11.5 C 4 16.8 7.4 20.6 12 22 C 16.6 20.6 20 16.8 20 11.5 V 6 L 12 2.5 Z"));
+                p.addPath(parseSvgPath("M 7.6 10.6 H 16.4 L 15.2 13.4 H 8.8 Z"));
+                p.addPath(parseSvgPath("M 9.6 16.2 H 14.4"));
                 break;
 
 

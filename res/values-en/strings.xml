@@ -23,6 +23,7 @@
     <string name="menu_settings">Settings</string>
     <string name="menu_model_config">Models</string>
     <string name="menu_adblock">AdBlock</string>
+    <string name="menu_stealth">Stealth</string>
     <string name="menu_userscripts">Userscripts</string>
     <string name="menu_skills">Skills</string>
     <string name="menu_fullscreen">Fullscreen</string>
@@ -65,6 +66,20 @@
     <string name="agent_sample_2">Build a Snake game and display it on the page</string>
     <string name="agent_sample_3">Remove ads on the current page</string>
     <string name="agent_sample_4">Download media from the current page</string>
+
+    <!-- Veil Stealth & Anti-Detect Console -->
+    <string name="stealth_sheet_title">Stealth &amp; Anti-Detect</string>
+    <string name="stealth_status_active">Stealth Protection Active</string>
+    <string name="stealth_status_native">Native Mode (Unisolated)</string>
+    <string name="stealth_section_presets">Region &amp; Locale Presets</string>
+    <string name="stealth_section_webrtc">WebRTC Leak Protection</string>
+    <string name="stealth_webrtc_sanitize">Relay Only (Safe)</string>
+    <string name="stealth_webrtc_block">Block All</string>
+    <string name="stealth_webrtc_off">Native</string>
+    <string name="stealth_btn_randomize">Randomize Fingerprint</string>
+    <string name="stealth_section_verify">Fingerprint Verification</string>
+    <string name="stealth_btn_browserleaks">Test BrowserLeaks WebRTC</string>
+    <string name="stealth_btn_pixelscan">Test PixelScan Fingerprint</string>
 
     <!-- Common Dialog Actions -->
     <string name="action_confirm">OK</string>
