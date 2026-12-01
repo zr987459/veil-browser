@@ -6727,8 +6727,10 @@ public final class TestRunner {
             try {
                 List<VeilKeepAliveManager.KeepAliveRule> rules = kaReload.listRules();
                 assertEquals(Integer.valueOf(2), Integer.valueOf(rules.size()), "Reloaded 2 keep-alive rules");
-                assertEquals(Integer.valueOf(30), Integer.valueOf(rules.get(0).intervalMinutes),
-                    "Reloaded interval 30m");
+                assertEquals(Integer.valueOf(5), Integer.valueOf(rules.get(0).intervalMinutes),
+                    "Most recently added c2 rule at index 0 has interval 5m");
+                assertEquals(Integer.valueOf(30), Integer.valueOf(rules.get(1).intervalMinutes),
+                    "Earlier c1 rule at index 1 has interval 30m");
                 assertEquals(Integer.valueOf(1), Integer.valueOf(kaReload.deleteRulesForContainer("c1")),
                     "Deleted c1 keep-alive rule");
                 assertEquals(Integer.valueOf(1), Integer.valueOf(kaReload.listRules().size()),
