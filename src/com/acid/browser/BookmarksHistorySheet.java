@@ -3,7 +3,9 @@ package com.acid.browser;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -41,6 +43,7 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
 
     public interface OnNavigateListener {
         void onNavigateUrl(String url);
+        void onNavigateBookmark(String url, String containerId);
     }
 
     public interface BookmarkIoListener {
@@ -772,14 +775,14 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_BOOKMARK, "收藏当前页", new Runnable() {
                 @Override
                 public void run() {
-                    showBookmarkFormDialog(-1, mCurrentPageTitle, mCurrentPageUrl, defaultFolderForAdd());
+                    showBookmarkFormDialog(-1, mCurrentPageTitle, mCurrentPageUrl, defaultFolderForAdd(), defaultContainerForAdd());
                 }
             }));
         }
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_PLUS, "手动添加书签", new Runnable() {
             @Override
             public void run() {
-                showBookmarkFormDialog(-1, "", "", defaultFolderForAdd());
+                showBookmarkFormDialog(-1, "", "", defaultFolderForAdd(), defaultContainerForAdd());
             }
         }));
         if (mCachedTabEntries != null && !mCachedTabEntries.isEmpty()) {
@@ -1185,6 +1188,24 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             checkIndicator = null;
             if (!isBookmarks && item.time > 0) {
                 rowBuilder.trailingText(ctx, mIsDarkMode, formatTimestamp(item.time));
+            } else if (isBookmarks && item.containerId != null && !item.containerId.isEmpty()
+                    && !VeilContainerManager.DEFAULT_CONTAINER_ID.equals(item.containerId)
+                    && mController != null && mController.getContainerManager() != null) {
+                VeilContainerManager.Container c = mController.getContainerManager().getContainer(item.containerId);
+                if (c != null) {
+                    int cColor;
+                    try {
+                        cColor = Color.parseColor(c.color);
+                    } catch (Throwable ignored) {
+                        cColor = AcidTheme.accent(mIsDarkMode);
+                    }
+                    TextView badge = AcidWidgets.statusTag(
+                        ctx, mIsDarkMode, "● " + AcidLocale.tr(c.label), cColor
+                    );
+                    badge.setMaxWidth(AcidTheme.dp(ctx, 96));
+                    badge.setEllipsize(TextUtils.TruncateAt.END);
+                    rowBuilder.trailingView(badge);
+                }
             }
         }
 
@@ -1212,7 +1233,11 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
                 }
                 closeEntireModalFlow();
                 if (mNavigateListener != null) {
-                    mNavigateListener.onNavigateUrl(item.url);
+                    if (isBookmarks) {
+                        mNavigateListener.onNavigateBookmark(item.url, item.containerId);
+                    } else {
+                        mNavigateListener.onNavigateUrl(item.url);
+                    }
                 }
             }
         });
@@ -1289,6 +1314,29 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         }
     }
 
+    private String defaultContainerForAdd() {
+        if (mController == null) return "";
+        BrowserController.TabSession active = mController.getActiveTab();
+        if (active == null || active.containerId == null || active.containerId.isEmpty()
+                || VeilContainerManager.DEFAULT_CONTAINER_ID.equals(active.containerId)) {
+            return "";
+        }
+        return active.containerId;
+    }
+
+    private String resolveTargetContainerForNewTab(String boundContainerId) {
+        if (mController != null && mController.getContainerManager() != null
+                && boundContainerId != null && !boundContainerId.trim().isEmpty()
+                && mController.getContainerManager().hasContainer(boundContainerId.trim())) {
+            return boundContainerId.trim();
+        }
+        BrowserController.TabSession active = mController != null ? mController.getActiveTab() : null;
+        if (active != null && active.containerId != null && !active.containerId.isEmpty()) {
+            return active.containerId;
+        }
+        return VeilContainerManager.DEFAULT_CONTAINER_ID;
+    }
+
     private void showBookmarkContextMenu(View anchor, final int index, final BrowserDataStore.EntryItem item) {
         final Context ctx = getContext();
         List<AcidContextMenu.ActionItem> actions = new ArrayList<AcidContextMenu.ActionItem>();
@@ -1296,21 +1344,25 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             @Override
             public void run() {
                 closeEntireModalFlow();
-                if (mController != null) mController.createNewTab(item.url, true);
+                if (mController != null) {
+                    mController.openNewTabInContainer(item.url, resolveTargetContainerForNewTab(item.containerId), true);
+                }
             }
         }));
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_PLUS, "后台打开", new Runnable() {
             @Override
             public void run() {
                 closeEntireModalFlow();
-                if (mController != null) mController.createNewTab(item.url, false);
+                if (mController != null) {
+                    mController.openNewTabInContainer(item.url, resolveTargetContainerForNewTab(item.containerId), false);
+                }
                 AcidFeedback.info(ctx, "已在后台打开新标签");
             }
         }));
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_EDIT, "编辑书签", new Runnable() {
             @Override
             public void run() {
-                showBookmarkFormDialog(index, item.title, item.url, item.folder);
+                showBookmarkFormDialog(index, item.title, item.url, item.folder, item.containerId);
             }
         }));
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_CHECK, "批量选择", new Runnable() {
@@ -1349,7 +1401,7 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_BOOKMARK, "添加到书签", new Runnable() {
             @Override
             public void run() {
-                showBookmarkFormDialog(-1, item.title, item.url, "");
+                showBookmarkFormDialog(-1, item.title, item.url, "", defaultContainerForAdd());
             }
         }));
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_CHECK, "批量选择", new Runnable() {
@@ -1430,11 +1482,131 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         layout.addView(hsv, hLp);
     }
 
+    private void addContainerBindingPicker(
+        final Context ctx,
+        LinearLayout layout,
+        final String[] selectedContainerId
+    ) {
+        if (mController == null || mController.getContainerManager() == null) return;
+        final List<VeilContainerManager.Container> containers = mController.getContainerManager().listContainers();
+        if (containers == null || containers.isEmpty()) return;
+
+        // If previously bound container no longer exists, display as unbound by default
+        String cur = selectedContainerId[0] != null ? selectedContainerId[0].trim() : "";
+        if (!cur.isEmpty() && !mController.getContainerManager().hasContainer(cur)) {
+            cur = "";
+            selectedContainerId[0] = "";
+        }
+
+        layout.addView(AcidWidgets.fieldLabel(ctx, mIsDarkMode, "容器绑定"));
+
+        HorizontalScrollView hsv = new HorizontalScrollView(ctx);
+        hsv.setHorizontalScrollBarEnabled(false);
+        final LinearLayout chipRow = new LinearLayout(ctx);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        final List<LinearLayout> pillViews = new ArrayList<LinearLayout>();
+        final List<TextView> pillLabels = new ArrayList<TextView>();
+        final List<String> pillIds = new ArrayList<String>();
+        final List<Integer> pillColors = new ArrayList<Integer>();
+
+        // Option 0: Unbound (follow current container)
+        pillIds.add("");
+        pillColors.add(Integer.valueOf(AcidTheme.accent(mIsDarkMode)));
+        for (int i = 0; i < containers.size(); i++) {
+            VeilContainerManager.Container c = containers.get(i);
+            pillIds.add(c.id);
+            int cColor;
+            try {
+                cColor = Color.parseColor(c.color);
+            } catch (Throwable ignored) {
+                cColor = AcidTheme.accent(mIsDarkMode);
+            }
+            pillColors.add(Integer.valueOf(cColor));
+        }
+
+        final Runnable[] refreshStyles = new Runnable[1];
+        refreshStyles[0] = new Runnable() {
+            @Override
+            public void run() {
+                String activeId = selectedContainerId[0] != null ? selectedContainerId[0] : "";
+                for (int i = 0; i < pillViews.size(); i++) {
+                    boolean sel = activeId.equals(pillIds.get(i));
+                    int color = pillColors.get(i).intValue();
+                    int fill = sel ? AcidTheme.softTint(color, mIsDarkMode ? 44 : 26) : AcidTheme.subtle(mIsDarkMode);
+                    int stroke = sel ? color : AcidTheme.border(mIsDarkMode);
+                    pillViews.get(i).setBackground(AcidTheme.interactiveBg(
+                        ctx, fill, AcidTheme.rowPressed(mIsDarkMode), stroke, AcidTheme.RADIUS_PILL
+                    ));
+                    pillLabels.get(i).setTextColor(sel ? color : AcidTheme.muted(mIsDarkMode));
+                    pillLabels.get(i).setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                }
+            }
+        };
+
+        for (int i = 0; i < pillIds.size(); i++) {
+            final String idVal = pillIds.get(i);
+            final int cColor = pillColors.get(i).intValue();
+            LinearLayout pill = new LinearLayout(ctx);
+            pill.setOrientation(LinearLayout.HORIZONTAL);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setPadding(AcidTheme.dp(ctx, 10), AcidTheme.dp(ctx, 5), AcidTheme.dp(ctx, 10), AcidTheme.dp(ctx, 5));
+            pill.setClickable(true);
+            pill.setFocusable(true);
+
+            if (i > 0) {
+                View dot = new View(ctx);
+                GradientDrawable dotBg = new GradientDrawable();
+                dotBg.setShape(GradientDrawable.OVAL);
+                dotBg.setColor(cColor);
+                dot.setBackground(dotBg);
+                LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(AcidTheme.dp(ctx, 7), AcidTheme.dp(ctx, 7));
+                dLp.rightMargin = AcidTheme.dp(ctx, 5);
+                pill.addView(dot, dLp);
+            }
+
+            TextView tv = new TextView(ctx);
+            String labelText = (i == 0)
+                ? AcidLocale.tr("不绑定容器")
+                : AcidLocale.tr(containers.get(i - 1).label);
+            tv.setText(labelText);
+            tv.setSingleLine(true);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BADGE);
+            pill.addView(tv);
+
+            pill.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectedContainerId[0] = idVal;
+                    refreshStyles[0].run();
+                }
+            });
+
+            pillViews.add(pill);
+            pillLabels.add(tv);
+
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (i > 0) pLp.leftMargin = AcidTheme.dp(ctx, 6);
+            chipRow.addView(pill, pLp);
+        }
+
+        refreshStyles[0].run();
+        hsv.addView(chipRow);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        hLp.bottomMargin = AcidTheme.dp(ctx, 6);
+        layout.addView(hsv, hLp);
+    }
+
     private void showBookmarkFormDialog(
         final int editIndex,
         String initTitle,
         String initUrl,
-        String initFolder
+        String initFolder,
+        String initContainerId
     ) {
         final boolean isEdit = (editIndex >= 0);
         final Context ctx = getContext();
@@ -1448,6 +1620,9 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             "选填，多级用 / 分隔",
             true
         );
+        final String[] selectedContainerId = new String[] {
+            initContainerId != null ? initContainerId.trim() : ""
+        };
 
         LinearLayout layout = new LinearLayout(ctx);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -1460,6 +1635,7 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         layout.addView(AcidWidgets.fieldLabel(ctx, mIsDarkMode, "文件夹"));
         layout.addView(etFolder);
         addFolderQuickPickChips(ctx, layout, etFolder);
+        addContainerBindingPicker(ctx, layout, selectedContainerId);
 
         new AcidDialog(ctx, mIsDarkMode)
             .setTitle(isEdit ? "编辑书签" : "添加书签")
@@ -1476,10 +1652,11 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
                         return false;
                     }
                     String normFolder = NetscapeBookmarkCodec.normalizeFolderPath(f);
+                    String boundCid = selectedContainerId[0] != null ? selectedContainerId[0].trim() : "";
                     if (isEdit) {
-                        mDataStore.updateBookmark(editIndex, t, validUrl, normFolder);
+                        mDataStore.updateBookmark(editIndex, t, validUrl, normFolder, boundCid);
                     } else {
-                        mDataStore.addBookmark(t, validUrl, normFolder);
+                        mDataStore.addBookmark(t, validUrl, normFolder, boundCid);
                     }
                     if (mActiveTab == TAB_BOOKMARKS) {
                         if (!normFolder.isEmpty() && mActiveFolderFilter != null && !mActiveFolderFilter.equals(normFolder)) {

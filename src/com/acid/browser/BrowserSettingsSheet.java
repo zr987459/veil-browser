@@ -215,11 +215,14 @@ public class BrowserSettingsSheet extends AcidBottomSheetView {
                         ctx, mIsDarkMode, AcidIcons.ICON_CONTAINER, accent,
                         AcidSettings.SHOW_ACCOUNT_STRIP.title,
                         "在底部工具栏上方显示同站多账号快捷切换条",
-                        mDataStore.isShowAccountStrip(),
+                        mDataStore.isShowAccountStrip() && !mDataStore.isAccountStripCollapsed(),
                         new AcidWidgets.OnToggleListener() {
                             @Override
                             public void onToggle(boolean isChecked) {
                                 mDataStore.setShowAccountStrip(isChecked);
+                                if (isChecked) {
+                                    mDataStore.setAccountStripCollapsed(false);
+                                }
                                 if (mListener != null) mListener.onShowAccountStripChanged(isChecked);
                             }
                         }

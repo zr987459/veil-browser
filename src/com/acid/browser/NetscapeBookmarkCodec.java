@@ -440,9 +440,10 @@ public final class NetscapeBookmarkCodec {
                 String title = o.optString("title", "").trim();
                 if (title.isEmpty()) title = url;
                 String folder = normalizeFolderPath(o.optString("folder", ""));
+                String containerId = o.optString("containerId", "");
                 long time = o.optLong("time", 0L);
                 if (time < 0L) time = 0L;
-                list.add(new BrowserDataStore.EntryItem(title, url, time, folder));
+                list.add(new BrowserDataStore.EntryItem(title, url, time, folder, containerId));
             }
             if (list.isEmpty()) {
                 return ImportParseResult.error("未在 JSON 文件中找到有效书签");

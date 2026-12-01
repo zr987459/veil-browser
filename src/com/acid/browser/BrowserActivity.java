@@ -18,6 +18,7 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -206,6 +207,22 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
     }
 
+    private void navigateBookmarkFromSecondaryUi(String url, String containerId) {
+        if (mController == null) return;
+        if (isChromeLockedByAgent()) {
+            VeilContainerManager mgr = mController.getContainerManager();
+            String cid = (containerId != null && !containerId.trim().isEmpty()
+                    && mgr != null && mgr.hasContainer(containerId.trim()))
+                ? containerId.trim()
+                : (mController.getActiveTab() != null
+                    ? mController.getActiveTab().containerId
+                    : VeilContainerManager.DEFAULT_CONTAINER_ID);
+            mController.openNewTabInContainer(url, cid, true);
+        } else {
+            mController.openBookmarkUrl(url, containerId);
+        }
+    }
+
     private void syncChromeLockUi() {
         if (mController == null || mBottomBar == null) return;
         boolean locked = isChromeLockedByAgent();
@@ -278,6 +295,9 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             public void onBookmarksChanged() {
                 if (mBookmarksHistorySheet != null && mBookmarksHistorySheet.isShowing()) {
                     mBookmarksHistorySheet.onBookmarksStoreChanged();
+                }
+                if (mController != null) {
+                    mController.pushBookmarksToActiveHomeTabs();
                 }
             }
         });
@@ -544,6 +564,12 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 public void onNavigateUrl(String url) {
                     mOverlayStack.dismissAllModals();
                     navigateFromSecondaryUi(url);
+                }
+
+                @Override
+                public void onNavigateBookmark(String url, String containerId) {
+                    mOverlayStack.dismissAllModals();
+                    navigateBookmarkFromSecondaryUi(url, containerId);
                 }
             }
         );
@@ -1333,6 +1359,15 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 }
             }
         });
+        mContainerBadge.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                if (blockIfChromeLocked()) return true;
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                toggleAccountStripCollapsed();
+                return true;
+            }
+        });
         LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
@@ -1470,7 +1505,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
         mAccountStripScroll = buildAccountStrip();
         mMainContentLayout.addView(mAccountStripScroll, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(42)
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(29)
         ));
 
         // --- Bottom 5-Button Toolbar ---
@@ -1648,7 +1683,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             int desiredGravity = (placeAtTop ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
             int desiredTop = placeAtTop ? dp(56) : 0;
             boolean stripVisible = mAccountStripScroll != null && mAccountStripScroll.getVisibility() == View.VISIBLE;
-            int desiredBottom = placeAtTop ? 0 : dp(stripVisible ? 102 : 60);
+            int desiredBottom = placeAtTop ? 0 : dp(stripVisible ? 90 : 60);
             if (lp.gravity != desiredGravity || lp.topMargin != desiredTop || lp.bottomMargin != desiredBottom) {
                 lp.gravity = desiredGravity;
                 lp.topMargin = desiredTop;
@@ -1807,6 +1842,15 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 if (mTabsOverview != null) {
                     mTabsOverview.toggle();
                 }
+            }
+        });
+        mBtnTabs.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                if (blockIfChromeLocked()) return true;
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                toggleAccountStripCollapsed();
+                return true;
             }
         });
         bar.addView(mBtnTabs, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
@@ -2803,16 +2847,32 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         mAccountStripRow = new LinearLayout(this);
         mAccountStripRow.setOrientation(LinearLayout.HORIZONTAL);
         mAccountStripRow.setGravity(Gravity.CENTER_VERTICAL);
-        mAccountStripRow.setPadding(dp(10), dp(4), dp(10), dp(4));
+        mAccountStripRow.setPadding(dp(6), dp(2), dp(6), dp(2));
         hsv.addView(mAccountStripRow, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
         return hsv;
     }
 
+    private void toggleAccountStripCollapsed() {
+        if (mDataStore == null) return;
+        boolean currentlyVisible = mDataStore.isShowAccountStrip() && !mDataStore.isAccountStripCollapsed();
+        if (currentlyVisible) {
+            mDataStore.setAccountStripCollapsed(true);
+            updateAccountStrip();
+            AcidFeedback.info(this, "已收起底部容器条，长按地址栏容器角标或标签键可随时展开");
+        } else {
+            mDataStore.setShowAccountStrip(true);
+            mDataStore.setAccountStripCollapsed(false);
+            updateAccountStrip();
+            AcidFeedback.info(this, "已展开底部容器条");
+        }
+    }
+
     private void updateAccountStrip() {
         if (mAccountStripScroll == null || mAccountStripRow == null) return;
-        boolean showSetting = mDataStore == null || mDataStore.isShowAccountStrip();
+        boolean showSetting = mDataStore == null
+            || (mDataStore.isShowAccountStrip() && !mDataStore.isAccountStripCollapsed());
         boolean videoFullscreen = mController != null && mController.isCustomViewShowing();
         boolean shouldShow = showSetting && !mIsPwaStandalone && !mIsFullscreenMode && !videoFullscreen;
 
@@ -2828,6 +2888,33 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         mAccountStripRow.removeAllViews();
 
         final boolean dark = mIsDarkMode;
+
+        // Leftmost slim "⌄" collapse button (24dp x 22dp)
+        LinearLayout collapseBtn = new LinearLayout(this);
+        collapseBtn.setGravity(Gravity.CENTER);
+        collapseBtn.setClickable(true);
+        collapseBtn.setFocusable(true);
+        collapseBtn.setBackground(AcidTheme.interactiveBg(
+            this, AcidTheme.subtle(dark), AcidTheme.rowPressed(dark), AcidTheme.border(dark), 11
+        ));
+        collapseBtn.addView(new AcidIcons.SvgIconView(
+            this, AcidIcons.ICON_CHEVRON_DOWN, AcidTheme.muted(dark), 13
+        ));
+        collapseBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (blockIfChromeLocked()) return;
+                if (mDataStore != null) {
+                    mDataStore.setAccountStripCollapsed(true);
+                }
+                updateAccountStrip();
+                AcidFeedback.info(BrowserActivity.this, "已收起底部容器条，长按地址栏容器角标或标签键可随时展开");
+            }
+        });
+        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(dp(24), dp(22));
+        colLp.rightMargin = dp(5);
+        mAccountStripRow.addView(collapseBtn, colLp);
+
         final List<VeilContainerManager.Container> all = mController.getContainerManager().listContainers();
         final VeilContainerManager.Container active = mController.getActiveContainer();
         final String activeId = active != null ? active.id : VeilContainerManager.DEFAULT_CONTAINER_ID;
@@ -2863,7 +2950,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             LinearLayout capsule = new LinearLayout(this);
             capsule.setOrientation(LinearLayout.HORIZONTAL);
             capsule.setGravity(Gravity.CENTER_VERTICAL);
-            capsule.setPadding(dp(10), dp(4), dp(10), dp(4));
+            capsule.setPadding(dp(7), dp(1), dp(7), dp(1));
 
             int fill;
             int stroke;
@@ -2878,7 +2965,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 stroke = AcidTheme.border(dark);
             }
             capsule.setBackground(AcidTheme.interactiveBg(
-                this, fill, AcidTheme.rowPressed(dark), stroke, 18
+                this, fill, AcidTheme.rowPressed(dark), stroke, 11
             ));
             capsule.setClickable(true);
             capsule.setFocusable(true);
@@ -2888,8 +2975,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             dotBg.setShape(GradientDrawable.OVAL);
             dotBg.setColor(cColor);
             dot.setBackground(dotBg);
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(9), dp(9));
-            dLp.rightMargin = dp(6);
+            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+            dLp.rightMargin = dp(4);
             capsule.addView(dot, dLp);
 
             TextView tv = new TextView(this);
@@ -2903,8 +2990,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             tv.setText(labelSb.toString());
             tv.setSingleLine(true);
             tv.setEllipsize(TextUtils.TruncateAt.END);
-            tv.setMaxWidth(dp(120));
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            tv.setMaxWidth(dp(104));
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             tv.setTypeface(isActive ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             tv.setTextColor(isActive ? cColor : (hasSameSiteTab ? AcidTheme.text(dark) : AcidTheme.muted(dark)));
             capsule.addView(tv);
@@ -2926,25 +3013,23 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             });
 
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(23)
             );
-            cLp.rightMargin = dp(6);
+            cLp.rightMargin = dp(5);
             mAccountStripRow.addView(capsule, cLp);
         }
 
-        // Rightmost "+" quick-create container capsule
-        TextView addBtn = new TextView(this);
-        addBtn.setText("＋");
+        // Rightmost "+" quick-create container capsule (compact 24dp x 23dp)
+        LinearLayout addBtn = new LinearLayout(this);
         addBtn.setGravity(Gravity.CENTER);
-        addBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        addBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        addBtn.setTextColor(AcidTheme.text(dark));
-        addBtn.setPadding(dp(11), 0, dp(11), 0);
         addBtn.setBackground(AcidTheme.interactiveBg(
-            this, AcidTheme.subtle(dark), AcidTheme.rowPressed(dark), AcidTheme.border(dark), 18
+            this, AcidTheme.subtle(dark), AcidTheme.rowPressed(dark), AcidTheme.border(dark), 11
         ));
         addBtn.setClickable(true);
         addBtn.setFocusable(true);
+        addBtn.addView(new AcidIcons.SvgIconView(
+            this, AcidIcons.ICON_PLUS, AcidTheme.text(dark), 12
+        ));
         addBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2952,44 +3037,58 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 promptQuickCreateAccountContainer();
             }
         });
-        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)
-        );
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(dp(24), dp(23));
         mAccountStripRow.addView(addBtn, addLp);
     }
 
     private void handleAccountCapsuleClick(VeilContainerManager.Container target, String currentHost) {
         if (mController == null || target == null) return;
-        VeilContainerManager.Container active = mController.getActiveContainer();
-        if (active != null && active.id.equals(target.id)) {
-            AcidFeedback.info(this, AcidLocale.tr("当前已处于「") + AcidLocale.tr(target.label) + AcidLocale.tr("」"));
-            return;
+        BrowserController.ContainerCapsuleClickPlan plan =
+            BrowserController.resolveContainerCapsuleClickPlan(
+                mController.getTabs(),
+                mController.getActiveTab(),
+                target.id,
+                currentHost,
+                mController.getHomeUrl()
+            );
+        switch (plan.action) {
+            case ALREADY_ACTIVE:
+                AcidFeedback.info(this, AcidLocale.tr("当前已处于「") + AcidLocale.tr(target.label) + AcidLocale.tr("」"));
+                break;
+            case SWITCH_SAME_SITE_TAB:
+            case SWITCH_EXISTING_TAB:
+                mController.switchToTab(plan.targetTabId);
+                AcidFeedback.info(this, AcidLocale.tr("已切换到 ") + AcidLocale.tr(target.label));
+                break;
+            case OPEN_CONTAINER_HOME:
+            default:
+                mController.openNewTabInContainer(mController.getHomeUrl(), target.id, true);
+                AcidFeedback.info(this, AcidLocale.tr("已在「") + AcidLocale.tr(target.label) + AcidLocale.tr("」打开主页"));
+                break;
         }
-        BrowserController.TabSession existing = (currentHost != null && !currentHost.isEmpty())
-            ? mController.findTabByContainerAndHost(target.id, currentHost)
-            : null;
-        if (existing != null) {
-            mController.switchToTab(existing.id);
-            AcidFeedback.info(this, AcidLocale.tr("已切换到 ") + AcidLocale.tr(target.label));
-            return;
-        }
-        BrowserController.TabSession currentTab = mController.getActiveTab();
-        String targetUrl;
-        if (currentTab != null && currentTab.url != null
-            && !mController.isHomeUrl(currentTab.url)
-            && !"about:blank".equalsIgnoreCase(currentTab.url.trim())
-            && !VeilCookieManager.extractRawHost(currentTab.url).isEmpty()) {
-            targetUrl = currentTab.url;
-        } else {
-            targetUrl = mController.getHomeUrl();
-        }
-        mController.openNewTabInContainer(targetUrl, target.id, true);
-        AcidFeedback.info(this, AcidLocale.tr("已在「") + AcidLocale.tr(target.label) + AcidLocale.tr("」打开"));
     }
 
     private void showAccountCapsuleMenu(View anchor, final VeilContainerManager.Container target) {
         if (target == null) return;
         List<AcidContextMenu.ActionItem> items = new java.util.ArrayList<AcidContextMenu.ActionItem>();
+        VeilContainerManager.Container active = mController != null ? mController.getActiveContainer() : null;
+        BrowserController.TabSession currentTab = mController != null ? mController.getActiveTab() : null;
+        final String curUrl = (currentTab != null && mController.isRealWebPageUrl(currentTab.url))
+            ? currentTab.url
+            : null;
+        if (curUrl != null && (active == null || !active.id.equals(target.id))) {
+            items.add(new AcidContextMenu.ActionItem(
+                AcidIcons.ICON_TABS,
+                "在此容器打开当前网页",
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        mController.openNewTabInContainer(curUrl, target.id, true);
+                        AcidFeedback.info(BrowserActivity.this, AcidLocale.tr("已在「") + AcidLocale.tr(target.label) + AcidLocale.tr("」打开"));
+                    }
+                }
+            ));
+        }
         items.add(new AcidContextMenu.ActionItem(
             AcidIcons.ICON_COOKIE,
             "Cookie 提取与登录态",

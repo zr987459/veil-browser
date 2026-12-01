@@ -169,6 +169,41 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                 }
                 container.addView(heroCard);
 
+                final BrowserDataStore dataStore = mController != null ? mController.getDataStore() : null;
+                if (dataStore != null) {
+                    boolean stripVisible = dataStore.isShowAccountStrip() && !dataStore.isAccountStripCollapsed();
+                    LinearLayout stripSwitchCard = AcidWidgets.groupCard(
+                        ctx,
+                        dark,
+                        AcidWidgets.switchRow(
+                            ctx,
+                            dark,
+                            AcidIcons.ICON_CONTAINER,
+                            accentColor,
+                            "显示底部容器条",
+                            null,
+                            stripVisible,
+                            new AcidWidgets.OnToggleListener() {
+                                @Override
+                                public void onToggle(boolean isChecked) {
+                                    if (isChecked) {
+                                        dataStore.setShowAccountStrip(true);
+                                        dataStore.setAccountStripCollapsed(false);
+                                    } else {
+                                        dataStore.setAccountStripCollapsed(true);
+                                    }
+                                    notifyContainersChanged();
+                                }
+                            }
+                        )
+                    );
+                    LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    swLp.topMargin = AcidTheme.dp(ctx, 8);
+                    container.addView(stripSwitchCard, swLp);
+                }
+
                 // 2. Container Cards
                 container.addView(AcidWidgets.sectionHeader(ctx, dark, "容器列表"));
                 List<VeilContainerManager.Container> all = mgr.listContainers();

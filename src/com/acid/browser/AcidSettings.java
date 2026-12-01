@@ -416,6 +416,10 @@ public final class AcidSettings {
         "show_account_strip", "show_account_strip", true, "底部多账号快捷切换条", true, false
     ));
 
+    public static final BoolKey ACCOUNT_STRIP_COLLAPSED = register(new BoolKey(
+        "account_strip_collapsed", "account_strip_collapsed", false, "收起底部容器条", true, false
+    ));
+
     public static final BoolKey ADBLOCK_ENABLED = register(new BoolKey(
         "adblock_enabled", "adblock_enabled", true, "广告拦截", true, false
     ));

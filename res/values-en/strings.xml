@@ -106,6 +106,13 @@
     <string name="proxy_sub_title">Proxy Subscriptions &amp; Purity</string>
     <string name="proxy_sub_pick_node">Pick from Subscription</string>
 
+    <!-- Veil Phase 3A.4: Bookmark Container Binding & Bottom Strip UX -->
+    <string name="bookmark_container_binding">Container</string>
+    <string name="bookmark_container_unbound">Unbound (Follow Current)</string>
+    <string name="container_open_current_page">Open Current Page in This Container</string>
+    <string name="account_strip_show">Show Bottom Container Strip</string>
+    <string name="account_strip_collapsed_toast">Container strip collapsed. Long-press the address bar container badge or Tabs button to expand.</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">OK</string>
     <string name="action_cancel">Cancel</string>

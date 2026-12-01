@@ -324,6 +324,18 @@
             text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
         }
 
+        .tile-container-dot {
+            position: absolute;
+            right: 4px;
+            bottom: 4px;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            border: 1.5px solid var(--card-bg);
+            box-sizing: border-box;
+            pointer-events: none;
+        }
+
         .tile-title {
             font-size: 11.5px;
             color: var(--tile-text);
@@ -413,6 +425,7 @@
 
         let isEnglishUi = false;
         const iconDataMap = {};
+        const containerColorMap = {};
         try {
             localStorage.removeItem('acid_favicon_data_v2');
         } catch (e) {}
@@ -637,6 +650,24 @@
             label.className = 'tile-title';
             label.textContent = item.title;
 
+            const cid = (item.containerId && typeof item.containerId === 'string') ? item.containerId.trim() : '';
+            const cColor = item.containerColor || (cid ? containerColorMap[cid] : '');
+            if (cid && cid !== 'default' && cColor) {
+                const cDot = document.createElement('span');
+                cDot.className = 'tile-container-dot';
+                cDot.style.background = cColor;
+                wrapper.appendChild(cDot);
+            }
+
+            tile.addEventListener('click', function(e) {
+                e.preventDefault();
+                let dest = 'acid://open-bookmark?url=' + encodeURIComponent(item.url || '');
+                if (cid) {
+                    dest += '&containerId=' + encodeURIComponent(cid);
+                }
+                window.location.href = dest;
+            });
+
             tile.appendChild(wrapper);
             tile.appendChild(label);
             return tile;
@@ -695,13 +726,21 @@
 
         function renderBookmarks(list, persistSnap) {
             const items = Array.isArray(list) ? list : FALLBACK_BOOKMARKS;
+            let colorChanged = false;
+            items.forEach(it => {
+                if (it && it.containerId && it.containerColor && containerColorMap[it.containerId] !== it.containerColor) {
+                    containerColorMap[it.containerId] = it.containerColor;
+                    colorChanged = true;
+                }
+            });
             const cleanItems = items.map(it => ({
                 title: (it && it.title) ? it.title : '',
                 url: (it && it.url) ? it.url : '',
-                folder: (it && it.folder) ? it.folder : ''
+                folder: (it && it.folder) ? it.folder : '',
+                containerId: (it && it.containerId) ? it.containerId : ''
             }));
             const sig = JSON.stringify(cleanItems);
-            if (sig === lastRenderedSignature) return;
+            if (!colorChanged && sig === lastRenderedSignature) return;
             lastRenderedSignature = sig;
             currentAllBookmarks = items;
 

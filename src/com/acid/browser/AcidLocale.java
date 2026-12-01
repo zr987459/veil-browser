@@ -1810,5 +1810,16 @@ public final class AcidLocale {
         EN_MAP.put(" 个节点可用", " nodes reachable");
         EN_MAP.put("支持 http://、socks5:// 或通过下方按钮选择订阅节点，留空即直连。",
             "Supports http://, socks5://, or subscription nodes via picker below. Empty = direct.");
+
+        // Phase 3A.4: Bookmark Container Binding & Bottom Container Strip UX
+        EN_MAP.put("容器绑定", "Container");
+        EN_MAP.put("不绑定容器", "Unbound (Follow Current)");
+        EN_MAP.put("在此容器打开当前网页", "Open Current Page in This Container");
+        EN_MAP.put("」打开主页", "\" (Home)");
+        EN_MAP.put("收起底部容器条", "Collapse Bottom Container Strip");
+        EN_MAP.put("显示底部容器条", "Show Bottom Container Strip");
+        EN_MAP.put("已收起底部容器条，长按地址栏容器角标或标签键可随时展开",
+            "Container strip collapsed. Long-press the address bar container badge or Tabs button to expand.");
+        EN_MAP.put("已展开底部容器条", "Container strip expanded");
     }
 }

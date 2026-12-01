@@ -169,6 +169,9 @@ public class BookmarkRepository {
                     if (item.folder != null && !item.folder.isEmpty()) {
                         o.put("folder", item.folder);
                     }
+                    if (item.containerId != null && !item.containerId.isEmpty()) {
+                        o.put("containerId", item.containerId);
+                    }
                     if (item.time > 0L) {
                         o.put("time", item.time);
                     }
@@ -354,10 +357,14 @@ public class BookmarkRepository {
     }
 
     public void addBookmark(String title, String url) {
-        addBookmark(title, url, "");
+        addBookmark(title, url, "", "");
     }
 
     public void addBookmark(String title, String url, String folder) {
+        addBookmark(title, url, folder, "");
+    }
+
+    public void addBookmark(String title, String url, String folder, String containerId) {
         if (TextUtils.isEmpty(url)) return;
         String trimmedUrl = url.trim();
         if (trimmedUrl.isEmpty()) return;
@@ -365,12 +372,13 @@ public class BookmarkRepository {
             ? title.trim()
             : trimmedUrl;
         String normFolder = NetscapeBookmarkCodec.normalizeFolderPath(folder);
+        String normContainer = containerId != null ? containerId.trim() : "";
         long now = System.currentTimeMillis();
 
         PendingFlush flush;
         synchronized (this) {
             List<BrowserDataStore.EntryItem> list = loadBookmarks();
-            list.add(0, new BrowserDataStore.EntryItem(trimmedTitle, trimmedUrl, now, normFolder));
+            list.add(0, new BrowserDataStore.EntryItem(trimmedTitle, trimmedUrl, now, normFolder, normContainer));
             flush = commitListLocked(list, true);
         }
         dispatchFlush(flush, true);
@@ -436,7 +444,7 @@ public class BookmarkRepository {
                 String curFolder = existing.folder != null ? existing.folder : "";
                 if (!normFolder.equals(curFolder)) {
                     long time = existing.time > 0L ? existing.time : now;
-                    list.set(i, new BrowserDataStore.EntryItem(existing.title, existing.url, time, normFolder));
+                    list.set(i, new BrowserDataStore.EntryItem(existing.title, existing.url, time, normFolder, existing.containerId));
                     mutated++;
                 }
             }
@@ -449,11 +457,15 @@ public class BookmarkRepository {
     }
 
     public boolean updateBookmark(int index, String title, String url) {
-        return updateBookmarkInternal(index, title, url, null, false);
+        return updateBookmarkInternal(index, title, url, null, false, null, false);
     }
 
     public boolean updateBookmark(int index, String title, String url, String folder) {
-        return updateBookmarkInternal(index, title, url, folder, true);
+        return updateBookmarkInternal(index, title, url, folder, true, null, false);
+    }
+
+    public boolean updateBookmark(int index, String title, String url, String folder, String containerId) {
+        return updateBookmarkInternal(index, title, url, folder, true, containerId, true);
     }
 
     private boolean updateBookmarkInternal(
@@ -461,7 +473,9 @@ public class BookmarkRepository {
         String title,
         String url,
         String folder,
-        boolean replaceFolder
+        boolean replaceFolder,
+        String containerId,
+        boolean replaceContainer
     ) {
         if (TextUtils.isEmpty(url)) return false;
         String trimmedUrl = url.trim();
@@ -478,10 +492,13 @@ public class BookmarkRepository {
             String targetFolder = replaceFolder
                 ? NetscapeBookmarkCodec.normalizeFolderPath(folder)
                 : (existing != null ? existing.folder : "");
+            String targetContainer = replaceContainer
+                ? (containerId != null ? containerId.trim() : "")
+                : (existing != null ? existing.containerId : "");
             long time = (existing != null && existing.time > 0L)
                 ? existing.time
                 : System.currentTimeMillis();
-            list.set(index, new BrowserDataStore.EntryItem(trimmedTitle, trimmedUrl, time, targetFolder));
+            list.set(index, new BrowserDataStore.EntryItem(trimmedTitle, trimmedUrl, time, targetFolder, targetContainer));
             flush = commitListLocked(list, true);
         }
         dispatchFlush(flush, true);
@@ -528,7 +545,7 @@ public class BookmarkRepository {
                     : trimmedUrl;
                 long time = item.time > 0L ? item.time : now;
                 String folder = NetscapeBookmarkCodec.normalizeFolderPath(item.folder);
-                list.add(new BrowserDataStore.EntryItem(title, trimmedUrl, time, folder));
+                list.add(new BrowserDataStore.EntryItem(title, trimmedUrl, time, folder, item.containerId));
                 added++;
             }
             if (added > 0) {
@@ -575,7 +592,7 @@ public class BookmarkRepository {
                     );
                 }
                 if (nextFolder != null && !nextFolder.equals(item.folder)) {
-                    list.set(i, new BrowserDataStore.EntryItem(item.title, item.url, item.time, nextFolder));
+                    list.set(i, new BrowserDataStore.EntryItem(item.title, item.url, item.time, nextFolder, item.containerId));
                     changed++;
                 }
             }
@@ -608,7 +625,7 @@ public class BookmarkRepository {
                     );
                 }
                 if (nextFolder != null && !nextFolder.equals(item.folder)) {
-                    list.set(i, new BrowserDataStore.EntryItem(item.title, item.url, item.time, nextFolder));
+                    list.set(i, new BrowserDataStore.EntryItem(item.title, item.url, item.time, nextFolder, item.containerId));
                     changed++;
                 }
             }
@@ -659,6 +676,7 @@ public class BookmarkRepository {
         }
         long time = o.optLong("time", 0L);
         String folder = o.optString("folder", "");
-        return new BrowserDataStore.EntryItem(o.optString("title", url), url, time, folder);
+        String containerId = o.optString("containerId", "");
+        return new BrowserDataStore.EntryItem(o.optString("title", url), url, time, folder, containerId);
     }
 }

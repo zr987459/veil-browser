@@ -106,6 +106,13 @@
     <string name="proxy_sub_title">代理订阅与节点纯净度</string>
     <string name="proxy_sub_pick_node">从订阅选择节点</string>
 
+    <!-- Veil Phase 3A.4: Bookmark Container Binding & Bottom Strip UX -->
+    <string name="bookmark_container_binding">容器绑定</string>
+    <string name="bookmark_container_unbound">不绑定容器</string>
+    <string name="container_open_current_page">在此容器打开当前网页</string>
+    <string name="account_strip_show">显示底部容器条</string>
+    <string name="account_strip_collapsed_toast">已收起底部容器条，长按地址栏容器角标或标签键可随时展开</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">确定</string>
     <string name="action_cancel">取消</string>

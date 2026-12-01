@@ -253,6 +253,11 @@ public final class TestRunner {
             @Override public void execute() throws Exception { testPhase3a3ProxySubscriptionsAndPurity(); }
         });
 
+        // 40. Phase 3A.4: Bookmark Container Binding, Smart Tab Reuse, 3-Level Strip Click Priority & Collapse Persistence
+        run("40. Phase 3A.4: Bookmark containerId Persistence, URL Normalization, Smart Tab Reuse, 3-Level Capsule Click & Strip Collapse State", new TestCase() {
+            @Override public void execute() throws Exception { testPhase3a4BookmarkContainerAndStripUx(); }
+        });
+
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
         System.exit(sFailed > 0 ? 1 : 0);
     }
@@ -7106,6 +7111,245 @@ public final class TestRunner {
             assertEquals("Residential", AcidLocale.tr("原生住宅"), "EN purity label");
         } finally {
             AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
+        }
+    }
+
+    // =========================================================================
+    // 40. Phase 3A.4: Bookmark Container Binding, Strip Click Priority & Collapse
+    // =========================================================================
+
+    private static void testPhase3a4BookmarkContainerAndStripUx() throws Exception {
+        File p3a4Dir = new File(System.getProperty("java.io.tmpdir"), "acid_p3a4_" + System.nanoTime());
+        p3a4Dir.mkdirs();
+        try {
+            // 1. Bookmark containerId JSON persistence, backward compatibility & folder-op preservation
+            File bmFile = new File(p3a4Dir, "bookmarks.json");
+            AcidIo.writeFileUtf8(
+                bmFile,
+                "[{\"title\":\"Legacy\",\"url\":\"https://legacy.example\",\"folder\":\"Tech\"}]"
+            );
+            InMemoryPrefs bmPrefs = new InMemoryPrefs();
+            BrowserDataStore ds = new BrowserDataStore(
+                new InMemoryPrefs(), bmPrefs, new File(p3a4Dir, "settings.json"), bmFile
+            );
+            ds.reloadBookmarksFromJsonFile(true);
+            List<BrowserDataStore.EntryItem> loaded = ds.loadBookmarks();
+            assertEquals(Integer.valueOf(1), Integer.valueOf(loaded.size()), "Loaded legacy bookmark");
+            assertEquals("", loaded.get(0).containerId, "Legacy bookmark defaults containerId to empty");
+
+            ds.addBookmark("Hark Chat", "https://chat.hark.example/", "Work", "c1");
+            ds.addBookmark("Universal", "https://univ.example", "", "");
+            List<BrowserDataStore.EntryItem> afterAdd = ds.loadBookmarks();
+            assertEquals(Integer.valueOf(3), Integer.valueOf(afterAdd.size()), "3 bookmarks present");
+            assertEquals("", afterAdd.get(0).containerId, "Unbound bookmark containerId == empty");
+            assertEquals("c1", afterAdd.get(1).containerId, "Bound bookmark persisted containerId == c1");
+
+            // Folder move & rename must preserve containerId
+            java.util.Set<Integer> moveIdx = new java.util.HashSet<Integer>();
+            moveIdx.add(Integer.valueOf(1));
+            ds.moveBookmarksToFolder(moveIdx, "Work/AI");
+            ds.renameBookmarkFolder("Work/AI", "Work/Agents");
+            List<BrowserDataStore.EntryItem> afterMove = ds.loadBookmarks();
+            assertEquals("Work/Agents", afterMove.get(1).folder, "Folder renamed");
+            assertEquals("c1", afterMove.get(1).containerId, "containerId preserved across move & rename");
+
+            // Explicit edit switches containerId & persists across fresh BrowserDataStore reload
+            assertTrue(
+                ds.updateBookmark(1, "Hark Chat", "https://chat.hark.example/", "Work/Agents", "c2"),
+                "Updated bookmark containerId to c2"
+            );
+            ds.saveBookmarksToJsonFile();
+            BrowserDataStore dsReload = new BrowserDataStore(
+                new InMemoryPrefs(), new InMemoryPrefs(), new File(p3a4Dir, "settings.json"), bmFile
+            );
+            dsReload.reloadBookmarksFromJsonFile(true);
+            List<BrowserDataStore.EntryItem> reloadedBm = dsReload.loadBookmarks();
+            assertEquals("c2", reloadedBm.get(1).containerId, "Updated containerId persisted to bookmarks.json");
+
+            // JSON import preserves containerId
+            NetscapeBookmarkCodec.ImportParseResult parsedJson = NetscapeBookmarkCodec.parseImport(
+                "[{\"title\":\"Imported\",\"url\":\"https://imp.example\",\"folder\":\"Ops\",\"containerId\":\"c9\"}]"
+            );
+            assertTrue(parsedJson.ok && parsedJson.bookmarks.size() == 1, "Parsed JSON bookmark");
+            assertEquals("c9", parsedJson.bookmarks.get(0).containerId, "JSON import preserved containerId");
+
+            // 2. URL normalization & smart bookmark routing (resolveBookmarkOpenPlan)
+            assertTrue(
+                BrowserController.urlsMatchForBookmark("https://chat.hark.ai/", "https://chat.hark.ai"),
+                "Trailing slash normalized"
+            );
+            assertTrue(
+                BrowserController.urlsMatchForBookmark("HTTPS://Chat.Hark.AI/c/1/#bottom", "https://chat.hark.ai/c/1"),
+                "Host case, trailing slash & fragment normalized"
+            );
+            assertTrue(
+                !BrowserController.urlsMatchForBookmark("https://chat.hark.ai/?q=1", "https://chat.hark.ai/?q=2"),
+                "Distinct query params do not match"
+            );
+
+            final String home = BrowserController.HOME_URL;
+            BrowserController.TabSession tDefHome = new BrowserController.TabSession(1, null, "default");
+            tDefHome.url = home;
+            tDefHome.lastActiveAt = 10L;
+
+            BrowserController.TabSession tC1Home = new BrowserController.TabSession(2, null, "c1");
+            tC1Home.url = "acid://home";
+            tC1Home.lastActiveAt = 20L;
+
+            BrowserController.TabSession tC1Chat = new BrowserController.TabSession(3, null, "c1");
+            tC1Chat.url = "https://chat.hark.ai/#latest";
+            tC1Chat.lastActiveAt = 30L;
+
+            BrowserController.TabSession tC1Docs = new BrowserController.TabSession(4, null, "c1");
+            tC1Docs.url = "https://docs.example.com";
+            tC1Docs.lastActiveAt = 40L;
+
+            List<BrowserController.TabSession> tabPool = Arrays.asList(tDefHome, tC1Home, tC1Chat, tC1Docs);
+
+            // Case A: Bound c1 bookmark already open in c1 -> switch directly without duplicating
+            BrowserController.BookmarkOpenPlan p1 = BrowserController.resolveBookmarkOpenPlan(
+                tabPool, tDefHome, "https://chat.hark.ai/", "c1", true, false, -1, home
+            );
+            assertEquals(BrowserController.BookmarkOpenPlan.Action.SWITCH_EXISTING_TAB, p1.action,
+                "Reuses existing matching URL tab in bound container");
+            assertEquals(Integer.valueOf(3), Integer.valueOf(p1.targetTabId), "Switches to tab 3");
+
+            // Case B: Bound c1 bookmark not open, active tab is already in c1 -> load in active tab
+            BrowserController.BookmarkOpenPlan p2 = BrowserController.resolveBookmarkOpenPlan(
+                tabPool, tC1Docs, "https://newsite.example", "c1", true, false, -1, home
+            );
+            assertEquals(BrowserController.BookmarkOpenPlan.Action.LOAD_IN_CURRENT_TAB, p2.action,
+                "Loads in active tab when already in target container");
+            assertEquals(Integer.valueOf(4), Integer.valueOf(p2.targetTabId), "Uses active tab 4");
+
+            // Case C: Bound c1 bookmark not open, active tab in default, c1 has home tab -> reuse c1 home tab
+            BrowserController.BookmarkOpenPlan p3 = BrowserController.resolveBookmarkOpenPlan(
+                tabPool, tDefHome, "https://newsite.example", "c1", true, false, -1, home
+            );
+            assertEquals(BrowserController.BookmarkOpenPlan.Action.REUSE_CONTAINER_HOME_TAB, p3.action,
+                "Reuses target container home/blank tab");
+            assertEquals(Integer.valueOf(2), Integer.valueOf(p3.targetTabId), "Reuses tab 2");
+
+            // Case D: Bound c1 bookmark not open, no home tab in c1 -> open new tab in c1
+            List<BrowserController.TabSession> noHomePool = Arrays.asList(tDefHome, tC1Chat, tC1Docs);
+            BrowserController.BookmarkOpenPlan p4 = BrowserController.resolveBookmarkOpenPlan(
+                noHomePool, tDefHome, "https://newsite.example", "c1", true, false, -1, home
+            );
+            assertEquals(BrowserController.BookmarkOpenPlan.Action.OPEN_NEW_TAB_IN_CONTAINER, p4.action,
+                "Opens new tab in target container when no reusable tab exists");
+            assertEquals("c1", p4.targetContainerId, "New tab targets c1");
+
+            // Case E: Deleted container falls back safely to current container; unbound stays in current container
+            BrowserController.BookmarkOpenPlan p5 = BrowserController.resolveBookmarkOpenPlan(
+                tabPool, tC1Docs, "https://fallback.example", "deleted_c9", false, false, -1, home
+            );
+            assertEquals(BrowserController.BookmarkOpenPlan.Action.LOAD_IN_CURRENT_TAB, p5.action,
+                "Deleted container falls back to current tab");
+            assertEquals("c1", p5.targetContainerId, "Keeps active c1 container");
+
+            BrowserController.BookmarkOpenPlan p6 = BrowserController.resolveBookmarkOpenPlan(
+                tabPool, tC1Docs, "https://plain.example", "", false, false, -1, home
+            );
+            assertEquals(BrowserController.BookmarkOpenPlan.Action.LOAD_IN_CURRENT_TAB, p6.action,
+                "Unbound bookmark loads in current tab");
+            assertEquals("c1", p6.targetContainerId, "Unbound bookmark never switches back to default");
+
+            // Case F: Agent locked active tab is never hijacked
+            BrowserController.BookmarkOpenPlan p7 = BrowserController.resolveBookmarkOpenPlan(
+                tabPool, tC1Docs, "https://agent-safe.example", "c1", true, true, 4, home
+            );
+            assertEquals(BrowserController.BookmarkOpenPlan.Action.REUSE_CONTAINER_HOME_TAB, p7.action,
+                "Agent-locked active tab skipped in favor of c1 home tab");
+
+            // 3. Bottom container strip 3-level click priority & selectBestTabForContainer
+            BrowserController.TabSession tDefReal = new BrowserController.TabSession(10, null, "default");
+            tDefReal.url = "https://github.com/zr987459";
+            tDefReal.lastActiveAt = 50L;
+
+            BrowserController.TabSession tC1Gh = new BrowserController.TabSession(11, null, "c1");
+            tC1Gh.url = "https://github.com/other";
+            tC1Gh.lastActiveAt = 60L;
+
+            BrowserController.TabSession tC1Claude = new BrowserController.TabSession(12, null, "c1");
+            tC1Claude.url = "https://claude.ai/chats";
+            tC1Claude.lastActiveAt = 120L;
+
+            BrowserController.TabSession tC1BlankHome = new BrowserController.TabSession(13, null, "c1");
+            tC1BlankHome.url = home;
+            tC1BlankHome.lastActiveAt = 999L; // even if homepage was touched more recently, real page wins
+
+            BrowserController.TabSession tC3OnlyHome = new BrowserController.TabSession(14, null, "c3");
+            tC3OnlyHome.url = "about:blank";
+            tC3OnlyHome.lastActiveAt = 80L;
+
+            List<BrowserController.TabSession> stripTabs = Arrays.asList(
+                tDefReal, tC1Gh, tC1Claude, tC1BlankHome, tC3OnlyHome
+            );
+
+            // Priority 1: Same host tab in target container wins even if another real page has newer lastActiveAt
+            BrowserController.ContainerCapsuleClickPlan cPlan1 =
+                BrowserController.resolveContainerCapsuleClickPlan(
+                    stripTabs, tDefReal, "c1", "github.com", home
+                );
+            assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.SWITCH_SAME_SITE_TAB, cPlan1.action,
+                "Priority 1 picks same-site tab in target container");
+            assertEquals(Integer.valueOf(11), Integer.valueOf(cPlan1.targetTabId), "Switches to same-host tab 11");
+
+            // Priority 2a: No same-host match -> picks most recently active real webpage tab (12, not homepage 13)
+            BrowserController.TabSession tDefNews = new BrowserController.TabSession(15, null, "default");
+            tDefNews.url = "https://news.ycombinator.com";
+            tDefNews.lastActiveAt = 200L;
+            BrowserController.ContainerCapsuleClickPlan cPlan2 =
+                BrowserController.resolveContainerCapsuleClickPlan(
+                    stripTabs, tDefNews, "c1", "ycombinator.com", home
+                );
+            assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.SWITCH_EXISTING_TAB, cPlan2.action,
+                "Priority 2 switches to existing real webpage tab instead of opening duplicate");
+            assertEquals(Integer.valueOf(12), Integer.valueOf(cPlan2.targetTabId),
+                "Picks most recently active real webpage tab 12");
+
+            // Priority 2b: Target container has only home/blank tab -> switches to it without creating duplicate
+            BrowserController.ContainerCapsuleClickPlan cPlan3 =
+                BrowserController.resolveContainerCapsuleClickPlan(
+                    stripTabs, tDefNews, "c3", "ycombinator.com", home
+                );
+            assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.SWITCH_EXISTING_TAB, cPlan3.action,
+                "Priority 2b switches to existing blank/home tab in c3");
+            assertEquals(Integer.valueOf(14), Integer.valueOf(cPlan3.targetTabId), "Switches to tab 14");
+
+            // Priority 3: Empty container (0 tabs) -> opens container homepage
+            BrowserController.ContainerCapsuleClickPlan cPlan4 =
+                BrowserController.resolveContainerCapsuleClickPlan(
+                    stripTabs, tDefNews, "c4_empty", "ycombinator.com", home
+                );
+            assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.OPEN_CONTAINER_HOME, cPlan4.action,
+                "Priority 3 opens container homepage when target has 0 tabs");
+
+            // 4. ACCOUNT_STRIP_COLLAPSED persistence & bilingual translations
+            File settingsFile = new File(p3a4Dir, "strip_settings.json");
+            InMemoryPrefs sPrefs = new InMemoryPrefs();
+            BrowserDataStore sStore = new BrowserDataStore(sPrefs, new InMemoryPrefs(), settingsFile);
+            assertTrue(!sStore.isAccountStripCollapsed(), "ACCOUNT_STRIP_COLLAPSED defaults to false");
+            sStore.setAccountStripCollapsed(true);
+            assertTrue(sStore.isAccountStripCollapsed(), "ACCOUNT_STRIP_COLLAPSED set to true");
+            sStore.saveSettingsToJsonFile();
+
+            BrowserDataStore sStoreReload = new BrowserDataStore(new InMemoryPrefs(), new InMemoryPrefs(), settingsFile);
+            sStoreReload.reloadSettingsFromJsonFile(true);
+            assertTrue(sStoreReload.isAccountStripCollapsed(), "ACCOUNT_STRIP_COLLAPSED persisted via settings.json");
+
+            boolean prevEn = AcidLocale.isEn();
+            try {
+                AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+                assertEquals("Container", AcidLocale.tr("容器绑定"), "EN bookmark container label");
+                assertEquals("Unbound (Follow Current)", AcidLocale.tr("不绑定容器"), "EN unbound container pill");
+                assertEquals("Open Current Page in This Container", AcidLocale.tr("在此容器打开当前网页"), "EN capsule context action");
+                assertEquals("Show Bottom Container Strip", AcidLocale.tr("显示底部容器条"), "EN strip switch label");
+            } finally {
+                AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
+            }
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(p3a4Dir);
         }
     }
 }

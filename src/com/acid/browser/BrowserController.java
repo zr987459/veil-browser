@@ -105,6 +105,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public volatile boolean pendingLazyLoad = false;
         public volatile boolean proxyFrozen = false;
         public volatile int zoomPercent = 100;
+        public volatile long lastActiveAt = 0L;
         public VeilPinchZoom pinchZoom = null;
         public ScriptHandler veilScriptHandler = null;
         public String lastAppliedVeilKey = "";
@@ -183,6 +184,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private boolean mApplyingHotReload = false;
     private static final long TAB_SESSION_SAVE_DEBOUNCE_MS = 350L;
     private volatile boolean mSuppressTabSessionPersistence = false;
+    private long mLastTouchMs = 0L;
     private final Runnable mPersistTabSessionRunnable = new Runnable() {
         @Override
         public void run() {
@@ -429,6 +431,280 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return VeilCookieManager.extractRegistrableHost(active.url);
     }
 
+    private synchronized long nextTouchTimestamp() {
+        long now = System.currentTimeMillis();
+        if (now <= mLastTouchMs) {
+            now = mLastTouchMs + 1L;
+        }
+        mLastTouchMs = now;
+        return now;
+    }
+
+    public static boolean isRealWebPageUrl(String url, String effectiveHomeUrl) {
+        if (url == null) return false;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+        if (isHomeUrl(trimmed, effectiveHomeUrl)) return false;
+        if ("about:blank".equalsIgnoreCase(trimmed)) return false;
+        return true;
+    }
+
+    public boolean isRealWebPageUrl(String url) {
+        return isRealWebPageUrl(url, getHomeUrl());
+    }
+
+    public static String normalizeUrlForBookmarkMatch(String rawUrl) {
+        if (rawUrl == null) return "";
+        String s = rawUrl.trim();
+        if (s.isEmpty()) return "";
+        int hash = s.indexOf('#');
+        if (hash >= 0) {
+            s = s.substring(0, hash);
+        }
+        int schemeIdx = s.indexOf("://");
+        if (schemeIdx > 0) {
+            String scheme = s.substring(0, schemeIdx).toLowerCase(java.util.Locale.ROOT);
+            String rest = s.substring(schemeIdx + 3);
+            int qIdx = rest.indexOf('?');
+            String authAndPath = qIdx >= 0 ? rest.substring(0, qIdx) : rest;
+            String query = qIdx >= 0 ? rest.substring(qIdx) : "";
+            int slashIdx = authAndPath.indexOf('/');
+            String authority = (slashIdx >= 0 ? authAndPath.substring(0, slashIdx) : authAndPath)
+                .toLowerCase(java.util.Locale.ROOT);
+            String path = slashIdx >= 0 ? authAndPath.substring(slashIdx) : "";
+            while (path.endsWith("/")) {
+                path = path.substring(0, path.length() - 1);
+            }
+            return scheme + "://" + authority + path + query;
+        }
+        while (s.length() > 1 && s.endsWith("/") && !s.endsWith("://")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        return s;
+    }
+
+    public static boolean urlsMatchForBookmark(String a, String b) {
+        String na = normalizeUrlForBookmarkMatch(a);
+        String nb = normalizeUrlForBookmarkMatch(b);
+        return !na.isEmpty() && na.equals(nb);
+    }
+
+    public static TabSession selectBestTabForContainer(
+        List<TabSession> tabs,
+        String containerId,
+        String effectiveHomeUrl
+    ) {
+        if (tabs == null || tabs.isEmpty()) return null;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        TabSession bestReal = null;
+        TabSession bestHomeOrBlank = null;
+        for (int i = 0; i < tabs.size(); i++) {
+            TabSession t = tabs.get(i);
+            if (t == null || !cid.equals(t.containerId)) continue;
+            if (isRealWebPageUrl(t.url, effectiveHomeUrl)) {
+                if (bestReal == null || t.lastActiveAt >= bestReal.lastActiveAt) {
+                    bestReal = t;
+                }
+            } else {
+                if (bestHomeOrBlank == null || t.lastActiveAt >= bestHomeOrBlank.lastActiveAt) {
+                    bestHomeOrBlank = t;
+                }
+            }
+        }
+        return bestReal != null ? bestReal : bestHomeOrBlank;
+    }
+
+    public TabSession findBestExistingTabForContainer(String containerId) {
+        return selectBestTabForContainer(mTabs, containerId, getHomeUrl());
+    }
+
+    public static final class ContainerCapsuleClickPlan {
+        public enum Action {
+            ALREADY_ACTIVE,
+            SWITCH_SAME_SITE_TAB,
+            SWITCH_EXISTING_TAB,
+            OPEN_CONTAINER_HOME
+        }
+        public final Action action;
+        public final int targetTabId;
+
+        public ContainerCapsuleClickPlan(Action action, int targetTabId) {
+            this.action = action;
+            this.targetTabId = targetTabId;
+        }
+    }
+
+    public static ContainerCapsuleClickPlan resolveContainerCapsuleClickPlan(
+        List<TabSession> tabs,
+        TabSession activeTab,
+        String targetContainerId,
+        String currentHost,
+        String effectiveHomeUrl
+    ) {
+        String targetCid = VeilContainerManager.normalizeContainerId(targetContainerId);
+        String activeCid = activeTab != null ? activeTab.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+        if (targetCid.equals(activeCid)) {
+            return new ContainerCapsuleClickPlan(
+                ContainerCapsuleClickPlan.Action.ALREADY_ACTIVE,
+                activeTab != null ? activeTab.id : -1
+            );
+        }
+        boolean currentIsReal = activeTab != null && isRealWebPageUrl(activeTab.url, effectiveHomeUrl);
+        String normHost = currentHost != null ? currentHost.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (currentIsReal && !normHost.isEmpty() && tabs != null) {
+            TabSession bestSameSite = null;
+            for (int i = 0; i < tabs.size(); i++) {
+                TabSession t = tabs.get(i);
+                if (t != null && targetCid.equals(t.containerId)
+                    && normHost.equals(VeilCookieManager.extractRegistrableHost(t.url))) {
+                    if (bestSameSite == null || t.lastActiveAt >= bestSameSite.lastActiveAt) {
+                        bestSameSite = t;
+                    }
+                }
+            }
+            if (bestSameSite != null) {
+                return new ContainerCapsuleClickPlan(
+                    ContainerCapsuleClickPlan.Action.SWITCH_SAME_SITE_TAB,
+                    bestSameSite.id
+                );
+            }
+        }
+        TabSession bestExisting = selectBestTabForContainer(tabs, targetCid, effectiveHomeUrl);
+        if (bestExisting != null) {
+            return new ContainerCapsuleClickPlan(
+                ContainerCapsuleClickPlan.Action.SWITCH_EXISTING_TAB,
+                bestExisting.id
+            );
+        }
+        return new ContainerCapsuleClickPlan(
+            ContainerCapsuleClickPlan.Action.OPEN_CONTAINER_HOME,
+            -1
+        );
+    }
+
+    public static final class BookmarkOpenPlan {
+        public enum Action {
+            SWITCH_EXISTING_TAB,
+            LOAD_IN_CURRENT_TAB,
+            REUSE_CONTAINER_HOME_TAB,
+            OPEN_NEW_TAB_IN_CONTAINER
+        }
+        public final Action action;
+        public final int targetTabId;
+        public final String targetContainerId;
+
+        public BookmarkOpenPlan(Action action, int targetTabId, String targetContainerId) {
+            this.action = action;
+            this.targetTabId = targetTabId;
+            this.targetContainerId = targetContainerId != null ? targetContainerId : "";
+        }
+    }
+
+    public static BookmarkOpenPlan resolveBookmarkOpenPlan(
+        List<TabSession> tabs,
+        TabSession activeTab,
+        String url,
+        String boundContainerId,
+        boolean boundContainerExists,
+        boolean chromeLockedByAgent,
+        int agentBoundTabId,
+        String effectiveHomeUrl
+    ) {
+        String cid = boundContainerId != null ? boundContainerId.trim() : "";
+        if (!cid.isEmpty() && boundContainerExists) {
+            if (tabs != null) {
+                TabSession matched = null;
+                for (int i = 0; i < tabs.size(); i++) {
+                    TabSession t = tabs.get(i);
+                    if (t != null && cid.equals(t.containerId) && urlsMatchForBookmark(t.url, url)) {
+                        if (matched == null || t.lastActiveAt >= matched.lastActiveAt) {
+                            matched = t;
+                        }
+                    }
+                }
+                if (matched != null) {
+                    return new BookmarkOpenPlan(BookmarkOpenPlan.Action.SWITCH_EXISTING_TAB, matched.id, cid);
+                }
+            }
+            if (activeTab != null && cid.equals(activeTab.containerId) && !chromeLockedByAgent) {
+                return new BookmarkOpenPlan(BookmarkOpenPlan.Action.LOAD_IN_CURRENT_TAB, activeTab.id, cid);
+            }
+            if (tabs != null) {
+                TabSession reuseHome = null;
+                for (int i = 0; i < tabs.size(); i++) {
+                    TabSession t = tabs.get(i);
+                    if (t != null && cid.equals(t.containerId)
+                        && t.id != agentBoundTabId
+                        && !isRealWebPageUrl(t.url, effectiveHomeUrl)) {
+                        if (reuseHome == null || t.lastActiveAt >= reuseHome.lastActiveAt) {
+                            reuseHome = t;
+                        }
+                    }
+                }
+                if (reuseHome != null) {
+                    return new BookmarkOpenPlan(BookmarkOpenPlan.Action.REUSE_CONTAINER_HOME_TAB, reuseHome.id, cid);
+                }
+            }
+            return new BookmarkOpenPlan(BookmarkOpenPlan.Action.OPEN_NEW_TAB_IN_CONTAINER, -1, cid);
+        }
+
+        String curCid = activeTab != null ? activeTab.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+        if (activeTab != null && !chromeLockedByAgent) {
+            return new BookmarkOpenPlan(BookmarkOpenPlan.Action.LOAD_IN_CURRENT_TAB, activeTab.id, curCid);
+        }
+        return new BookmarkOpenPlan(BookmarkOpenPlan.Action.OPEN_NEW_TAB_IN_CONTAINER, -1, curCid);
+    }
+
+    public void openBookmarkUrl(String url, String containerId) {
+        if (url == null || url.trim().isEmpty()) return;
+        final String finalUrl = normalizeUrl(url);
+        String cid = containerId != null ? containerId.trim() : "";
+        boolean exists = !cid.isEmpty() && mContainerManager != null && mContainerManager.hasContainer(cid);
+        boolean chromeLocked = getControlMode() != AgentOverlayView.MODE_HUMAN
+            && mActiveTab != null && isTabDrivenByAgent(mActiveTab.id);
+        BookmarkOpenPlan plan = resolveBookmarkOpenPlan(
+            mTabs,
+            mActiveTab,
+            finalUrl,
+            cid,
+            exists,
+            chromeLocked,
+            mAgentBoundTabId,
+            getHomeUrl()
+        );
+        switch (plan.action) {
+            case SWITCH_EXISTING_TAB:
+                switchToTab(plan.targetTabId);
+                break;
+            case LOAD_IN_CURRENT_TAB:
+                loadUrl(finalUrl, true);
+                break;
+            case REUSE_CONTAINER_HOME_TAB: {
+                final TabSession reuseTab = getTabById(plan.targetTabId);
+                if (reuseTab != null) {
+                    if (reuseTab.pendingLazyLoad) {
+                        reuseTab.pendingLazyLoad = false;
+                        reuseTab.url = finalUrl;
+                        reuseTab.title = finalUrl;
+                    }
+                    switchToTabInternal(reuseTab.id, new Runnable() {
+                        @Override
+                        public void run() {
+                            loadUrlWithTab(reuseTab, finalUrl, true);
+                        }
+                    });
+                } else {
+                    openNewTabInContainer(finalUrl, plan.targetContainerId, true);
+                }
+                break;
+            }
+            case OPEN_NEW_TAB_IN_CONTAINER:
+            default:
+                openNewTabInContainer(finalUrl, plan.targetContainerId, true);
+                break;
+        }
+    }
+
     public TabSession findTabByContainerAndHost(String containerId, String registrableHost) {
         String cid = VeilContainerManager.normalizeContainerId(containerId);
         if (registrableHost == null || registrableHost.trim().isEmpty()) {
@@ -538,6 +814,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         TabSession tab = new TabSession(tabId, wv, cid);
         tab.isDesktopMode = desktopMode;
+        tab.lastActiveAt = nextTouchTimestamp();
         if (initialUrl != null) {
             tab.url = initialUrl;
         }
@@ -686,6 +963,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private boolean switchToTabInternal(int tabId, final Runnable onProxyReady) {
         if (mActiveTab != null && mActiveTab.id == tabId) {
             final TabSession cur = mActiveTab;
+            cur.lastActiveAt = nextTouchTimestamp();
             VeilContainerManager.Container c = getContainerForTab(cur);
             if (mProxyManager != null && c != null) {
                 mProxyManager.applyForContainer(c, mContainerManager, mTabs, new Runnable() {
@@ -735,6 +1013,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             target.webView.onResume();
         } catch (Throwable ignored) {}
         target.webView.bringToFront();
+        target.lastActiveAt = nextTouchTimestamp();
         mActiveTab = target;
         final TabSession activeTarget = target;
         VeilContainerManager.Container targetContainer = getContainerForTab(activeTarget);
@@ -1501,6 +1780,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     }
                     return true;
                 }
+                if (url != null && url.toLowerCase(java.util.Locale.ROOT).startsWith("acid://open-bookmark")
+                        && (isTrustedLocalHomepageFileUrl(view != null ? view.getUrl() : null, getWorkspaceDir())
+                            || isTrustedLocalHomepageFileUrl(tab.url, getWorkspaceDir()))) {
+                    handleTrustedHomepageOpenBookmark(url);
+                    return true;
+                }
                 if (url != null && (url.startsWith("http://") || url.startsWith("https://"))
                         && (isTrustedLocalHomepageFileUrl(view != null ? view.getUrl() : null, getWorkspaceDir())
                             || isTrustedLocalHomepageFileUrl(tab.url, getWorkspaceDir()))) {
@@ -1529,6 +1814,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         if (mListener != null) {
                             mListener.onUserscriptInstallRequested(u, guessName);
                         }
+                        return true;
+                    }
+                    if (u.toLowerCase(java.util.Locale.ROOT).startsWith("acid://open-bookmark")
+                            && (isTrustedLocalHomepageFileUrl(view != null ? view.getUrl() : null, getWorkspaceDir())
+                                || isTrustedLocalHomepageFileUrl(tab.url, getWorkspaceDir()))) {
+                        handleTrustedHomepageOpenBookmark(u);
                         return true;
                     }
                     if ((u.startsWith("http://") || u.startsWith("https://"))
@@ -1900,9 +2191,31 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
     }
 
+    private void handleTrustedHomepageOpenBookmark(String rawUri) {
+        if (rawUri == null) return;
+        try {
+            Uri parsed = Uri.parse(rawUri);
+            final String targetUrl = parsed.getQueryParameter("url");
+            final String containerId = parsed.getQueryParameter("containerId");
+            if (targetUrl != null && !targetUrl.trim().isEmpty()) {
+                mMainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        openBookmarkUrl(targetUrl, containerId);
+                    }
+                });
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to parse homepage bookmark link: " + rawUri, e);
+        }
+    }
+
     private boolean handleUrlIntercept(final TabSession tab, String url) {
         if (url == null) return false;
         String lower = url.toLowerCase();
+        if (lower.startsWith("acid://open-bookmark")) {
+            return true;
+        }
         if (lower.startsWith("acid://")) {
             final String normalized = normalizeUrl(url);
             mMainHandler.post(new Runnable() {
@@ -2779,6 +3092,16 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     o.put("url", it.url);
                     if (it.folder != null && !it.folder.isEmpty()) {
                         o.put("folder", it.folder);
+                    }
+                    if (it.containerId != null && !it.containerId.isEmpty()) {
+                        o.put("containerId", it.containerId);
+                        if (!VeilContainerManager.DEFAULT_CONTAINER_ID.equals(it.containerId)
+                                && mContainerManager != null) {
+                            VeilContainerManager.Container c = mContainerManager.getContainer(it.containerId);
+                            if (c != null && c.color != null && !c.color.isEmpty()) {
+                                o.put("containerColor", c.color);
+                            }
+                        }
                     }
                     if (i < MAX_INLINE_HOMEPAGE_ICONS) {
                         String dataUri = fm.getFaviconDataUriFast(it.url);

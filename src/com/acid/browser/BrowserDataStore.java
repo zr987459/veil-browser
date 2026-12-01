@@ -71,24 +71,30 @@ public class BrowserDataStore {
         public final String url;
         public final long time;
         public final String folder;
+        public final String containerId;
 
         public EntryItem(String title, String url) {
-            this(title, url, 0L, "");
+            this(title, url, 0L, "", "");
         }
 
         public EntryItem(String title, String url, long time) {
-            this(title, url, time, "");
+            this(title, url, time, "", "");
         }
 
         public EntryItem(String title, String url, String folder) {
-            this(title, url, 0L, folder);
+            this(title, url, 0L, folder, "");
         }
 
         public EntryItem(String title, String url, long time, String folder) {
+            this(title, url, time, folder, "");
+        }
+
+        public EntryItem(String title, String url, long time, String folder, String containerId) {
             this.title = title != null ? title : "";
             this.url = url != null ? url : "";
             this.time = time;
             this.folder = NetscapeBookmarkCodec.normalizeFolderPath(folder);
+            this.containerId = containerId != null ? containerId.trim() : "";
         }
     }
 
@@ -707,6 +713,9 @@ public class BrowserDataStore {
     public boolean isShowAccountStrip() { return get(AcidSettings.SHOW_ACCOUNT_STRIP).booleanValue(); }
     public void setShowAccountStrip(boolean show) { set(AcidSettings.SHOW_ACCOUNT_STRIP, Boolean.valueOf(show)); }
 
+    public boolean isAccountStripCollapsed() { return get(AcidSettings.ACCOUNT_STRIP_COLLAPSED).booleanValue(); }
+    public void setAccountStripCollapsed(boolean collapsed) { set(AcidSettings.ACCOUNT_STRIP_COLLAPSED, Boolean.valueOf(collapsed)); }
+
     public boolean isAdBlockEnabled() { return get(AcidSettings.ADBLOCK_ENABLED).booleanValue(); }
     public void setAdBlockEnabled(boolean enabled) { set(AcidSettings.ADBLOCK_ENABLED, Boolean.valueOf(enabled)); }
 
@@ -989,6 +998,10 @@ public class BrowserDataStore {
         mBookmarkRepo.addBookmark(title, url, folder);
     }
 
+    public void addBookmark(String title, String url, String folder, String containerId) {
+        mBookmarkRepo.addBookmark(title, url, folder, containerId);
+    }
+
     public void removeBookmark(int index) {
         mBookmarkRepo.removeBookmark(index);
     }
@@ -1007,6 +1020,10 @@ public class BrowserDataStore {
 
     public boolean updateBookmark(int index, String title, String url, String folder) {
         return mBookmarkRepo.updateBookmark(index, title, url, folder);
+    }
+
+    public boolean updateBookmark(int index, String title, String url, String folder, String containerId) {
+        return mBookmarkRepo.updateBookmark(index, title, url, folder, containerId);
     }
 
     public BookmarkRepository.ImportSummary importBookmarks(List<EntryItem> incoming) {
