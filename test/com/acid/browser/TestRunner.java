@@ -6550,20 +6550,26 @@ public final class TestRunner {
             try { mock407.close(); } catch (Throwable ignored) {}
         }
 
-        // 5. TabSessionRepository containerId persistence
-        MockPrefs tabPrefs = new MockPrefs();
-        TabSessionRepository repo = new TabSessionRepository(null, tabPrefs);
-        List<TabSessionRepository.SavedTabEntry> tabEntries = Arrays.asList(
-            new TabSessionRepository.SavedTabEntry("https://a.example/", "A", false, "default"),
-            new TabSessionRepository.SavedTabEntry("https://b.example/", "B", true, "c1"),
-            new TabSessionRepository.SavedTabEntry("https://c.example/", "C", false, "c2")
-        );
-        repo.saveTabSession(tabEntries, 1, null, false, BrowserController.HOME_URL);
-        TabSessionRepository.SavedTabSession loadedTabs = repo.loadTabSession(null, false, BrowserController.HOME_URL);
-        assertTrue(loadedTabs != null && loadedTabs.tabs.size() == 3, "Loaded 3 saved tabs");
-        assertEquals("default", loadedTabs.tabs.get(0).containerId, "Tab 0 containerId persisted");
-        assertEquals("c1", loadedTabs.tabs.get(1).containerId, "Tab 1 containerId persisted");
-        assertEquals("c2", loadedTabs.tabs.get(2).containerId, "Tab 2 containerId persisted");
+        // 5. TabSessionRepository containerId persistence via BrowserDataStore
+        File tabWsDir = new File(System.getProperty("java.io.tmpdir"), "veil_tabs_p3a_" + System.nanoTime());
+        tabWsDir.mkdirs();
+        try {
+            BrowserDataStore tabStore = new BrowserDataStore(tabWsDir);
+            tabStore.setRestoreTabsOnStartup(true);
+            List<TabSessionRepository.SavedTabEntry> tabEntries = Arrays.asList(
+                new TabSessionRepository.SavedTabEntry("https://a.example/", "A", false, "default"),
+                new TabSessionRepository.SavedTabEntry("https://b.example/", "B", true, "c1"),
+                new TabSessionRepository.SavedTabEntry("https://c.example/", "C", false, "c2")
+            );
+            tabStore.saveTabSession(tabEntries, 1);
+            TabSessionRepository.SavedTabSession loadedTabs = tabStore.loadTabSession();
+            assertTrue(loadedTabs != null && loadedTabs.tabs.size() == 3, "Loaded 3 saved tabs");
+            assertEquals("default", loadedTabs.tabs.get(0).containerId, "Tab 0 containerId persisted");
+            assertEquals("c1", loadedTabs.tabs.get(1).containerId, "Tab 1 containerId persisted");
+            assertEquals("c2", loadedTabs.tabs.get(2).containerId, "Tab 2 containerId persisted");
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(tabWsDir);
+        }
 
         // 6. WebAppShortcutManager container-bound shortcut ID differentiation
         String idDefault = WebAppShortcutManager.buildDeterministicShortcutId("https://app.example/", true, null);
