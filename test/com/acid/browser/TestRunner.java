@@ -6681,7 +6681,7 @@ public final class TestRunner {
             assertEquals(Integer.valueOf(1), Integer.valueOf(c1Snaps.size()), "Reloaded c1 snapshot from disk");
             assertEquals("Account 1", c1Snaps.get(0).label, "Reloaded snapshot label");
             assertEquals(Integer.valueOf(3), Integer.valueOf(c1Snaps.get(0).cookieCount), "Reloaded snapshot count");
-            List<VeilCookieManager.CookieEntry> snapEntries = VeilCookieManager.parseCookieEditorJson(c1Snaps.get(0).cookiesJson, "example.com");
+            List<VeilCookieManager.CookieEntry> snapEntries = VeilCookieManager.parseImportedCookies(c1Snaps.get(0).cookiesJson, "example.com");
             assertEquals("abc==", snapEntries.get(0).value, "Reloaded snapshot cookie value");
 
             assertTrue(vaultReloaded.deleteSnapshotsForContainer("c1") == 1, "Deleted c1 snapshots on container removal");
