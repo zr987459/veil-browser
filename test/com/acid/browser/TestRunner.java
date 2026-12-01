@@ -6681,7 +6681,8 @@ public final class TestRunner {
             assertEquals(Integer.valueOf(1), Integer.valueOf(c1Snaps.size()), "Reloaded c1 snapshot from disk");
             assertEquals("Account 1", c1Snaps.get(0).label, "Reloaded snapshot label");
             assertEquals(Integer.valueOf(3), Integer.valueOf(c1Snaps.get(0).cookieCount), "Reloaded snapshot count");
-            assertEquals("abc==", c1Snaps.get(0).entries.get(0).value, "Reloaded snapshot cookie value");
+            List<VeilCookieManager.CookieEntry> snapEntries = VeilCookieManager.parseCookieEditorJson(c1Snaps.get(0).cookiesJson, "example.com");
+            assertEquals("abc==", snapEntries.get(0).value, "Reloaded snapshot cookie value");
 
             assertTrue(vaultReloaded.deleteSnapshotsForContainer("c1") == 1, "Deleted c1 snapshots on container removal");
             assertEquals(Integer.valueOf(1), Integer.valueOf(vaultReloaded.listSnapshots("c2", null).size()),
@@ -6693,7 +6694,7 @@ public final class TestRunner {
             File keepAliveFile = new File(p3a2Dir, "veil_keepalive.json");
 
             VeilContainerManager cm = new VeilContainerManager(containersFile, legacyEnvFile);
-            VeilKeepAliveManager ka = new VeilKeepAliveManager(keepAliveFile, cm, null);
+            VeilKeepAliveManager ka = new VeilKeepAliveManager(keepAliveFile, cm);
             try {
                 VeilKeepAliveManager.KeepAliveRule r1 = ka.addOrUpdateRule("c1", "https://app.example.com/dashboard", 999);
                 assertTrue(r1 != null, "Created keep-alive rule");
@@ -6717,7 +6718,7 @@ public final class TestRunner {
             }
 
             VeilContainerManager cmReload = new VeilContainerManager(containersFile, legacyEnvFile);
-            VeilKeepAliveManager kaReload = new VeilKeepAliveManager(keepAliveFile, cmReload, null);
+            VeilKeepAliveManager kaReload = new VeilKeepAliveManager(keepAliveFile, cmReload);
             try {
                 List<VeilKeepAliveManager.KeepAliveRule> rules = kaReload.listRules();
                 assertEquals(Integer.valueOf(2), Integer.valueOf(rules.size()), "Reloaded 2 keep-alive rules");
@@ -6805,34 +6806,34 @@ public final class TestRunner {
 
         try {
             VeilKeepAliveManager.HttpKeepAliveResult okRes = VeilKeepAliveManager.executeKeepAliveHttp(
-                "http://127.0.0.1:" + port + "/ok", "sid=old0", null
+                "http://127.0.0.1:" + port + "/ok", "sid=old0", "VeilTest/1.0", "en-US", null
             );
-            assertTrue(okRes.ok, "200 OK heartbeat succeeded");
+            assertTrue(okRes.success, "200 OK heartbeat succeeded");
             assertEquals(Integer.valueOf(200), Integer.valueOf(okRes.statusCode), "HTTP 200 recorded");
             assertEquals(Integer.valueOf(2), Integer.valueOf(okRes.setCookies.size()),
                 "Captured multiple Set-Cookie headers");
 
             VeilKeepAliveManager.HttpKeepAliveResult redirRes = VeilKeepAliveManager.executeKeepAliveHttp(
-                "http://127.0.0.1:" + port + "/redir1", "sid=old0", null
+                "http://127.0.0.1:" + port + "/redir1", "sid=old0", "VeilTest/1.0", "en-US", null
             );
-            assertTrue(redirRes.ok, "Same-origin 302 -> 200 heartbeat succeeded");
+            assertTrue(redirRes.success, "Same-origin 302 -> 200 heartbeat succeeded");
             assertEquals(Integer.valueOf(3), Integer.valueOf(redirRes.setCookies.size()),
                 "Captured Set-Cookie from both redirect hop and target");
 
             VeilKeepAliveManager.HttpKeepAliveResult loginRes = VeilKeepAliveManager.executeKeepAliveHttp(
-                "http://127.0.0.1:" + port + "/expired", "sid=old0", null
+                "http://127.0.0.1:" + port + "/expired", "sid=old0", "VeilTest/1.0", "en-US", null
             );
-            assertTrue(!loginRes.ok, "Redirect to /login flagged as session expiry warning");
+            assertTrue(!loginRes.success && loginRes.maybeLoggedOut, "Redirect to /login flagged as session expiry warning");
 
             VeilKeepAliveManager.HttpKeepAliveResult unauthRes = VeilKeepAliveManager.executeKeepAliveHttp(
-                "http://127.0.0.1:" + port + "/unauth", "sid=old0", null
+                "http://127.0.0.1:" + port + "/unauth", "sid=old0", "VeilTest/1.0", "en-US", null
             );
-            assertTrue(!unauthRes.ok && unauthRes.statusCode == 401, "401 Unauthorized flagged as failed");
+            assertTrue(!unauthRes.success && unauthRes.maybeLoggedOut && unauthRes.statusCode == 401, "401 Unauthorized flagged as failed");
 
             VeilKeepAliveManager.HttpKeepAliveResult crossRes = VeilKeepAliveManager.executeKeepAliveHttp(
-                "http://127.0.0.1:" + port + "/cross", "sid=secret_cookie", null
+                "http://127.0.0.1:" + port + "/cross", "sid=secret_cookie", "VeilTest/1.0", "en-US", null
             );
-            assertTrue(!crossRes.ok, "Cross-origin redirect blocked");
+            assertTrue(!crossRes.success, "Cross-origin redirect blocked");
             assertTrue(seenCookies.contains("/ok|sid=old0"), "Heartbeat sent container Cookie header");
         } finally {
             try { mockKaServer.close(); } catch (IOException ignored) {}
