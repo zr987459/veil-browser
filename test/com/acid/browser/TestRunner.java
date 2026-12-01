@@ -6633,25 +6633,26 @@ public final class TestRunner {
             "Different sites are not same-site");
 
         // 2. Cookie Header & Cookie-Editor JSON codecs + auto-detection + invalid input guard
-        String rawHeader = "session_id=abc==; csrftoken=xyz_123; empty_key=; bad_entry_no_eq; theme=dark";
+        String rawHeader = "session_id=abc==; csrftoken=xyz_123; empty_val=; bad_entry_no_eq; =empty_name; theme=dark";
         List<VeilCookieManager.CookieEntry> parsedHeader = VeilCookieManager.parseCookieHeader(rawHeader);
-        assertEquals(Integer.valueOf(3), Integer.valueOf(parsedHeader.size()),
-            "Parsed 3 valid cookie entries (preserving = inside value and skipping empty/malformed)");
+        assertEquals(Integer.valueOf(4), Integer.valueOf(parsedHeader.size()),
+            "Parsed 4 valid cookie entries (preserving = inside value and empty values while skipping malformed)");
         assertEquals("session_id", parsedHeader.get(0).name, "Cookie 0 name");
         assertEquals("abc==", parsedHeader.get(0).value, "Cookie 0 value preserves trailing ==");
+        assertEquals("", parsedHeader.get(2).value, "Cookie 2 preserves empty value");
 
         String formattedHeader = VeilCookieManager.formatCookieHeader(parsedHeader);
-        assertEquals("session_id=abc==; csrftoken=xyz_123; theme=dark", formattedHeader,
+        assertEquals("session_id=abc==; csrftoken=xyz_123; empty_val=; theme=dark", formattedHeader,
             "Formatted Cookie Header matches expected");
 
         String jsonStr = VeilCookieManager.formatCookieEditorJson(parsedHeader, "app.example.com", true);
         JSONArray jsonArr = new JSONArray(jsonStr);
-        assertEquals(Integer.valueOf(3), Integer.valueOf(jsonArr.length()), "Formatted JSON array has 3 entries");
+        assertEquals(Integer.valueOf(4), Integer.valueOf(jsonArr.length()), "Formatted JSON array has 4 entries");
         assertEquals("app.example.com", jsonArr.getJSONObject(0).getString("domain"), "JSON domain populated");
         assertTrue(jsonArr.getJSONObject(0).getBoolean("secure"), "JSON secure flag matches HTTPS");
 
         List<VeilCookieManager.CookieEntry> reimportedJson = VeilCookieManager.parseImportedCookies(jsonStr, "fallback.example.com");
-        assertEquals(Integer.valueOf(3), Integer.valueOf(reimportedJson.size()), "Auto-detected Cookie-Editor JSON import");
+        assertEquals(Integer.valueOf(4), Integer.valueOf(reimportedJson.size()), "Auto-detected Cookie-Editor JSON import");
         assertEquals("xyz_123", reimportedJson.get(1).value, "JSON round-trip preserved value");
 
         List<VeilCookieManager.CookieEntry> reimportedHeader = VeilCookieManager.parseImportedCookies("a=1; b=2", "example.com");
@@ -6680,7 +6681,7 @@ public final class TestRunner {
             List<VeilCookieManager.CookieSnapshot> c1Snaps = vaultReloaded.listSnapshots("c1", null);
             assertEquals(Integer.valueOf(1), Integer.valueOf(c1Snaps.size()), "Reloaded c1 snapshot from disk");
             assertEquals("Account 1", c1Snaps.get(0).label, "Reloaded snapshot label");
-            assertEquals(Integer.valueOf(3), Integer.valueOf(c1Snaps.get(0).cookieCount), "Reloaded snapshot count");
+            assertEquals(Integer.valueOf(4), Integer.valueOf(c1Snaps.get(0).cookieCount), "Reloaded snapshot count");
             List<VeilCookieManager.CookieEntry> snapEntries = VeilCookieManager.parseImportedCookies(c1Snaps.get(0).cookiesJson, "example.com");
             assertEquals("abc==", snapEntries.get(0).value, "Reloaded snapshot cookie value");
 
