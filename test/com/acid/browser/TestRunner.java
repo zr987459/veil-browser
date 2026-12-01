@@ -6554,7 +6554,9 @@ public final class TestRunner {
         File tabWsDir = new File(System.getProperty("java.io.tmpdir"), "veil_tabs_p3a_" + System.nanoTime());
         tabWsDir.mkdirs();
         try {
-            BrowserDataStore tabStore = new BrowserDataStore(tabWsDir);
+            BrowserDataStore tabStore = new BrowserDataStore(
+                new InMemoryPrefs(), new InMemoryPrefs(), new File(tabWsDir, "settings.json")
+            );
             tabStore.setRestoreTabsOnStartup(true);
             List<TabSessionRepository.SavedTabEntry> tabEntries = Arrays.asList(
                 new TabSessionRepository.SavedTabEntry("https://a.example/", "A", false, "default"),
