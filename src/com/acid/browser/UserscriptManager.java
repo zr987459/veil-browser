@@ -137,16 +137,64 @@ public class UserscriptManager {
      * Installs the phase bootstrap (and the Tampermonkey facade on script sites) as early as
      * the WebView allows. Safe to call more than once per navigation; the JS is guarded.
      */
+    public boolean hasAnyEnabledScript() {
+        for (UserscriptMeta m : loadedScripts()) {
+            if (m.enabled) return true;
+        }
+        return false;
+    }
+
+    public boolean hasApplicableEnabledScripts(String url) {
+        if (url == null || url.isEmpty()) return false;
+        for (UserscriptMeta m : loadedScripts()) {
+            if (m.enabled && m.appliesTo(url)) return true;
+        }
+        return false;
+    }
+
+    public void syncBridgeAttachment(WebView wv, String url) {
+        if (wv == null) return;
+        if (hasAnyEnabledScript() || isScriptSite(url)) {
+            attachToWebView(wv);
+        } else {
+            detachFromWebView(wv);
+        }
+    }
+
+    public void detachFromWebView(WebView wv) {
+        if (wv == null) return;
+        try {
+            wv.removeJavascriptInterface(UserscriptNativeBridge.JS_INTERFACE_NAME);
+        } catch (Exception ignored) {}
+        synchronized (mBridges) {
+            mBridges.remove(wv);
+        }
+    }
+
     public void injectBootstrap(WebView wv, String url) {
         if (wv == null || url == null || url.isEmpty()) return;
         boolean scriptSite = isScriptSite(url);
-        UserscriptNativeBridge existing = mBridges.get(wv);
+        UserscriptNativeBridge existing;
+        synchronized (mBridges) {
+            existing = mBridges.get(wv);
+        }
         if (existing != null) {
             existing.setAllowIsInstalledProbe(scriptSite);
         }
         if (url.startsWith("about:") || url.startsWith("data:") || url.startsWith("file://")) return;
+        boolean applicable = hasApplicableEnabledScripts(url);
+        if (!scriptSite && !applicable) {
+            // Do not leak __acid_bootstrapped or native bridge onto ordinary pages when no script applies.
+            if (!hasAnyEnabledScript()) {
+                detachFromWebView(wv);
+            }
+            return;
+        }
         attachToWebView(wv);
-        UserscriptNativeBridge bridge = mBridges.get(wv);
+        UserscriptNativeBridge bridge;
+        synchronized (mBridges) {
+            bridge = mBridges.get(wv);
+        }
         if (bridge != null) {
             bridge.setAllowIsInstalledProbe(scriptSite);
         }
@@ -313,19 +361,21 @@ public class UserscriptManager {
     public void attachToWebView(WebView wv) {
         if (wv == null) return;
         try {
-            UserscriptNativeBridge bridge = mBridges.get(wv);
-            if (bridge == null) {
-                bridge = new UserscriptNativeBridge(mContext, mStorage, mHttpHandler, null);
-                bridge.setTokenProvider(new UserscriptNativeBridge.TokenProvider() {
-                    @Override
-                    public String tokenFor(String scriptId) {
-                        return secretFor(scriptId);
-                    }
-                });
-                configureBridge(bridge);
-                mBridges.put(wv, bridge);
-                bridge.attachWebView(wv);
-                wv.addJavascriptInterface(bridge, UserscriptNativeBridge.JS_INTERFACE_NAME);
+            synchronized (mBridges) {
+                UserscriptNativeBridge bridge = mBridges.get(wv);
+                if (bridge == null) {
+                    bridge = new UserscriptNativeBridge(mContext, mStorage, mHttpHandler, null);
+                    bridge.setTokenProvider(new UserscriptNativeBridge.TokenProvider() {
+                        @Override
+                        public String tokenFor(String scriptId) {
+                            return secretFor(scriptId);
+                        }
+                    });
+                    configureBridge(bridge);
+                    mBridges.put(wv, bridge);
+                    bridge.attachWebView(wv);
+                    wv.addJavascriptInterface(bridge, UserscriptNativeBridge.JS_INTERFACE_NAME);
+                }
             }
         } catch (Exception e) {
             Log.w(TAG, "Failed to attach UserscriptNativeBridge to WebView", e);

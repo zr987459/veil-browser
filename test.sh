@@ -15,8 +15,10 @@ if [ -z "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 
 if [ -z "${ANDROID_JAR:-}" ] || [ ! -f "$ANDROID_JAR" ]; then
-    if [ -f "$ANDROID_SDK_ROOT/platforms/android-23/android.jar" ]; then
-        ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-23/android.jar"
+    if [ -f "$ANDROID_SDK_ROOT/platforms/android-34/android.jar" ]; then
+        ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-34/android.jar"
+    elif [ -f "$ANDROID_SDK_ROOT/platforms/android-35/android.jar" ]; then
+        ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-35/android.jar"
     elif [ -f "$ANDROID_SDK_ROOT/platforms/android-28/android.jar" ]; then
         ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-28/android.jar"
     else
@@ -24,13 +26,30 @@ if [ -z "${ANDROID_JAR:-}" ] || [ ! -f "$ANDROID_JAR" ]; then
     fi
 fi
 
+DEPS_CACHE_DIR="${DEPS_CACHE_DIR:-$SCRIPT_DIR/libs/cache}"
+if [ "${SKIP_FETCH_DEPS:-0}" != "1" ] && [ -x "$SCRIPT_DIR/scripts/fetch-deps.sh" ]; then
+    DEPS_CACHE_DIR="$DEPS_CACHE_DIR" "$SCRIPT_DIR/scripts/fetch-deps.sh" >/dev/null
+fi
+DEP_CLASSPATH=""
+if [ -d "$DEPS_CACHE_DIR" ]; then
+    for jar_file in "$DEPS_CACHE_DIR"/*.jar; do
+        [ -f "$jar_file" ] || continue
+        if [ -z "$DEP_CLASSPATH" ]; then
+            DEP_CLASSPATH="$jar_file"
+        else
+            DEP_CLASSPATH="$DEP_CLASSPATH:$jar_file"
+        fi
+    done
+fi
+COMPILE_CP="$ANDROID_JAR${DEP_CLASSPATH:+:$DEP_CLASSPATH}"
+
 if [ ! -d "build/classes" ] || [ "${FROM_BUILD_SH:-0}" != "1" ]; then
     mkdir -p build/gen/com/acid/browser build/classes
     if [ ! -f "build/gen/com/acid/browser/BuildInfo.java" ]; then
         SKIP_TESTS=1 ./build.sh >/dev/null
     else
         javac -proc:none -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:-options \
-            -cp "$ANDROID_JAR" \
+            -cp "$COMPILE_CP" \
             $(find src build/gen -name "*.java") \
             -d build/classes
     fi
@@ -40,17 +59,17 @@ rm -rf build/test-stubs build/test-classes
 mkdir -p build/test-stubs build/test-classes
 
 javac -proc:none -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:-options \
-    -cp "$ANDROID_JAR" \
+    -cp "$COMPILE_CP" \
     $(find test/stubs -name "*.java") \
     -d build/test-stubs
 
 javac -proc:none -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:-options \
-    -cp "build/test-stubs:build/classes:$ANDROID_JAR" \
+    -cp "build/test-stubs:build/classes:$COMPILE_CP" \
     $(find test/com -name "*.java") \
     -d build/test-classes
 
 echo "[VeilTests] Running JVM regression test suite..."
-java -cp "build/test-stubs:build/classes:build/test-classes:$ANDROID_JAR" \
+java -cp "build/test-stubs:build/classes:build/test-classes:$COMPILE_CP" \
     com.acid.browser.TestRunner
 
 echo "[VeilTests] Running JS bridge fill readback regression tests..."

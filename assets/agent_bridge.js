@@ -97,12 +97,14 @@
         }
 
         function lockViewportMeta() {
+            if (window.__veilZoomVp) return;
             const head = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
             if (!head) return;
             const targetContent = 'width=1280, initial-scale=0.32, minimum-scale=0.1, maximum-scale=5.0, user-scalable=yes';
             const metas = document.querySelectorAll('meta[name="viewport"]');
             let alreadyLocked = false;
             metas.forEach((m) => {
+                if (m.id === '__veil_vp') return;
                 if (m.getAttribute('data-acid-viewport') === 'desktop' && m.content === targetContent) {
                     alreadyLocked = true;
                 } else {
@@ -123,7 +125,7 @@
             const head = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
             if (head) {
                 viewportObserver = new MutationObserver(() => {
-                    if (desktopSpoofEnabled) lockViewportMeta();
+                    if (desktopSpoofEnabled && !window.__veilZoomVp) lockViewportMeta();
                 });
                 window.__acid_desktop_observer = viewportObserver;
                 viewportObserver.observe(head, { childList: true, subtree: false });

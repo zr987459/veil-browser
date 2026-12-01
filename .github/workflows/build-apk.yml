@@ -38,11 +38,22 @@ jobs:
           echo "Available build-tools:"
           ls -1 "$SDK_ROOT/build-tools" || true
 
-          if [ ! -f "$SDK_ROOT/platforms/android-28/android.jar" ] && [ ! -f "$SDK_ROOT/platforms/android-23/android.jar" ]; then
+          if [ ! -f "$SDK_ROOT/platforms/android-34/android.jar" ]; then
             SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" "platforms;android-28"
+            "$SDKMANAGER" "platforms;android-34"
           fi
+
+      - name: Cache AndroidX WebKit dependencies
+        uses: actions/cache@v4
+        with:
+          path: libs/cache
+          key: veil-deps-v1-${{ hashFiles('scripts/fetch-deps.sh') }}
+
+      - name: Fetch AndroidX WebKit & transitive jars
+        run: |
+          chmod +x scripts/fetch-deps.sh
+          ./scripts/fetch-deps.sh
 
       - name: Prepare signing keystore (release secret or debug fallback)
         env:

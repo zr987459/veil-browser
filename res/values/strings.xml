@@ -26,7 +26,20 @@
     <string name="menu_userscripts">脚本管理</string>
     <string name="menu_skills">技能管理</string>
     <string name="menu_fullscreen">全屏模式</string>
+    <string name="menu_add_to_home">添加到桌面</string>
     <string name="menu_about">关于</string>
+
+    <!-- PWA & Desktop Shortcut -->
+    <string name="pwa_dialog_title">添加到桌面</string>
+    <string name="pwa_name_hint">快捷方式名称</string>
+    <string name="pwa_standalone_checkbox">以独立全屏应用打开 (PWA 模式)</string>
+    <string name="pwa_btn_add">添加</string>
+    <string name="pwa_unsupported_url">请先打开一个网页再添加到桌面</string>
+    <string name="pwa_shortcut_sent">已请求系统创建桌面快捷方式</string>
+    <string name="pwa_shortcut_failed">创建桌面快捷方式失败</string>
+    <string name="pwa_action_refresh">刷新页面</string>
+    <string name="pwa_action_open_in_veil">在 Veil 中打开</string>
+    <string name="pwa_action_exit">退出应用模式</string>
 
     <!-- Address Bar & Takeover Banner -->
     <string name="address_hint_normal">搜索或输入网址...</string>

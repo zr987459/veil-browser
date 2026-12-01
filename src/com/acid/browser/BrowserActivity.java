@@ -114,11 +114,23 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private McpSheet mMcpSheet;
     private DownloadConfirmSheet mDownloadConfirmSheet;
 
-    // Fullscreen and CustomView Video
+    // Fullscreen, PWA Standalone Shell, and CustomView Video
     private FrameLayout mCustomViewContainer;
     private int mOriginalOrientation;
     private boolean mIsFullscreenMode = false;
     private FrameLayout mBtnExitFullscreen;
+    private boolean mIsPwaStandalone = false;
+    private String mPwaEntryUrl = null;
+    private String mPwaTitle = null;
+    private String mPwaContainerId = null;
+    private FrameLayout mPwaMiniPill;
+    private AcidIcons.SvgIconView mPwaMiniIcon;
+    private LinearLayout mPwaMenuCard;
+    private TextView mPwaMenuHeader;
+    private TextView mPwaActionRefresh;
+    private TextView mPwaActionOpenInVeil;
+    private TextView mPwaActionExit;
+    private boolean mPwaMenuExpanded = false;
     private boolean mSyncingHotReload = false;
     private boolean mUrlBarFocused = false;
     private boolean mAgentInputFocused = false;
@@ -979,6 +991,13 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             public void onToggleFullscreenMode() {
                 toggleFullscreenMode();
             }
+
+            @Override
+            public void onAddToHomeScreen() {
+                WebAppShortcutManager.promptInstallCurrentTab(
+                    BrowserActivity.this, mController, mIsDarkMode
+                );
+            }
         }, mDataStore);
         attachModalSheet(mMenuSheet);
     }
@@ -1009,14 +1028,32 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         return lower.startsWith("http://") || lower.startsWith("https://");
     }
 
+    public static boolean shouldEnterPwaStandalone(Intent intent) {
+        if (intent == null) return false;
+        return intent.getBooleanExtra(WebAppShortcutManager.EXTRA_VEIL_PWA_STANDALONE, false);
+    }
+
+    public static String extractShortcutTargetUrl(Intent intent) {
+        if (intent == null) return null;
+        String extraUrl = intent.getStringExtra(WebAppShortcutManager.EXTRA_VEIL_SHORTCUT_URL);
+        if (extraUrl != null && !extraUrl.trim().isEmpty()) {
+            return extraUrl.trim();
+        }
+        Uri data = intent.getData();
+        return data != null ? data.toString() : null;
+    }
+
     private void handleIncomingIntent(Intent intent) {
         if (intent == null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
             return;
         }
-        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
-            Uri data = intent.getData();
-            if (data != null && mController != null) {
-                String targetUrl = data.toString();
+        boolean standalone = shouldEnterPwaStandalone(intent);
+        String targetUrl = extractShortcutTargetUrl(intent);
+        String shortcutTitle = intent.getStringExtra(WebAppShortcutManager.EXTRA_VEIL_SHORTCUT_TITLE);
+        String containerId = intent.getStringExtra(WebAppShortcutManager.EXTRA_VEIL_CONTAINER_ID);
+
+        if (Intent.ACTION_VIEW.equals(intent.getAction()) || (targetUrl != null && !targetUrl.isEmpty())) {
+            if (targetUrl != null && mController != null) {
                 if (!isSafeExternalViewUri(targetUrl)) {
                     android.util.Log.w("AcidBrowserAct", "Blocked unsafe external Intent URI scheme: " + targetUrl);
                     return;
@@ -1031,7 +1068,10 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 } else {
                     mController.createNewTab(targetUrl, true);
                 }
+                setPwaStandaloneMode(standalone, targetUrl, shortcutTitle, containerId);
             }
+        } else if (Intent.ACTION_MAIN.equals(intent.getAction()) && mIsPwaStandalone) {
+            setPwaStandaloneMode(false, null, null, null);
         }
     }
 
@@ -1330,6 +1370,9 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         exitLp.rightMargin = dp(16);
         exitLp.bottomMargin = dp(24);
         mRootContainer.addView(mBtnExitFullscreen, exitLp);
+
+        // Standalone PWA discreet floating trigger + menu card
+        initPwaStandaloneOverlay();
 
         mInAppToastView = buildInAppToastView();
         mInAppToastView.setVisibility(View.GONE);
@@ -1689,6 +1732,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         AcidLocale.syncFromDataStore(this, mDataStore);
         updateAddressBarVisual();
         syncAgentBanner();
+        refreshPwaOverlayTheme();
         if (mOverlayView != null) {
             mOverlayView.postInvalidate();
         }
@@ -1753,6 +1797,19 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
         applyFullscreenWindowFlags(enabled);
 
+        if (mIsPwaStandalone) {
+            mTopBar.setVisibility(View.GONE);
+            mTopBarDivider.setVisibility(View.GONE);
+            mBottomBar.setVisibility(View.GONE);
+            mBottomDivider.setVisibility(View.GONE);
+            if (mBtnExitFullscreen != null) {
+                mBtnExitFullscreen.setVisibility(View.GONE);
+            }
+            updateMenuSheetCards();
+            syncChromeLockUi();
+            return;
+        }
+
         mTopBar.setVisibility(View.VISIBLE);
         if (enabled) {
             mTopBar.setPadding(dp(10), dp(3), dp(10), dp(3));
@@ -1770,6 +1827,173 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             mBtnExitFullscreen.setVisibility(enabled ? View.VISIBLE : View.GONE);
         }
         updateMenuSheetCards();
+        syncChromeLockUi();
+    }
+
+    private void initPwaStandaloneOverlay() {
+        mPwaMiniPill = new FrameLayout(this);
+        mPwaMiniPill.setClickable(true);
+        mPwaMiniPill.setFocusable(true);
+        mPwaMiniPill.setAlpha(0.72f);
+        mPwaMiniPill.setVisibility(View.GONE);
+        mPwaMiniIcon = new AcidIcons.SvgIconView(this, AcidIcons.ICON_MORE, Color.WHITE, 16);
+        mPwaMiniPill.addView(mPwaMiniIcon, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
+        mPwaMiniPill.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setPwaMenuExpanded(!mPwaMenuExpanded);
+            }
+        });
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
+            dp(34), dp(26), Gravity.TOP | Gravity.END
+        );
+        pillLp.topMargin = dp(10);
+        pillLp.rightMargin = dp(10);
+        mRootContainer.addView(mPwaMiniPill, pillLp);
+
+        mPwaMenuCard = new LinearLayout(this);
+        mPwaMenuCard.setOrientation(LinearLayout.VERTICAL);
+        mPwaMenuCard.setVisibility(View.GONE);
+        mPwaMenuCard.setPadding(dp(6), dp(6), dp(6), dp(6));
+        if (Build.VERSION.SDK_INT >= 21) {
+            mPwaMenuCard.setElevation(dp(8));
+        }
+
+        mPwaMenuHeader = new TextView(this);
+        mPwaMenuHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        mPwaMenuHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        mPwaMenuHeader.setSingleLine(true);
+        mPwaMenuHeader.setEllipsize(TextUtils.TruncateAt.END);
+        mPwaMenuHeader.setPadding(dp(10), dp(6), dp(10), dp(6));
+        mPwaMenuCard.addView(mPwaMenuHeader);
+
+        mPwaActionRefresh = buildPwaActionItem("刷新页面", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setPwaMenuExpanded(false);
+                if (mController != null) {
+                    mController.reload();
+                }
+            }
+        });
+        mPwaMenuCard.addView(mPwaActionRefresh);
+
+        mPwaActionOpenInVeil = buildPwaActionItem("在 Veil 中打开", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setPwaStandaloneMode(false, null, null, null);
+                AcidFeedback.info(BrowserActivity.this, "已切换回 Veil 浏览器模式");
+            }
+        });
+        mPwaMenuCard.addView(mPwaActionOpenInVeil);
+
+        mPwaActionExit = buildPwaActionItem("退出应用模式", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setPwaStandaloneMode(false, null, null, null);
+                finish();
+            }
+        });
+        mPwaMenuCard.addView(mPwaActionExit);
+
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+            dp(168), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END
+        );
+        cardLp.topMargin = dp(42);
+        cardLp.rightMargin = dp(10);
+        mRootContainer.addView(mPwaMenuCard, cardLp);
+        refreshPwaOverlayTheme();
+    }
+
+    private TextView buildPwaActionItem(String label, View.OnClickListener onClick) {
+        TextView tv = new TextView(this);
+        tv.setText(AcidLocale.tr(label));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tv.setPadding(dp(10), dp(9), dp(10), dp(9));
+        tv.setSingleLine(true);
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        tv.setOnClickListener(onClick);
+        return tv;
+    }
+
+    private void refreshPwaOverlayTheme() {
+        if (mPwaMiniPill != null) {
+            int pillBg = mIsDarkMode ? Color.parseColor("#B3181920") : Color.parseColor("#B81E293B");
+            int pillStroke = mIsDarkMode ? Color.parseColor("#44FFFFFF") : Color.parseColor("#33FFFFFF");
+            mPwaMiniPill.setBackground(AcidTheme.pillBg(this, pillBg, pillStroke, dp(13)));
+            if (mPwaMiniIcon != null) {
+                mPwaMiniIcon.setColor(Color.WHITE);
+            }
+        }
+        if (mPwaMenuCard != null) {
+            mPwaMenuCard.setBackground(AcidTheme.cardBg(
+                this,
+                AcidTheme.surfaceElevated(mIsDarkMode),
+                AcidTheme.border(mIsDarkMode),
+                AcidTheme.RADIUS_CONTROL
+            ));
+            if (mPwaMenuHeader != null) {
+                mPwaMenuHeader.setTextColor(AcidTheme.textSecondary(mIsDarkMode));
+                String headerText = !TextUtils.isEmpty(mPwaTitle) ? mPwaTitle : mPwaEntryUrl;
+                mPwaMenuHeader.setText(headerText != null ? headerText : "PWA");
+                mPwaMenuHeader.setVisibility(TextUtils.isEmpty(headerText) ? View.GONE : View.VISIBLE);
+            }
+            int itemColor = AcidTheme.text(mIsDarkMode);
+            if (mPwaActionRefresh != null) {
+                mPwaActionRefresh.setText(AcidLocale.tr("刷新页面"));
+                mPwaActionRefresh.setTextColor(itemColor);
+            }
+            if (mPwaActionOpenInVeil != null) {
+                mPwaActionOpenInVeil.setText(AcidLocale.tr("在 Veil 中打开"));
+                mPwaActionOpenInVeil.setTextColor(itemColor);
+            }
+            if (mPwaActionExit != null) {
+                mPwaActionExit.setText(AcidLocale.tr("退出应用模式"));
+                mPwaActionExit.setTextColor(AcidTheme.danger(mIsDarkMode));
+            }
+        }
+    }
+
+    private void setPwaMenuExpanded(boolean expanded) {
+        mPwaMenuExpanded = expanded && mIsPwaStandalone;
+        if (mPwaMenuCard != null) {
+            mPwaMenuCard.setVisibility(mPwaMenuExpanded ? View.VISIBLE : View.GONE);
+            if (mPwaMenuExpanded) {
+                mPwaMenuCard.bringToFront();
+                if (mPwaMiniPill != null) mPwaMiniPill.bringToFront();
+            }
+        }
+    }
+
+    public void setPwaStandaloneMode(boolean enabled, String entryUrl, String title, String containerId) {
+        mIsPwaStandalone = enabled;
+        mPwaEntryUrl = entryUrl;
+        mPwaTitle = title;
+        mPwaContainerId = containerId;
+        setPwaMenuExpanded(false);
+
+        if (mPwaMiniPill != null) {
+            mPwaMiniPill.setVisibility(enabled ? View.VISIBLE : View.GONE);
+            if (enabled) mPwaMiniPill.bringToFront();
+        }
+        refreshPwaOverlayTheme();
+
+        if (enabled) {
+            mTopBar.setVisibility(View.GONE);
+            mTopBarDivider.setVisibility(View.GONE);
+            mBottomBar.setVisibility(View.GONE);
+            mBottomDivider.setVisibility(View.GONE);
+            if (mBtnExitFullscreen != null) {
+                mBtnExitFullscreen.setVisibility(View.GONE);
+            }
+            if (mProgressBar != null) {
+                mProgressBar.setVisibility(View.GONE);
+            }
+        } else {
+            boolean savedFullscreen = mDataStore != null && mDataStore.isFullscreenEnabled();
+            setFullscreenMode(savedFullscreen);
+        }
         syncChromeLockUi();
     }
 
@@ -2026,6 +2250,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         mTopBarDivider.setBackgroundColor(border);
         mBottomBar.setBackgroundColor(bar);
         mBottomDivider.setBackgroundColor(border);
+        refreshPwaOverlayTheme();
         if (mTakeoverBar != null) {
             mTakeoverBar.applyTheme(dark);
             syncAgentBanner();
@@ -2452,6 +2677,21 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             return;
         }
         if (mOverlayStack.handleBackPressed()) {
+            return;
+        }
+        if (mPwaMenuExpanded) {
+            setPwaMenuExpanded(false);
+            return;
+        }
+        if (mIsPwaStandalone) {
+            if (mController != null) {
+                BrowserController.BackNavigationResult result = mController.handleActiveTabBackNavigation();
+                if (result == BrowserController.BackNavigationResult.HANDLED) {
+                    return;
+                }
+            }
+            setPwaStandaloneMode(false, null, null, null);
+            super.onBackPressed();
             return;
         }
         if (mIsFullscreenMode) {

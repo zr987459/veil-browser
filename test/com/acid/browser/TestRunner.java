@@ -228,6 +228,11 @@ public final class TestRunner {
             @Override public void execute() throws Exception { testTabBackNavigationPolicy(); }
         });
 
+        // 35. Phase 1: VeilPinchZoom, WebAppShortcutManager, Leak Guard & Desktop Coexistence
+        run("35. Phase 1: VeilPinchZoom Viewport Specs, PWA Manifest/Icon Parsing, UA Sanitization & Bridge Scope Guard", new TestCase() {
+            @Override public void execute() throws Exception { testPhase1PinchPwaAndLeakGuard(); }
+        });
+
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
         System.exit(sFailed > 0 ? 1 : 0);
     }
@@ -6053,5 +6058,125 @@ public final class TestRunner {
             TabBackNavigationPolicy.resolve(true, canBackOnHomePlusPageA, 2, false, true),
             "Non-last agent-driven tab with [home, Page A] switches away without reverting to home"
         );
+    }
+
+    // =========================================================================
+    // 35. Phase 1: VeilPinchZoom, WebAppShortcutManager, Leak Guard
+    // =========================================================================
+
+    private static void testPhase1PinchPwaAndLeakGuard() throws Exception {
+        // 1. VeilPinchZoom clamping, snapping, and URL eligibility
+        assertEquals(Integer.valueOf(25), Integer.valueOf(VeilPinchZoom.clamp(5)), "Zoom clamped at MIN_ZOOM 25");
+        assertEquals(Integer.valueOf(300), Integer.valueOf(VeilPinchZoom.clamp(450)), "Zoom clamped at MAX_ZOOM 300");
+        assertEquals(Integer.valueOf(100), Integer.valueOf(VeilPinchZoom.snapPercent(103.8f)), "Snap within +/-4% deadzone returns 100%");
+        assertEquals(Integer.valueOf(100), Integer.valueOf(VeilPinchZoom.snapPercent(96.2f)), "Snap within -4% deadzone returns 100%");
+        assertEquals(Integer.valueOf(150), Integer.valueOf(VeilPinchZoom.snapPercent(148.2f)), "Snap rounds to nearest 5% step");
+        assertEquals(Integer.valueOf(75), Integer.valueOf(VeilPinchZoom.snapPercent(76.4f)), "Snap <100% rounds to nearest 5% step");
+
+        assertTrue(!VeilPinchZoom.isEligibleZoomUrl(null), "Null URL excluded from pinch zoom");
+        assertTrue(!VeilPinchZoom.isEligibleZoomUrl("about:blank"), "about:blank excluded from pinch zoom");
+        assertTrue(!VeilPinchZoom.isEligibleZoomUrl("javascript:alert(1)"), "javascript: excluded from pinch zoom");
+        assertTrue(!VeilPinchZoom.isEligibleZoomUrl(BrowserController.HOME_URL), "Bundled homepage excluded from pinch zoom");
+        assertTrue(VeilPinchZoom.isEligibleZoomUrl("https://news.ycombinator.com"), "HTTPS URL eligible for pinch zoom");
+
+        // 2. VeilPinchZoom ViewportSpec calculation (mobile vs desktop, >100% vs <100% vs 100%)
+        VeilPinchZoom.ViewportSpec resetSpec = VeilPinchZoom.computeViewportSpec(100, 1080, 3.0f, false);
+        assertEquals(Integer.valueOf(100), Integer.valueOf(resetSpec.percent), "100% spec percent");
+        assertTrue(resetSpec.viewportContent == null, "100% spec clears viewport override");
+        assertEquals("", resetSpec.overflowCss, "100% spec clears overflow CSS");
+
+        VeilPinchZoom.ViewportSpec mobileZoomIn = VeilPinchZoom.computeViewportSpec(150, 1080, 3.0f, false);
+        assertEquals(Integer.valueOf(240), Integer.valueOf(mobileZoomIn.layoutWidth), "150% mobile on 360dp width -> 240px layout width");
+        assertTrue(mobileZoomIn.viewportContent.contains("width=240"), "Mobile 150% viewport sets width=240");
+        assertTrue(mobileZoomIn.viewportContent.contains("initial-scale=1.5000"), "Mobile 150% viewport sets scale=1.5000");
+        assertTrue(mobileZoomIn.overflowCss.contains("img,video,svg,canvas{max-width:100%!important;}"), ">100% injects media max-width guard");
+
+        VeilPinchZoom.ViewportSpec mobileZoomOut = VeilPinchZoom.computeViewportSpec(50, 1080, 3.0f, false);
+        assertEquals(Integer.valueOf(720), Integer.valueOf(mobileZoomOut.layoutWidth), "50% mobile on 360dp width -> 720px layout width");
+        assertTrue(!mobileZoomOut.overflowCss.contains("img,video,svg,canvas"), "<100% omits media clamp");
+
+        VeilPinchZoom.ViewportSpec desktopZoomIn = VeilPinchZoom.computeViewportSpec(200, 1080, 3.0f, true);
+        assertEquals(Integer.valueOf(640), Integer.valueOf(desktopZoomIn.layoutWidth), "200% desktop (1280 base) -> 640px layout width");
+        assertTrue(desktopZoomIn.viewportContent.contains("initial-scale=0.5625"), "200% desktop on 360dp screen -> scale 360/640 = 0.5625");
+
+        // 3. DesktopViewportManager coexistence guard
+        String desktopScript = DesktopViewportManager.buildViewportScript(true);
+        assertTrue(desktopScript.contains("__veilZoomVp"), "DesktopViewportManager yields when __veilZoomVp is active");
+        assertTrue(desktopScript.contains(VeilPinchZoom.VEIL_VIEWPORT_ID), "DesktopViewportManager preserves __veil_vp element");
+
+        // 4. WebAppShortcutManager URL eligibility, manifest parsing, icon selection, and label fallback
+        assertTrue(WebAppShortcutManager.isShortcutSupportedUrl("https://app.example.com/"), "HTTPS eligible for shortcut");
+        assertTrue(WebAppShortcutManager.isShortcutSupportedUrl("http://192.168.1.2:8080"), "HTTP eligible for shortcut");
+        assertTrue(!WebAppShortcutManager.isShortcutSupportedUrl("file:///sdcard/test.html"), "file:// ineligible for shortcut");
+        assertTrue(!WebAppShortcutManager.isShortcutSupportedUrl(BrowserController.HOME_URL), "Homepage ineligible for shortcut");
+
+        String manifestJson = "{"
+            + "\"name\":\"Veil Progressive Reader\","
+            + "\"short_name\":\"Veil Reader\","
+            + "\"display\":\"standalone\","
+            + "\"theme_color\":\"#1E293B\","
+            + "\"icons\":["
+            + "  {\"src\":\"/icons/logo.svg\",\"sizes\":\"any\",\"type\":\"image/svg+xml\"},"
+            + "  {\"src\":\"/icons/icon-72.png\",\"sizes\":\"72x72\",\"type\":\"image/png\"},"
+            + "  {\"src\":\"/icons/icon-192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\"},"
+            + "  {\"src\":\"/icons/icon-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\"}"
+            + "]}";
+        WebAppShortcutManager.ManifestMeta meta = WebAppShortcutManager.parseManifestJson(
+            manifestJson, "https://reader.example.com/static/manifest.json"
+        );
+        assertTrue(meta != null, "Manifest parsed successfully");
+        assertEquals("Veil Reader", meta.shortName, "Manifest short_name parsed");
+        assertEquals("standalone", meta.display, "Manifest display parsed");
+        assertEquals("https://reader.example.com/icons/icon-192.png", meta.bestIconUrl, "Best 192x192 PNG icon selected & resolved");
+        assertTrue(WebAppShortcutManager.isStandaloneDisplayMode(meta.display), "standalone recognized as standalone display mode");
+        assertTrue(!WebAppShortcutManager.isStandaloneDisplayMode("browser"), "browser display mode is not standalone");
+
+        assertEquals(
+            "Veil Reader",
+            WebAppShortcutManager.resolveShortcutLabel(meta.shortName, meta.name, "Long Page Title", "https://reader.example.com"),
+            "Manifest short_name preferred for label"
+        );
+        assertEquals(
+            "reader.example.com",
+            WebAppShortcutManager.resolveShortcutLabel("", "", "", "https://www.reader.example.com/path"),
+            "Domain fallback strips www."
+        );
+        assertEquals("V", WebAppShortcutManager.extractInitialChar("Veil", "https://example.com"), "Initial glyph extracted");
+        assertTrue(
+            !WebAppShortcutManager.buildDeterministicShortcutId("https://a.com", true)
+                .equals(WebAppShortcutManager.buildDeterministicShortcutId("https://a.com", false)),
+            "Shortcut ID distinguishes standalone vs browser mode"
+        );
+
+        // 5. Leak Guard: UA sanitization and Userscript bridge/bootstrap scoping
+        String dirtyUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36";
+        String cleanUa = BrowserController.sanitizeDefaultUserAgent(dirtyUa);
+        assertTrue(!cleanUa.contains("; wv") && !cleanUa.contains("wv)"), "Sanitized UA strips ; wv marker: " + cleanUa);
+        assertTrue(!cleanUa.contains("Version/4.0"), "Sanitized UA strips Version/4.0 marker: " + cleanUa);
+        assertTrue(cleanUa.contains("Chrome/131.0.0.0"), "Sanitized UA preserves Chrome version");
+
+        String leadingWvUa = "Mozilla/5.0 (wv; Android 13; SM-G991B) AppleWebKit/537.36 Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36";
+        String cleanLeading = BrowserController.sanitizeDefaultUserAgent(leadingWvUa);
+        assertTrue(!cleanLeading.contains("wv;") && !cleanLeading.contains("Version/4.0"), "Leading wv; stripped cleanly: " + cleanLeading);
+
+        File tmpWs = new File(System.getProperty("java.io.tmpdir"), "veil_phase1_leak_" + System.nanoTime());
+        tmpWs.mkdirs();
+        try {
+            UserscriptManager um = new UserscriptManager(tmpWs);
+            assertTrue(!um.hasAnyEnabledScript(), "Empty userscript workspace has no enabled scripts");
+            assertTrue(!um.hasApplicableEnabledScripts("https://example.com/"), "Ordinary page has no applicable scripts");
+
+            String sampleScript = "// ==UserScript==\n// @name TestOnly\n// @match https://target.example/*\n// ==/UserScript==\nconsole.log(1);";
+            File scriptFile = new File(new File(tmpWs, "userscripts"), "test_only.user.js");
+            scriptFile.getParentFile().mkdirs();
+            AcidIo.writeFileUtf8Safe(scriptFile, sampleScript);
+            um.invalidateCache();
+
+            assertTrue(um.hasAnyEnabledScript(), "Installed enabled script detected");
+            assertTrue(um.hasApplicableEnabledScripts("https://target.example/page"), "Matching target URL activates script");
+            assertTrue(!um.hasApplicableEnabledScripts("https://other.example/page"), "Unmatched page skips bootstrap injection");
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(tmpWs);
+        }
     }
 }

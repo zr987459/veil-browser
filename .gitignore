@@ -1,5 +1,6 @@
-# Build outputs
+# Build outputs & fetched dependency cache
 build/
+libs/
 *.apk
 *.idsig
 *.dex

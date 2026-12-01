@@ -26,7 +26,20 @@
     <string name="menu_userscripts">Userscripts</string>
     <string name="menu_skills">Skills</string>
     <string name="menu_fullscreen">Fullscreen</string>
+    <string name="menu_add_to_home">Add to Home Screen</string>
     <string name="menu_about">About</string>
+
+    <!-- PWA & Desktop Shortcut -->
+    <string name="pwa_dialog_title">Add to Home Screen</string>
+    <string name="pwa_name_hint">Shortcut name</string>
+    <string name="pwa_standalone_checkbox">Open as standalone app (PWA mode)</string>
+    <string name="pwa_btn_add">Add</string>
+    <string name="pwa_unsupported_url">Open a web page before adding to Home Screen</string>
+    <string name="pwa_shortcut_sent">Home screen shortcut request sent</string>
+    <string name="pwa_shortcut_failed">Failed to create home screen shortcut</string>
+    <string name="pwa_action_refresh">Refresh</string>
+    <string name="pwa_action_open_in_veil">Open in Veil</string>
+    <string name="pwa_action_exit">Exit App Mode</string>
 
     <!-- Address Bar & Takeover Banner -->
     <string name="address_hint_normal">Search or enter URL...</string>

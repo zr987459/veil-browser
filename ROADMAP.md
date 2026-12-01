@@ -11,11 +11,12 @@
 
 ---
 
-## Phase 1：双指缩放防溢出 + 网页安装到桌面 + 基础防泄漏
-- [ ] 双指缩放全场景修复：覆盖 `user-scalable=no` 强制解锁、嵌套滚动与组件防横向溢出
-- [ ] 缩放状态下原生触摸坐标与 DOM `agent_bridge` 几何坐标对齐校验
-- [ ] 网页安装到桌面（PWA Shortcut）：解析 Web App Manifest / 图标并调用 `ShortcutManager` 创建独立桌面入口
-- [ ] 基础防泄漏加固：移除 `WebView` `X-Requested-With` 包名泄漏、收紧外部 URI/Clipboard/传感器访问边界
+## Phase 1：双指缩放防溢出 + 网页安装到桌面 + 基础防泄漏（当前阶段）
+- [x] 构建管线升级至 `compileSdk = android-34`，接入按需缓存的 `androidx.webkit:webkit:1.12.1` + `d8 --min-api 24` 无冲突打包
+- [x] 双指缩放全场景修复（`VeilPinchZoom`）：布局重排缩放（25%–300%）、防横向溢出 CSS 与 `MutationObserver`、桌面视口协同共存、按 Tab 记忆缩放与点击重置胶囊
+- [x] 缩放状态下原生触摸坐标与 DOM `agent_bridge` 几何坐标对齐校验
+- [x] 网页安装到桌面（`WebAppShortcutManager`）：探测 Manifest / 图标并异步缩放、支持 `ShortcutManager` (API 26+) 与 `INSTALL_SHORTCUT` (API 24–25) 固定桌面，支持 Standalone PWA 独立窗口模式
+- [x] 基础防泄漏加固：`X-Requested-With` 头清除（`WebSettingsCompat`）、UA `; wv` / `Version/x.x` 净化、非脚本页免注入 `page_bootstrap.js` 与 `__acid_gm_host__` 原生桥、外部 Intent URI Scheme 白名单收紧
 
 ---
 

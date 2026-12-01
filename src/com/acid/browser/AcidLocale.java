@@ -1522,5 +1522,19 @@ public final class AcidLocale {
         EN_MAP.put("新建 Skill", "New Skill");
         EN_MAP.put("保存 Skill", "Save Skill");
         EN_MAP.put("URL", "URL");
+
+        // PWA & Desktop Shortcuts
+        EN_MAP.put("添加到桌面", "Add to Home Screen");
+        EN_MAP.put("快捷方式名称", "Shortcut name");
+        EN_MAP.put("以独立全屏应用打开 (PWA 模式)", "Open as standalone app (PWA mode)");
+        EN_MAP.put("添加", "Add");
+        EN_MAP.put("请先打开一个网页再添加到桌面", "Open a web page before adding to Home Screen");
+        EN_MAP.put("已请求系统创建桌面快捷方式", "Home screen shortcut request sent");
+        EN_MAP.put("创建桌面快捷方式失败", "Failed to create home screen shortcut");
+        EN_MAP.put("正在读取网页信息...", "Probing page metadata...");
+        EN_MAP.put("刷新页面", "Refresh");
+        EN_MAP.put("在 Veil 中打开", "Open in Veil");
+        EN_MAP.put("退出应用模式", "Exit App Mode");
+        EN_MAP.put("已切换回 Veil 浏览器模式", "Switched to Veil Browser");
     }
 }

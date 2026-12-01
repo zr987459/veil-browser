@@ -32,10 +32,14 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewFeature;
+
 import com.acid.browser.download.DownloadCoordinator;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,6 +100,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public volatile String lastHistoryTitle = "";
         public volatile boolean isDesktopMode = false;
         public volatile boolean pendingLazyLoad = false;
+        public volatile int zoomPercent = 100;
+        public VeilPinchZoom pinchZoom = null;
         public Bitmap snapshot = null;
 
         public TabSession(int id, WebView webView) {
@@ -522,6 +528,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             hideCustomView();
         }
 
+        if (mActiveTab != null && mActiveTab.pinchZoom != null) {
+            mActiveTab.pinchZoom.hideIndicatorNow();
+        }
+
         captureActiveTabSnapshot();
 
         try {
@@ -531,6 +541,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         mActiveTab = target;
         syncAllTabWebViewPolicies();
         ensureTabLoaded(target);
+        if (target.pinchZoom != null && target.zoomPercent != 100
+            && VeilPinchZoom.isEligibleZoomUrl(target.url)) {
+            target.pinchZoom.syncCurrentZoom();
+        }
 
         mTabHistory.remove(Integer.valueOf(tabId));
         mTabHistory.add(tabId);
@@ -682,6 +696,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             mActiveTab = null;
         }
 
+        if (toRemove.pinchZoom != null) {
+            toRemove.pinchZoom.detach();
+            toRemove.pinchZoom = null;
+        }
+        if (mUserscriptManager != null) {
+            mUserscriptManager.detachFromWebView(toRemove.webView);
+        }
         if (toRemove.snapshot != null && !toRemove.snapshot.isRecycled()) {
             try { toRemove.snapshot.recycle(); } catch (Throwable ignored) {}
             toRemove.snapshot = null;
@@ -747,6 +768,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 }
                 mUploadManager.cancelForTab(t.id, "tab-closed");
                 mAutomationDriver.onTabClosed(t.id);
+                if (t.pinchZoom != null) {
+                    t.pinchZoom.detach();
+                    t.pinchZoom = null;
+                }
+                if (mUserscriptManager != null) {
+                    mUserscriptManager.detachFromWebView(t.webView);
+                }
                 if (t.snapshot != null && !t.snapshot.isRecycled()) {
                     try { t.snapshot.recycle(); } catch (Throwable ignored) {}
                     t.snapshot = null;
@@ -1069,14 +1097,22 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         boolean blockImages = mDataStore != null && mDataStore.isBlockImagesEnabled();
         s.setLoadsImagesAutomatically(!blockImages);
         s.setBlockNetworkImage(blockImages);
-        // Attach Userscript Native Bridge for GM_* API support
+
+        // Phase 1 Leak Guard: Strip default X-Requested-With package header from WebView requests
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, Collections.<String>emptySet());
+            }
+        } catch (Throwable ignored) {}
+
+        // Attach Userscript Native Bridge only when userscripts are enabled (or on script sites)
         if (mUserscriptManager != null) {
-            mUserscriptManager.attachToWebView(wv);
+            mUserscriptManager.syncBridgeAttachment(wv, tab.url);
         }
 
-        // Track touch coordinates for floating element context menu (PopupWindow)
+        // Track touch coordinates for floating element context menu (PopupWindow) and attach VeilPinchZoom
         final float[] lastTouch = new float[2];
-        wv.setOnTouchListener(new View.OnTouchListener() {
+        View.OnTouchListener touchTracker = new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
                 if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) {
@@ -1085,7 +1121,28 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 }
                 return false;
             }
-        });
+        };
+        tab.pinchZoom = VeilPinchZoom.attach(
+            wv,
+            null,
+            new VeilPinchZoom.Store() {
+                @Override
+                public int get(String url) {
+                    return tab.zoomPercent;
+                }
+
+                @Override
+                public void set(String url, int pct) {
+                    tab.zoomPercent = VeilPinchZoom.clamp(pct);
+                }
+
+                @Override
+                public boolean isDesktop(String url) {
+                    return tab.isDesktopMode && DesktopViewportManager.isEligibleUrl(url);
+                }
+            },
+            touchTracker
+        );
 
         // Long-click context menu near touch point without emojis (links, images)
         wv.setOnLongClickListener(new View.OnLongClickListener() {
@@ -1299,6 +1356,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 AdBlockManager.getInstance(mContext).injectElementHidingCss(view, url);
                 if (tab.isDesktopMode && DesktopViewportManager.isEligibleUrl(url)) {
                     DesktopViewportManager.applyDesktopViewport(view, true);
+                }
+                if (tab.pinchZoom != null && tab.zoomPercent != 100
+                    && VeilPinchZoom.isEligibleZoomUrl(url)) {
+                    tab.pinchZoom.syncCurrentZoom();
                 }
 
                 flushCookies();
@@ -1708,15 +1769,21 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
     private String mDefaultUserAgent = null;
 
+    public static String sanitizeDefaultUserAgent(String raw) {
+        if (raw == null || raw.isEmpty()) return UA_MOBILE;
+        // Standardize to standalone Chrome: strip embedded WebView markers "; wv", "(wv; ", and "Version/X.X"
+        String cleaned = raw
+            .replaceAll(";\\s*wv(?=\\s*[;)])", "")
+            .replaceAll("\\(\\s*wv\\s*;\\s*", "(")
+            .replaceAll("\\bVersion/\\d+(?:\\.\\d+)*\\s*", "");
+        cleaned = cleaned.replaceAll("\\s{2,}", " ").replace("( ", "(").trim();
+        return cleaned.isEmpty() ? UA_MOBILE : cleaned;
+    }
+
     public String getDefaultUserAgent() {
         if (mDefaultUserAgent == null && mContext != null) {
             try {
-                String raw = WebSettings.getDefaultUserAgent(mContext);
-                if (raw != null) {
-                    // Standardize to standalone Chrome: strip embedded WebView markers "; wv" and "Version/X.X"
-                    raw = raw.replace("; wv", "").replaceAll("Version/\\d+\\.\\d+\\s*", "");
-                }
-                mDefaultUserAgent = raw;
+                mDefaultUserAgent = sanitizeDefaultUserAgent(WebSettings.getDefaultUserAgent(mContext));
             } catch (Exception e) {
                 mDefaultUserAgent = UA_MOBILE;
             }
@@ -2395,6 +2462,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             tab.lastHistoryTitle = "";
         }
         tab.url = url;
+        if (mUserscriptManager != null) {
+            mUserscriptManager.syncBridgeAttachment(tab.webView, url);
+        }
         tab.webView.loadUrl(url);
         schedulePersistTabSession();
     }
@@ -2424,6 +2494,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         applyIdentityToSettings(tab.webView, desktop);
         if (!tab.pendingLazyLoad && DesktopViewportManager.isEligibleUrl(tab.url)) {
             DesktopViewportManager.applyDesktopViewport(tab.webView, desktop);
+            if (tab.pinchZoom != null && tab.zoomPercent != 100 && VeilPinchZoom.isEligibleZoomUrl(tab.url)) {
+                tab.pinchZoom.syncCurrentZoom();
+            }
         }
     }
 

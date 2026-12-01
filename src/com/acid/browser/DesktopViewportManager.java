@@ -68,9 +68,11 @@ public final class DesktopViewportManager {
                 "var h=document.head||document.getElementsByTagName('head')[0]||document.documentElement;" +
                 "if(!h)return;" +
                 "function lock(){" +
+                "  if(window.__veilZoomVp){return;}" +
                 "  var metas=document.querySelectorAll('meta[name=\"viewport\"]');" +
                 "  var locked=false;" +
                 "  metas.forEach(function(m){" +
+                "    if(m.id==='" + VeilPinchZoom.VEIL_VIEWPORT_ID + "'){return;}" +
                 "    if(m.getAttribute('" + VIEWPORT_TAG_ATTR + "')==='desktop'&&m.content===tc){locked=true;}else{m.remove();}" +
                 "  });" +
                 "  if(!locked){" +
@@ -83,7 +85,7 @@ public final class DesktopViewportManager {
                 "}" +
                 "lock();" +
                 "if(!window.__acid_desktop_observer&&window.MutationObserver){" +
-                "  window.__acid_desktop_observer=new MutationObserver(function(){lock();});" +
+                "  window.__acid_desktop_observer=new MutationObserver(function(){if(!window.__veilZoomVp){lock();}});" +
                 "  window.__acid_desktop_observer.observe(h,{childList:true,subtree:false});" +
                 "}" +
                 "}catch(e){}})()";

@@ -16,10 +16,12 @@ if [ -z "${ANDROID_SDK_ROOT:-}" ]; then
 fi
 export ANDROID_SDK_ROOT
 
-# Resolve android.jar (prefer android-23, then android-28, then latest installed platform)
+# Resolve android.jar (prefer android-34 compileSdk, then android-35/36/28, then latest installed platform)
 if [ -z "${ANDROID_JAR:-}" ] || [ ! -f "$ANDROID_JAR" ]; then
-    if [ -f "$ANDROID_SDK_ROOT/platforms/android-23/android.jar" ]; then
-        ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-23/android.jar"
+    if [ -f "$ANDROID_SDK_ROOT/platforms/android-34/android.jar" ]; then
+        ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-34/android.jar"
+    elif [ -f "$ANDROID_SDK_ROOT/platforms/android-35/android.jar" ]; then
+        ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-35/android.jar"
     elif [ -f "$ANDROID_SDK_ROOT/platforms/android-28/android.jar" ]; then
         ANDROID_JAR="$ANDROID_SDK_ROOT/platforms/android-28/android.jar"
     else
@@ -31,6 +33,26 @@ if [ -z "${ANDROID_JAR:-}" ] || [ ! -f "$ANDROID_JAR" ]; then
     exit 1
 fi
 export ANDROID_JAR
+
+# Ensure cached AndroidX WebKit dependencies are available
+DEPS_CACHE_DIR="${DEPS_CACHE_DIR:-$SCRIPT_DIR/libs/cache}"
+if [ "${SKIP_FETCH_DEPS:-0}" != "1" ] && [ -x "$SCRIPT_DIR/scripts/fetch-deps.sh" ]; then
+    DEPS_CACHE_DIR="$DEPS_CACHE_DIR" "$SCRIPT_DIR/scripts/fetch-deps.sh"
+fi
+DEP_JARS=""
+DEP_CLASSPATH=""
+if [ -d "$DEPS_CACHE_DIR" ]; then
+    for jar_file in "$DEPS_CACHE_DIR"/*.jar; do
+        [ -f "$jar_file" ] || continue
+        DEP_JARS="$DEP_JARS $jar_file"
+        if [ -z "$DEP_CLASSPATH" ]; then
+            DEP_CLASSPATH="$jar_file"
+        else
+            DEP_CLASSPATH="$DEP_CLASSPATH:$jar_file"
+        fi
+    done
+fi
+COMPILE_CP="$ANDROID_JAR${DEP_CLASSPATH:+:$DEP_CLASSPATH}"
 
 find_build_tool() {
     local name="$1"
@@ -103,7 +125,7 @@ echo "[Veil-browser] 1. Generating R.java and initial package with aapt (v${VERS
 
 echo "[Veil-browser] 2. Compiling Java sources..."
 javac -proc:none -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:-options \
-    -cp "$ANDROID_JAR" \
+    -cp "$COMPILE_CP" \
     $(find src build/gen -name "*.java") \
     -d build/classes
 
@@ -113,12 +135,12 @@ fi
 
 echo "[Veil-browser] 3. Converting classes to classes.dex (minSdk=24)..."
 cd build/classes
-if [ -n "${DX:-}" ] && [ -x "$DX" ]; then
-    "$DX" --dex --min-sdk-version=24 --output=../classes.dex $(find . -name "*.class")
-elif [ -n "${D8:-}" ] && [ -x "$D8" ]; then
-    "$D8" --min-api 24 --lib "$ANDROID_JAR" --output .. $(find . -name "*.class")
+if [ -n "${D8:-}" ] && [ -x "$D8" ]; then
+    "$D8" --min-api 24 --lib "$ANDROID_JAR" --output .. $(find . -name "*.class") $DEP_JARS
+elif [ -n "${DX:-}" ] && [ -x "$DX" ]; then
+    "$DX" --dex --min-sdk-version=24 --output=../classes.dex $(find . -name "*.class") $DEP_JARS
 else
-    echo "[Veil-browser] ERROR: Neither dx nor d8 found under $ANDROID_SDK_ROOT/build-tools/" >&2
+    echo "[Veil-browser] ERROR: Neither d8 nor dx found under $ANDROID_SDK_ROOT/build-tools/" >&2
     exit 1
 fi
 cd "$SCRIPT_DIR"

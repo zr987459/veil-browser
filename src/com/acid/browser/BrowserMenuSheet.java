@@ -50,6 +50,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         void onOpenAdBlock();
         void onOpenSettings();
         void onToggleFullscreenMode();
+        void onAddToHomeScreen();
     }
 
     /**
@@ -498,6 +499,9 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
                 @Override public void run() { if (listener != null) listener.onToggleFullscreenMode(); }
             }
         ));
+        list.add(TileSpec.route(AcidIcons.ICON_ADD_TO_HOME, "添加到桌面", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onAddToHomeScreen(); }
+        }));
         list.add(TileSpec.route(AcidIcons.ICON_INFO, "关于", new Runnable() {
             @Override public void run() { if (listener != null) listener.onOpenAbout(); }
         }));
