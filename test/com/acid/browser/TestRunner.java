@@ -6700,8 +6700,12 @@ public final class TestRunner {
                 VeilKeepAliveManager.KeepAliveRule r1 = ka.addOrUpdateRule("c1", "https://app.example.com/dashboard", 999);
                 assertTrue(r1 != null, "Created keep-alive rule");
                 assertEquals("example.com", r1.host, "Rule normalized host to eTLD+1");
-                assertEquals(Integer.valueOf(15), Integer.valueOf(r1.intervalMinutes),
-                    "Unsupported interval clamped to default 15m");
+                assertEquals(Integer.valueOf(60), Integer.valueOf(r1.intervalMinutes),
+                    "Out-of-range interval 999 clamped to max 60m");
+                assertEquals(Integer.valueOf(5), Integer.valueOf(VeilKeepAliveManager.normalizeIntervalMinutes(2)),
+                    "Small interval 2 clamped to min 5m");
+                assertEquals(Integer.valueOf(15), Integer.valueOf(VeilKeepAliveManager.normalizeIntervalMinutes(14)),
+                    "Mid interval 14 snapped to 15m");
                 ka.setRuleInterval(r1.id, 30);
                 ka.setRuleEnabled(r1.id, true);
                 ka.addOrUpdateRule("c2", "https://other.org/home", 5);
