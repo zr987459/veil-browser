@@ -51,4 +51,9 @@
   - **HTTP / SOCKS5 远程 DNS 本地代理隧道与热切换（Phase 3A 已落地）**：
     - `VeilProxyTunnel` 仅监听 `127.0.0.1` 随机回环端口接收 WebView 无认证 HTTP/`CONNECT` 请求，转发至上游 HTTP（UTF-8 Basic 认证）或 SOCKS5（RFC 1928/1929 UTF-8 认证）代理；对非 IP 域名严格使用 `ATYP=0x03` 交由上游远程 DNS 解析，永不向 WebView 回传 `407`。
     - `VeilProxyManager` 基于 `WebViewFeature.PROXY_OVERRIDE` + `ProxyController.setProxyOverride` 指向 `http://127.0.0.1:<port>`，严格绕过 `127.0.0.1`、`localhost`、`::1`、`<local>`（保障端口 `3090` 的 `HttpControlServer` 本地通信不受影响）；切换时先启新端口隧道再热更新 `ProxyController` 并异步关闭旧隧道，切换期间对不匹配标签执行 `webView.onPause()` 与 `shouldInterceptRequest` 503 熔断防止代理串线（直连时调用 `clearProxyOverride`），并提供 6 秒超时的独立临时隧道代理探测 `testProxyAsync`。
+  - **同站多账号快捷切换条、隔离 Cookie 提取/保险箱与双层登录态保活引擎（Phase 3A.2 已落地）**：
+    - `BrowserActivity` 在保持底部 5 键主工具栏简洁克制的前提下，于工具栏上方提供可开关的同站多账号快捷切换条（`mAccountStrip`，`AcidSettings.SHOW_ACCOUNT_STRIP` 默认开启；全屏/PWA/视频全屏自动隐藏）：以 eTLD+1 可注册域名高亮当前容器与已打开同站标签的容器胶囊，支持单击秒切同站标签或跨容器带当前 URL 新建打开、长按弹出快捷菜单（Cookie 提取/保活/编辑容器代理与指纹）、右侧 `＋` 一键创建随机指纹新账号容器。
+    - `VeilCookieManager` 严格通过 `VeilContainerManager.getCookieManagerForContainer(containerId)` 路由至对应容器隔离 `ProfileStore`（严禁非默认容器回退至全局 `CookieManager`），支持含 `HttpOnly` 的 Cookie Header 与 Cookie-Editor JSON 双向解析格式化、页面 `localStorage` 提取及应用私有 `veil_cookie_vault.json` 保险箱快照保存/还原。
+    - `VeilKeepAliveManager` + `VeilKeepAliveService` 实现双层保活：Layer 1 在页面加载完成、标签切换与 `onPause`/`onStop` 对容器隔离 `CookieManager` 及时 `flush()`；Layer 2 按 `containerId × host` 规则（`veil_keepalive.json`，支持 `5/15/30/60` 分钟 ±15% 抖动）优先经对应容器 `VeilProxyTunnel` 发送轻量 GET 心跳（10s 超时、16KB 截断、≤3 跳同源重定向、`Set-Cookie` 写回隔离容器并检测 `401/403` 或登录跳转），并支持开关可控的低打扰前台常驻服务（关闭即 `stopSelf()`）。
+    - `VeilCookieKeepAliveSheet` 收纳于底部菜单 `BrowserMenuSheet` 磁贴网格与账号胶囊长按快捷菜单，整合 Cookie 预览/导出/注入/保险箱与保活规则调度控制台。
   - **MCP / Bridge 自动化平替（Phase 4 规划）**：在现有 `HttpControlServer` + `agent_bridge.js` + `WebAutomationDriver` 基础上扩展容器路由参数（`containerId`）、多容器并发调度与抗风控事件派发，无缝对接外部 Agent 控制面。

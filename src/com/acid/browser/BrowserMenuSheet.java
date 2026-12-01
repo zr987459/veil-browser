@@ -50,6 +50,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         void onOpenAdBlock();
         void onOpenStealth();
         void onOpenContainers();
+        void onOpenCookieKeepAlive();
         void onOpenSettings();
         void onToggleFullscreenMode();
         void onAddToHomeScreen();
@@ -492,6 +493,9 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         }));
         list.add(TileSpec.routeWithStatus(AcidIcons.ICON_CONTAINER, "容器隔离", mContainerState, new Runnable() {
             @Override public void run() { if (listener != null) listener.onOpenContainers(); }
+        }));
+        list.add(TileSpec.route(AcidIcons.ICON_COOKIE, "Cookie 与保活", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenCookieKeepAlive(); }
         }));
         list.add(TileSpec.route(AcidIcons.ICON_FILE, "脚本管理", new Runnable() {
             @Override public void run() { if (listener != null) listener.onOpenUserscripts(); }

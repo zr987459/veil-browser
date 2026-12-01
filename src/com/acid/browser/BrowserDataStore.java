@@ -704,6 +704,9 @@ public class BrowserDataStore {
     public boolean isFullscreenEnabled() { return get(AcidSettings.FULLSCREEN_ENABLED).booleanValue(); }
     public void setFullscreenEnabled(boolean enabled) { set(AcidSettings.FULLSCREEN_ENABLED, Boolean.valueOf(enabled)); }
 
+    public boolean isShowAccountStrip() { return get(AcidSettings.SHOW_ACCOUNT_STRIP).booleanValue(); }
+    public void setShowAccountStrip(boolean show) { set(AcidSettings.SHOW_ACCOUNT_STRIP, Boolean.valueOf(show)); }
+
     public boolean isAdBlockEnabled() { return get(AcidSettings.ADBLOCK_ENABLED).booleanValue(); }
     public void setAdBlockEnabled(boolean enabled) { set(AcidSettings.ADBLOCK_ENABLED, Boolean.valueOf(enabled)); }
 

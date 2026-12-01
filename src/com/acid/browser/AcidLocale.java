@@ -1635,5 +1635,93 @@ public final class AcidLocale {
         EN_MAP.put("WebRTC直连", "WebRTC Native");
         EN_MAP.put("绑定当前容器", "Bind to container");
         EN_MAP.put("绑定容器: 默认容器", "Container: Default Container");
+
+        // Phase 3A.2: Account Switch Strip, Cookie Vault & Session Keep-Alive
+        EN_MAP.put("显示底部账号快捷切换条", "Bottom Account Switch Strip");
+        EN_MAP.put("在底部工具栏上方显示同站多账号快捷切换条",
+            "Show same-site multi-account quick-switch capsules above the bottom bar");
+        EN_MAP.put("账号 ", "Account ");
+        EN_MAP.put("当前已处于「", "Already in \"");
+        EN_MAP.put("」", "\"");
+        EN_MAP.put("已切换到 ", "Switched to ");
+        EN_MAP.put("已在「", "Opened in \"");
+        EN_MAP.put("」打开", "\"");
+        EN_MAP.put("新建账号容器", "New Account Container");
+        EN_MAP.put("将自动分配独立指纹与隔离 Cookie，并立即在此容器打开当前网页。",
+            "Assigns a fresh fingerprint and isolated cookies, then opens the current page inside it.");
+        EN_MAP.put("输入新账号容器名称", "Enter new account container name");
+        EN_MAP.put("创建并打开", "Create & Open");
+        EN_MAP.put("已创建并切换到「", "Created & switched to \"");
+        EN_MAP.put("Cookie 提取与登录态", "Extract & Import Cookies");
+        EN_MAP.put("登录态定时保活", "Session Keep-Alive");
+        EN_MAP.put("编辑容器 / 代理 / 指纹", "Edit Container / Proxy / Fingerprint");
+        EN_MAP.put("多容器管理", "Manage Containers");
+        EN_MAP.put("Cookie 与保活", "Cookies & Keep-Alive");
+        EN_MAP.put("Cookie 与登录态保活", "Cookies & Session Keep-Alive");
+        EN_MAP.put("Cookie 提取与导入", "Extract & Import");
+        EN_MAP.put("登录态保活", "Keep-Alive");
+        EN_MAP.put("切换容器", "Switch Container");
+        EN_MAP.put("选择目标容器", "Select Target Container");
+        EN_MAP.put("未打开网页 (可导入至当前容器)", "No active web page (can still import)");
+        EN_MAP.put("条 Cookie", "Cookies");
+        EN_MAP.put("条", "items");
+        EN_MAP.put("容器代理: ", "Container Proxy: ");
+        EN_MAP.put("当前站点 Cookie 预览 (含 HttpOnly)", "Site Cookie Preview (incl. HttpOnly)");
+        EN_MAP.put("空", "Empty");
+        EN_MAP.put("请先在浏览器打开目标网页，或直接点击下方「导入 / 注入 Cookie」。",
+            "Open a target webpage first, or tap Import / Inject Cookies below.");
+        EN_MAP.put("当前容器在该域名下暂无 Cookie。", "No cookies found in this container for the current domain.");
+        EN_MAP.put("一键提取与注入", "Quick Extract & Inject");
+        EN_MAP.put("复制 Header", "Copy Header");
+        EN_MAP.put("复制 JSON", "Copy JSON");
+        EN_MAP.put("复制 localStorage", "Copy localStorage");
+        EN_MAP.put("导入 / 注入 Cookie", "Import / Inject Cookies");
+        EN_MAP.put("请先打开一个网页", "Please open a webpage first");
+        EN_MAP.put("当前页面暂无 Cookie", "No cookies available on this page");
+        EN_MAP.put("已复制 Cookie Header (", "Copied Cookie Header (");
+        EN_MAP.put(" 条)", " items)");
+        EN_MAP.put("已复制 Cookie-Editor JSON (", "Copied Cookie-Editor JSON (");
+        EN_MAP.put("当前页面 localStorage 为空", "localStorage is empty on this page");
+        EN_MAP.put("已复制当前页面 localStorage JSON", "Copied page localStorage JSON");
+        EN_MAP.put("粘贴 k1=v1; k2=v2 Header 或 Cookie-Editor JSON 数组 [...]",
+            "Paste k1=v1; k2=v2 Header or Cookie-Editor JSON array [...]");
+        EN_MAP.put("自动识别 Header (k=v; ...) 或 Cookie-Editor JSON 格式；若 JSON 不含 domain 请先打开目标网页。",
+            "Auto-detects Cookie Header or Cookie-Editor JSON. Open target page first if JSON omits domain.");
+        EN_MAP.put("注入并刷新", "Inject & Reload");
+        EN_MAP.put("未识别到有效的 Cookie 格式", "No valid Cookie format recognized");
+        EN_MAP.put("本地 Cookie 保险箱快照", "Local Cookie Vault Snapshots");
+        EN_MAP.put("+ 保存当前容器站点快照", "+ Save Current Site Snapshot");
+        EN_MAP.put("当前网页无可用 Cookie 可保存", "No cookies on current page to save");
+        EN_MAP.put("保存 Cookie 快照", "Save Cookie Snapshot");
+        EN_MAP.put("输入快照备注名", "Enter snapshot label");
+        EN_MAP.put("已保存 Cookie 快照到保险箱", "Saved cookie snapshot to vault");
+        EN_MAP.put("当前容器暂无保存的 Cookie 快照。", "No saved cookie snapshots for this container yet.");
+        EN_MAP.put("还原注入并刷新", "Restore & Reload");
+        EN_MAP.put("已删除快照", "Snapshot deleted");
+        EN_MAP.put("按「容器 × 站点」独立代理隧道定时发送轻量心跳，捕获 Set-Cookie 自动写回隔离容器并刷盘。",
+            "Sends lightweight heartbeats per container & site via its isolated proxy, writing back Set-Cookie updates.");
+        EN_MAP.put("+ 加入当前站点 (", "+ Add Current Site (");
+        EN_MAP.put("+ 将当前站点加入保活", "+ Add Current Site");
+        EN_MAP.put("请先打开一个网页再加入保活", "Open a webpage before adding a keep-alive rule");
+        EN_MAP.put("已加入保活: ", "Added keep-alive: ");
+        EN_MAP.put("无法识别当前网址", "Unable to recognize current URL");
+        EN_MAP.put("立即保活全部", "Run All Now");
+        EN_MAP.put("暂无已启用的保活规则", "No enabled keep-alive rules");
+        EN_MAP.put("正在执行全部保活心跳...", "Running all keep-alive heartbeats...");
+        EN_MAP.put("全部保活心跳执行完成", "All keep-alive heartbeats completed");
+        EN_MAP.put("后台调度策略", "Background Scheduling");
+        EN_MAP.put("后台锁屏持续保活", "Background & Lock-Screen Keep-Alive");
+        EN_MAP.put("开启后启用低打扰常驻通知保持锁屏心跳；关闭立即停止服务不耗电",
+            "Keeps heartbeats alive when screen is locked via a quiet foreground notification; stops immediately when off.");
+        EN_MAP.put("已开启后台锁屏持续保活服务", "Background keep-alive service started");
+        EN_MAP.put("已关闭后台保活服务并释放通知", "Background keep-alive service stopped");
+        EN_MAP.put("站点保活规则", "Site Keep-Alive Rules");
+        EN_MAP.put("暂无保活规则。打开目标网站并点击上方「+ 加入当前站点」即可按 15m 间隔自动保活。",
+            "No keep-alive rules yet. Open a site and tap [+ Add Current Site] above.");
+        EN_MAP.put("等待首次执行", "Pending first run");
+        EN_MAP.put("心跳异常", "Heartbeat warning");
+        EN_MAP.put("立即测试保活", "Run Now");
+        EN_MAP.put("正在发送保活心跳...", "Sending keep-alive heartbeat...");
+        EN_MAP.put("已删除保活规则", "Keep-alive rule deleted");
     }
 }

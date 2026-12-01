@@ -68,6 +68,13 @@ public class VeilContainerSheet extends AcidBottomSheetView {
         setRootPage(buildListPage());
     }
 
+    public void openEditorForContainer(String containerId) {
+        setRootPage(buildListPage());
+        if (containerId != null && !VeilContainerManager.DEFAULT_CONTAINER_ID.equals(containerId)) {
+            pushPage(buildEditorPage(containerId));
+        }
+    }
+
     private SheetPage buildListPage() {
         return new SheetPage("多容器与代理隔离", new PageRenderer() {
             @Override

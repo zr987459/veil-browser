@@ -243,6 +243,11 @@ public final class TestRunner {
             @Override public void execute() throws Exception { testPhase3aContainersAndProxy(); }
         });
 
+        // 38. Phase 3A.2: Account Switch Strip, Isolated Cookie Codecs/Vault & Session Keep-Alive Engine
+        run("38. Phase 3A.2: Registrable Host/eTLD+1, Cookie Header/JSON Codecs & Vault Isolation, Keep-Alive Rules/Jitter, Loopback HTTP Heartbeat & Locale", new TestCase() {
+            @Override public void execute() throws Exception { testPhase3a2AccountBarCookieAndKeepAlive(); }
+        });
+
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
         System.exit(sFailed > 0 ? 1 : 0);
     }
@@ -6599,6 +6604,247 @@ public final class TestRunner {
             assertEquals("Containers", AcidLocale.tr("容器隔离"), "EN menu tile for Containers");
             assertEquals("Containers & Proxy", AcidLocale.tr("多容器与代理隔离"), "EN sheet title for Containers");
             assertEquals("Container 2", AcidLocale.tr("容器 2"), "EN dynamic container label");
+        } finally {
+            AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
+        }
+    }
+
+    // =========================================================================
+    // 38. Phase 3A.2: Account Switch Strip, Cookie Vault & Keep-Alive Engine
+    // =========================================================================
+
+    private static void testPhase3a2AccountBarCookieAndKeepAlive() throws Exception {
+        // 1. Registrable host (eTLD+1) & same-site extraction
+        assertEquals("example.com", VeilCookieManager.extractRegistrableHost("https://sub.app.example.com:8443/path?a=1"),
+            "Extracts eTLD+1 for standard subdomain");
+        assertEquals("example.co.uk", VeilCookieManager.extractRegistrableHost("https://shop.example.co.uk/orders"),
+            "Extracts eTLD+1 for multi-part ccSLD (.co.uk)");
+        assertEquals("b.com.cn", VeilCookieManager.extractRegistrableHost("http://a.b.com.cn/login"),
+            "Extracts eTLD+1 for multi-part .com.cn");
+        assertEquals("127.0.0.1", VeilCookieManager.extractRegistrableHost("http://127.0.0.1:8080/api"),
+            "Preserves IPv4 literal host");
+        assertEquals("", VeilCookieManager.extractRegistrableHost("acid://home"),
+            "Non-HTTP scheme returns empty host");
+        assertEquals("", VeilCookieManager.extractRegistrableHost(null),
+            "Null URL returns empty host");
+        assertTrue(VeilCookieManager.isSameSiteHost("https://a.example.com/1", "https://b.example.com/2"),
+            "Subdomains share same registrable host");
+        assertTrue(!VeilCookieManager.isSameSiteHost("https://a.example.com/1", "https://other.org/2"),
+            "Different sites are not same-site");
+
+        // 2. Cookie Header & Cookie-Editor JSON codecs + auto-detection + invalid input guard
+        String rawHeader = "session_id=abc==; csrftoken=xyz_123; empty_key=; bad_entry_no_eq; theme=dark";
+        List<VeilCookieManager.CookieEntry> parsedHeader = VeilCookieManager.parseCookieHeader(rawHeader);
+        assertEquals(Integer.valueOf(3), Integer.valueOf(parsedHeader.size()),
+            "Parsed 3 valid cookie entries (preserving = inside value and skipping empty/malformed)");
+        assertEquals("session_id", parsedHeader.get(0).name, "Cookie 0 name");
+        assertEquals("abc==", parsedHeader.get(0).value, "Cookie 0 value preserves trailing ==");
+
+        String formattedHeader = VeilCookieManager.formatCookieHeader(parsedHeader);
+        assertEquals("session_id=abc==; csrftoken=xyz_123; theme=dark", formattedHeader,
+            "Formatted Cookie Header matches expected");
+
+        String jsonStr = VeilCookieManager.formatCookieEditorJson(parsedHeader, "app.example.com", true);
+        JSONArray jsonArr = new JSONArray(jsonStr);
+        assertEquals(Integer.valueOf(3), Integer.valueOf(jsonArr.length()), "Formatted JSON array has 3 entries");
+        assertEquals("app.example.com", jsonArr.getJSONObject(0).getString("domain"), "JSON domain populated");
+        assertTrue(jsonArr.getJSONObject(0).getBoolean("secure"), "JSON secure flag matches HTTPS");
+
+        List<VeilCookieManager.CookieEntry> reimportedJson = VeilCookieManager.parseImportedCookies(jsonStr, "fallback.example.com");
+        assertEquals(Integer.valueOf(3), Integer.valueOf(reimportedJson.size()), "Auto-detected Cookie-Editor JSON import");
+        assertEquals("xyz_123", reimportedJson.get(1).value, "JSON round-trip preserved value");
+
+        List<VeilCookieManager.CookieEntry> reimportedHeader = VeilCookieManager.parseImportedCookies("a=1; b=2", "example.com");
+        assertEquals(Integer.valueOf(2), Integer.valueOf(reimportedHeader.size()), "Auto-detected raw Cookie Header import");
+
+        assertTrue(VeilCookieManager.parseImportedCookies("   ", "example.com").isEmpty(), "Blank import -> empty");
+        assertTrue(VeilCookieManager.parseImportedCookies("[{broken json", "example.com").isEmpty(), "Broken JSON -> safe empty");
+        assertTrue(VeilCookieManager.buildLocalStorageExtractJs().contains("JSON.stringify"),
+            "localStorage extraction JS builds JSON");
+
+        // 3. VeilCookieManager Vault Snapshot persistence & per-container isolation
+        File p3a2Dir = new File(System.getProperty("java.io.tmpdir"), "veil_p3a2_" + System.nanoTime());
+        p3a2Dir.mkdirs();
+        try {
+            File vaultFile = new File(p3a2Dir, "veil_cookie_vault.json");
+            VeilCookieManager vault = new VeilCookieManager(vaultFile);
+            VeilCookieManager.CookieSnapshot s1 = vault.saveSnapshot("c1", "example.com", "Account 1", parsedHeader, true);
+            VeilCookieManager.CookieSnapshot s2 = vault.saveSnapshot("c2", "example.com", "Account 2", reimportedHeader, false);
+            assertTrue(s1 != null && s2 != null, "Saved snapshots in c1 and c2");
+            assertEquals(Integer.valueOf(1), Integer.valueOf(vault.listSnapshots("c1", "example.com").size()),
+                "c1 lists only c1 snapshots");
+            assertEquals(Integer.valueOf(1), Integer.valueOf(vault.listSnapshots("c2", "example.com").size()),
+                "c2 lists only c2 snapshots");
+
+            VeilCookieManager vaultReloaded = new VeilCookieManager(vaultFile);
+            List<VeilCookieManager.CookieSnapshot> c1Snaps = vaultReloaded.listSnapshots("c1", null);
+            assertEquals(Integer.valueOf(1), Integer.valueOf(c1Snaps.size()), "Reloaded c1 snapshot from disk");
+            assertEquals("Account 1", c1Snaps.get(0).label, "Reloaded snapshot label");
+            assertEquals(Integer.valueOf(3), Integer.valueOf(c1Snaps.get(0).cookieCount), "Reloaded snapshot count");
+            assertEquals("abc==", c1Snaps.get(0).entries.get(0).value, "Reloaded snapshot cookie value");
+
+            assertTrue(vaultReloaded.deleteSnapshotsForContainer("c1") == 1, "Deleted c1 snapshots on container removal");
+            assertEquals(Integer.valueOf(1), Integer.valueOf(vaultReloaded.listSnapshots("c2", null).size()),
+                "c2 snapshots untouched");
+
+            // 4. VeilKeepAliveManager persistence, jitter bounds & interval constraints
+            File containersFile = new File(p3a2Dir, "veil_containers.json");
+            File legacyEnvFile = new File(p3a2Dir, "veil_container_env.json");
+            File keepAliveFile = new File(p3a2Dir, "veil_keepalive.json");
+
+            VeilContainerManager cm = new VeilContainerManager(containersFile, legacyEnvFile);
+            VeilKeepAliveManager ka = new VeilKeepAliveManager(keepAliveFile, cm, null);
+            try {
+                VeilKeepAliveManager.KeepAliveRule r1 = ka.addOrUpdateRule("c1", "https://app.example.com/dashboard", 999);
+                assertTrue(r1 != null, "Created keep-alive rule");
+                assertEquals("example.com", r1.host, "Rule normalized host to eTLD+1");
+                assertEquals(Integer.valueOf(15), Integer.valueOf(r1.intervalMinutes),
+                    "Unsupported interval clamped to default 15m");
+                ka.setRuleInterval(r1.id, 30);
+                ka.setRuleEnabled(r1.id, true);
+                ka.addOrUpdateRule("c2", "https://other.org/home", 5);
+
+                long jitterLow = VeilKeepAliveManager.computeJitteredIntervalMs(15, 0.0);
+                long jitterMid = VeilKeepAliveManager.computeJitteredIntervalMs(15, 0.5);
+                long jitterHigh = VeilKeepAliveManager.computeJitteredIntervalMs(15, 1.0);
+                long baseMs = 15L * 60L * 1000L;
+                assertEquals(Long.valueOf(Math.round(baseMs * 0.85)), Long.valueOf(jitterLow), "Jitter min = -15%");
+                assertEquals(Long.valueOf(baseMs), Long.valueOf(jitterMid), "Jitter mid = 0%");
+                assertEquals(Long.valueOf(Math.round(baseMs * 1.15)), Long.valueOf(jitterHigh), "Jitter max = +15%");
+            } finally {
+                ka.shutdown(false);
+                cm.shutdown();
+            }
+
+            VeilContainerManager cmReload = new VeilContainerManager(containersFile, legacyEnvFile);
+            VeilKeepAliveManager kaReload = new VeilKeepAliveManager(keepAliveFile, cmReload, null);
+            try {
+                List<VeilKeepAliveManager.KeepAliveRule> rules = kaReload.listRules();
+                assertEquals(Integer.valueOf(2), Integer.valueOf(rules.size()), "Reloaded 2 keep-alive rules");
+                assertEquals(Integer.valueOf(30), Integer.valueOf(rules.get(0).intervalMinutes),
+                    "Reloaded interval 30m");
+                assertEquals(Integer.valueOf(1), Integer.valueOf(kaReload.deleteRulesForContainer("c1")),
+                    "Deleted c1 keep-alive rule");
+                assertEquals(Integer.valueOf(1), Integer.valueOf(kaReload.listRules().size()),
+                    "c2 rule preserved");
+            } finally {
+                kaReload.shutdown(false);
+                cmReload.shutdown();
+            }
+
+            // 5. BrowserDataStore SHOW_ACCOUNT_STRIP setting round-trip
+            BrowserDataStore ds = new BrowserDataStore(
+                new InMemoryPrefs(), new InMemoryPrefs(), new File(p3a2Dir, "settings.json")
+            );
+            assertTrue(ds.isShowAccountStrip(), "SHOW_ACCOUNT_STRIP defaults to true");
+            ds.setShowAccountStrip(false);
+            assertTrue(!ds.isShowAccountStrip(), "SHOW_ACCOUNT_STRIP persists false");
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(p3a2Dir);
+        }
+
+        // 6. VeilKeepAliveManager.executeKeepAliveHttp real loopback ServerSocket tests
+        final List<String> seenCookies = new ArrayList<String>();
+        final ServerSocket mockKaServer = new ServerSocket(0, 16, InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 }));
+        final int port = mockKaServer.getLocalPort();
+        Thread kaServerThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!mockKaServer.isClosed()) {
+                    try (Socket s = mockKaServer.accept()) {
+                        BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
+                        String requestLine = br.readLine();
+                        if (requestLine == null) continue;
+                        String path = "/";
+                        String[] parts = requestLine.split(" ");
+                        if (parts.length >= 2) path = parts[1];
+
+                        String line;
+                        String cookieVal = "";
+                        while ((line = br.readLine()) != null && !line.isEmpty()) {
+                            if (line.toLowerCase(java.util.Locale.ROOT).startsWith("cookie:")) {
+                                cookieVal = line.substring(7).trim();
+                            }
+                        }
+                        seenCookies.add(path + "|" + cookieVal);
+
+                        OutputStream out = s.getOutputStream();
+                        if ("/ok".equals(path)) {
+                            out.write(("HTTP/1.1 200 OK\r\n"
+                                + "Set-Cookie: sid=fresh123; Path=/; HttpOnly\r\n"
+                                + "Set-Cookie: csrf=token99; Path=/\r\n"
+                                + "Content-Length: 2\r\nConnection: close\r\n\r\nOK").getBytes(StandardCharsets.ISO_8859_1));
+                        } else if ("/redir1".equals(path)) {
+                            out.write(("HTTP/1.1 302 Found\r\n"
+                                + "Location: http://127.0.0.1:" + port + "/ok\r\n"
+                                + "Set-Cookie: hop1=yes; Path=/\r\n"
+                                + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                        } else if ("/expired".equals(path)) {
+                            out.write(("HTTP/1.1 302 Found\r\n"
+                                + "Location: http://127.0.0.1:" + port + "/login?next=/home\r\n"
+                                + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                        } else if ("/unauth".equals(path)) {
+                            out.write(("HTTP/1.1 401 Unauthorized\r\n"
+                                + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                        } else if ("/cross".equals(path)) {
+                            out.write(("HTTP/1.1 302 Found\r\n"
+                                + "Location: https://evil.other.example/steal\r\n"
+                                + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                        } else {
+                            out.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK".getBytes(StandardCharsets.ISO_8859_1));
+                        }
+                        out.flush();
+                    } catch (IOException ignored) {
+                        break;
+                    }
+                }
+            }
+        });
+        kaServerThread.setDaemon(true);
+        kaServerThread.start();
+
+        try {
+            VeilKeepAliveManager.HttpKeepAliveResult okRes = VeilKeepAliveManager.executeKeepAliveHttp(
+                "http://127.0.0.1:" + port + "/ok", "sid=old0", null
+            );
+            assertTrue(okRes.ok, "200 OK heartbeat succeeded");
+            assertEquals(Integer.valueOf(200), Integer.valueOf(okRes.statusCode), "HTTP 200 recorded");
+            assertEquals(Integer.valueOf(2), Integer.valueOf(okRes.setCookies.size()),
+                "Captured multiple Set-Cookie headers");
+
+            VeilKeepAliveManager.HttpKeepAliveResult redirRes = VeilKeepAliveManager.executeKeepAliveHttp(
+                "http://127.0.0.1:" + port + "/redir1", "sid=old0", null
+            );
+            assertTrue(redirRes.ok, "Same-origin 302 -> 200 heartbeat succeeded");
+            assertEquals(Integer.valueOf(3), Integer.valueOf(redirRes.setCookies.size()),
+                "Captured Set-Cookie from both redirect hop and target");
+
+            VeilKeepAliveManager.HttpKeepAliveResult loginRes = VeilKeepAliveManager.executeKeepAliveHttp(
+                "http://127.0.0.1:" + port + "/expired", "sid=old0", null
+            );
+            assertTrue(!loginRes.ok, "Redirect to /login flagged as session expiry warning");
+
+            VeilKeepAliveManager.HttpKeepAliveResult unauthRes = VeilKeepAliveManager.executeKeepAliveHttp(
+                "http://127.0.0.1:" + port + "/unauth", "sid=old0", null
+            );
+            assertTrue(!unauthRes.ok && unauthRes.statusCode == 401, "401 Unauthorized flagged as failed");
+
+            VeilKeepAliveManager.HttpKeepAliveResult crossRes = VeilKeepAliveManager.executeKeepAliveHttp(
+                "http://127.0.0.1:" + port + "/cross", "sid=secret_cookie", null
+            );
+            assertTrue(!crossRes.ok, "Cross-origin redirect blocked");
+            assertTrue(seenCookies.contains("/ok|sid=old0"), "Heartbeat sent container Cookie header");
+        } finally {
+            try { mockKaServer.close(); } catch (IOException ignored) {}
+        }
+
+        // 7. Bilingual AcidLocale Phase 3A.2 translations
+        boolean prevEn = AcidLocale.isEn();
+        try {
+            AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+            assertEquals("Cookies & Keep-Alive", AcidLocale.tr("Cookie 与保活"), "EN menu tile for Cookie & Keep-Alive");
+            assertEquals("Bottom Account Switch Strip", AcidLocale.tr("显示底部账号快捷切换条"), "EN setting for account strip");
+            assertEquals("Background & Lock-Screen Keep-Alive", AcidLocale.tr("后台锁屏持续保活"), "EN keep-alive service switch");
         } finally {
             AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
         }

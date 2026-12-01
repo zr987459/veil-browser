@@ -412,6 +412,10 @@ public final class AcidSettings {
         "fullscreen_enabled", "fullscreen_enabled", false, "全屏模式", true, false
     ));
 
+    public static final BoolKey SHOW_ACCOUNT_STRIP = register(new BoolKey(
+        "show_account_strip", "show_account_strip", true, "底部多账号快捷切换条", true, false
+    ));
+
     public static final BoolKey ADBLOCK_ENABLED = register(new BoolKey(
         "adblock_enabled", "adblock_enabled", true, "广告拦截", true, false
     ));

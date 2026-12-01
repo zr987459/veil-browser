@@ -390,6 +390,16 @@ public final class VeilContainerManager {
         String proxyUrl,
         boolean keep
     ) {
+        return createContainerWithProfileAndColor(label, null, profile, proxyUrl, keep);
+    }
+
+    public Container createContainerWithProfileAndColor(
+        String label,
+        String preferredColorHex,
+        VeilContainerEnv.Profile profile,
+        String proxyUrl,
+        boolean keep
+    ) {
         Container created;
         synchronized (mLock) {
             int seq = mNextIndex++;
@@ -401,7 +411,9 @@ public final class VeilContainerManager {
             String finalLabel = (label == null || label.trim().isEmpty())
                 ? ("容器 " + seq)
                 : label.trim();
-            String colorHex = nextColorHex(seq - 1);
+            String colorHex = (preferredColorHex != null && !preferredColorHex.trim().isEmpty())
+                ? normalizeColorHex(preferredColorHex, nextColorHex(seq - 1))
+                : nextColorHex(seq - 1);
             VeilContainerEnv.Profile prof = profile != null ? profile : VeilContainerEnv.createAuto();
             String cleanProxy = proxyUrl != null ? proxyUrl.trim() : "";
             created = new Container(
@@ -560,23 +572,45 @@ public final class VeilContainerManager {
         }
     }
 
-    public CookieManager getCookieManager(String containerId) {
+    /**
+     * Resolves the strictly isolated {@link CookieManager} for {@code containerId}.
+     *
+     * <p>Isolation invariant:
+     * <ul>
+     *   <li>{@code "default"} or devices without {@code WebViewFeature.MULTI_PROFILE} -> {@link CookieManager#getInstance()}</li>
+     *   <li>Non-default container with {@code MULTI_PROFILE} -> {@code ProfileStore.getInstance().getOrCreateProfile("veil_" + id).getCookieManager()}</li>
+     * </ul>
+     * Never falls back to the default {@link CookieManager} when {@code MULTI_PROFILE} is supported
+     * for a non-default container, preventing cross-container cookie leakage.
+     */
+    public static CookieManager getCookieManagerForContainer(String containerId) {
         String id = normalizeContainerId(containerId);
-        if (!DEFAULT_CONTAINER_ID.equals(id) && isMultiProfileSupported()) {
-            try {
-                String profileName = profileNameForContainer(id);
-                if (profileName != null) {
-                    Profile profile = ProfileStore.getInstance().getOrCreateProfile(profileName);
-                    if (profile != null) {
-                        CookieManager cm = profile.getCookieManager();
-                        if (cm != null) return cm;
-                    }
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "Failed to resolve profile CookieManager for " + id, t);
-            }
+        if (DEFAULT_CONTAINER_ID.equals(id) || !isMultiProfileSupported()) {
+            return CookieManager.getInstance();
         }
-        return CookieManager.getInstance();
+        try {
+            String profileName = profileNameForContainer(id);
+            if (profileName == null) {
+                return CookieManager.getInstance();
+            }
+            Profile profile = ProfileStore.getInstance().getOrCreateProfile(profileName);
+            if (profile == null) {
+                Log.e(TAG, "ProfileStore returned null profile for isolated container " + id);
+                return null;
+            }
+            CookieManager cm = profile.getCookieManager();
+            if (cm == null) {
+                Log.e(TAG, "Profile.getCookieManager() returned null for isolated container " + id);
+            }
+            return cm;
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to resolve isolated profile CookieManager for " + id, t);
+            return null;
+        }
+    }
+
+    public CookieManager getCookieManager(String containerId) {
+        return getCookieManagerForContainer(containerId);
     }
 
     private void deleteWebViewProfileAsync(final String containerId) {

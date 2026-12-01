@@ -174,6 +174,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private BrowserDataStore mDataStore = null;
     private VeilContainerManager mContainerManager = null;
     private VeilProxyManager mProxyManager = null;
+    private VeilCookieManager mVeilCookieManager = null;
+    private VeilKeepAliveManager mKeepAliveManager = null;
     private VeilContainerEnv.Profile mContainerEnv = VeilContainerEnv.NATIVE;
     private boolean mApplyingHotReload = false;
     private static final long TAB_SESSION_SAVE_DEBOUNCE_MS = 350L;
@@ -281,6 +283,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 notifyActiveContainerChanged();
             }
         });
+        mVeilCookieManager = new VeilCookieManager(context);
+        mKeepAliveManager = new VeilKeepAliveManager(context, mContainerManager, mProxyManager);
         VeilContainerManager.Container defContainer = mContainerManager.getDefaultContainer();
         mContainerEnv = defContainer != null ? defContainer.profile : VeilContainerEnv.createAuto();
         mIsDesktopMode = mContainerEnv.desktop;
@@ -389,6 +393,53 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
     public VeilProxyManager getProxyManager() {
         return mProxyManager;
+    }
+
+    public VeilCookieManager getVeilCookieManager() {
+        return mVeilCookieManager;
+    }
+
+    public VeilKeepAliveManager getKeepAliveManager() {
+        return mKeepAliveManager;
+    }
+
+    public String getCurrentRegistrableHost() {
+        TabSession active = mActiveTab;
+        if (active == null || active.url == null) return "";
+        return VeilCookieManager.extractRegistrableHost(active.url);
+    }
+
+    public TabSession findTabByContainerAndHost(String containerId, String registrableHost) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        if (registrableHost == null || registrableHost.trim().isEmpty()) {
+            return null;
+        }
+        String normHost = registrableHost.trim().toLowerCase(java.util.Locale.ROOT);
+        // Prefer active tab if it already matches, then most recently visited in mTabHistory
+        if (mActiveTab != null && cid.equals(mActiveTab.containerId)
+            && normHost.equals(VeilCookieManager.extractRegistrableHost(mActiveTab.url))) {
+            return mActiveTab;
+        }
+        for (int i = mTabHistory.size() - 1; i >= 0; i--) {
+            int tid = mTabHistory.get(i);
+            for (TabSession t : mTabs) {
+                if (t != null && t.id == tid && cid.equals(t.containerId)
+                    && normHost.equals(VeilCookieManager.extractRegistrableHost(t.url))) {
+                    return t;
+                }
+            }
+        }
+        for (TabSession t : mTabs) {
+            if (t != null && cid.equals(t.containerId)
+                && normHost.equals(VeilCookieManager.extractRegistrableHost(t.url))) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    public boolean hasTabInContainerForHost(String containerId, String registrableHost) {
+        return findTabByContainerAndHost(containerId, registrableHost) != null;
     }
 
     public VeilContainerManager.Container getActiveContainer() {
@@ -651,8 +702,11 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             hideCustomView();
         }
 
-        if (mActiveTab != null && mActiveTab.pinchZoom != null) {
-            mActiveTab.pinchZoom.hideIndicatorNow();
+        if (mActiveTab != null) {
+            flushContainerCookiesNow(mActiveTab.containerId);
+            if (mActiveTab.pinchZoom != null) {
+                mActiveTab.pinchZoom.hideIndicatorNow();
+            }
         }
 
         captureActiveTabSnapshot();
@@ -1238,10 +1292,14 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         CookieManager cm = mContainerManager != null
             ? mContainerManager.getCookieManager(tab.containerId)
             : CookieManager.getInstance();
-        cm.setAcceptCookie(true);
+        if (cm != null) {
+            cm.setAcceptCookie(true);
+            if (Build.VERSION.SDK_INT >= 21) {
+                cm.setAcceptThirdPartyCookies(wv, true);
+            }
+        }
         if (Build.VERSION.SDK_INT >= 21) {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-            cm.setAcceptThirdPartyCookies(wv, true);
         }
 
         VeilContainerEnv.Profile tabEnv = getProfileForTab(tab);
@@ -1530,7 +1588,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     tab.pinchZoom.syncCurrentZoom();
                 }
 
-                flushCookies();
+                flushContainerCookiesNow(tab.containerId);
 
                 if (mDarkMode) {
                     injectDarkModeCss(view);
@@ -2175,6 +2233,14 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             closeTab(t.id);
         }
         boolean deleted = mContainerManager.deleteContainer(cid);
+        if (deleted) {
+            if (mVeilCookieManager != null) {
+                mVeilCookieManager.deleteSnapshotsForContainer(cid);
+            }
+            if (mKeepAliveManager != null) {
+                mKeepAliveManager.deleteRulesForContainer(cid);
+            }
+        }
         if (mListener != null) {
             mListener.onTabsChanged(mTabs.size(), mActiveTab != null ? mActiveTab.id : -1);
             mListener.onActiveContainerChanged(getActiveContainer());
@@ -2253,18 +2319,23 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return (nowMs - lastFlushMs) >= throttleMs;
     }
 
+    /** Flushes cookies unconditionally for a specific container; safe for isolated profiles. */
+    public void flushContainerCookiesNow(String containerId) {
+        if (Build.VERSION.SDK_INT < 21) return;
+        mLastCookieFlushMs = System.currentTimeMillis();
+        VeilCookieManager.flushContainerCookies(containerId);
+    }
+
     /** Flushes cookies unconditionally; use when the write must not be skipped. */
     public void flushCookiesNow() {
         if (Build.VERSION.SDK_INT < 21) return;
         mLastCookieFlushMs = System.currentTimeMillis();
         try {
-            CookieManager.getInstance().flush();
-            if (mContainerManager != null) {
-                java.util.Set<String> seen = new java.util.HashSet<String>();
-                for (TabSession t : mTabs) {
-                    if (t != null && !VeilContainerManager.DEFAULT_CONTAINER_ID.equals(t.containerId) && seen.add(t.containerId)) {
-                        mContainerManager.getCookieManager(t.containerId).flush();
-                    }
+            VeilCookieManager.flushContainerCookies(VeilContainerManager.DEFAULT_CONTAINER_ID);
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            for (TabSession t : mTabs) {
+                if (t != null && !VeilContainerManager.DEFAULT_CONTAINER_ID.equals(t.containerId) && seen.add(t.containerId)) {
+                    VeilCookieManager.flushContainerCookies(t.containerId);
                 }
             }
         } catch (Exception e) {
@@ -3306,6 +3377,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         if (mDownloadCoordinator != null) {
             mDownloadCoordinator.destroy();
+        }
+        if (mKeepAliveManager != null) {
+            mKeepAliveManager.shutdown(true);
         }
         if (mProxyManager != null) {
             mProxyManager.shutdown();

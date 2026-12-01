@@ -85,6 +85,8 @@ public class AcidIcons {
     public static final int ICON_ADD_TO_HOME = 52;    // rounded app tile with plus (add to home screen)
     public static final int ICON_STEALTH = 53;        // stealth anti-detect shield with visor
     public static final int ICON_CONTAINER = 54;      // 3D isometric multi-container cube
+    public static final int ICON_COOKIE = 55;         // cookie with chocolate chips
+    public static final int ICON_HEARTBEAT = 56;      // pulse / keep-alive heartbeat
 
     /**
      * Parses a subset of SVG path data ("M x y L x y H x V y C x1 y1 x2 y2 x y Z")
@@ -640,6 +642,20 @@ public class AcidIcons {
                 // Isometric 3D container cube
                 p.addPath(parseSvgPath("M 12 2.6 L 20.4 7.1 V 16.9 L 12 21.4 L 3.6 16.9 V 7.1 L 12 2.6 Z"));
                 p.addPath(parseSvgPath("M 3.6 7.1 L 12 11.6 L 20.4 7.1 M 12 11.6 V 21.4"));
+                break;
+
+            case ICON_COOKIE:
+                // Cookie circle + subtle chocolate chips
+                p.addCircle(12f, 12f, 9f, Path.Direction.CW);
+                p.addCircle(8.6f, 9.2f, 1.1f, Path.Direction.CW);
+                p.addCircle(14.8f, 8.6f, 1.0f, Path.Direction.CW);
+                p.addCircle(10.2f, 15.2f, 1.1f, Path.Direction.CW);
+                p.addCircle(15.4f, 14.2f, 1.0f, Path.Direction.CW);
+                break;
+
+            case ICON_HEARTBEAT:
+                // Pulse / heartbeat ECG line
+                p.addPath(parseSvgPath("M 2.5 12 H 6.8 L 9.6 5.2 L 13.8 18.8 L 16.8 12 H 21.5"));
                 break;
 
 

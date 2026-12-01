@@ -38,6 +38,14 @@
 
 ---
 
+## Phase 3A.2：底部同站多账号快捷切换条 + 隔离容器 Cookie 提取/保险箱 + 双层登录态保活（当前阶段）
+- [x] 底部同站多账号快捷切换条（`BrowserActivity` + `AcidSettings.SHOW_ACCOUNT_STRIP`）：保持底部 5 键主工具栏简洁克制外观，在其上方提供可开关的多账号胶囊条；按 eTLD+1 高亮当前容器与同站已打开账号，支持一键秒切/跨容器新开、长按快捷菜单与 `＋` 快速新建随机指纹账号容器，全屏/PWA 模式自动隐藏
+- [x] 隔离容器 Cookie 提取/注入与本地保险箱（`VeilCookieManager` + `VeilContainerManager.getCookieManagerForContainer`）：严格锁定容器 `ProfileStore` 隔离读取含 `HttpOnly` Cookie，支持 Header / Cookie-Editor JSON 双向编解码、`localStorage` 提取及 `veil_cookie_vault.json` 保险箱快照保存/还原
+- [x] 双层登录态保活引擎（`VeilKeepAliveManager` + `VeilKeepAliveService`）：页面结束/切标签/退后台自动刷盘 + 按 `containerId × site` 经独立代理隧道定时轻量心跳（5/15/30/60m ±15% 抖动、多 `Set-Cookie` 写回、401/403/登录跳转感知）及可立即 `stopSelf()` 的低打扰前台服务
+- [x] Cookie 与保活双标签控制台（`VeilCookieKeepAliveSheet`）：收纳于底部主菜单「Cookie 与保活」磁贴及底部账号胶囊长按菜单，不额外占用主工具栏视觉焦点；覆盖中英双语适配与 `TestRunner` 第 38 项全链路回归验证
+
+---
+
 ## Phase 3B：多进程 / 更新源切换（后续规划）
 - [ ] 多容器并发与跨容器多进程/独立 `DataDirectorySuffix` 进一步隔离探索
 - [ ] `AboutSheet` / `AppUpdateChecker` 切换至 `zr987459/veil-browser` Releases 源

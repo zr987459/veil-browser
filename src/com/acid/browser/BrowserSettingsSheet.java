@@ -38,6 +38,7 @@ public class BrowserSettingsSheet extends AcidBottomSheetView {
         void onBlockImagesChanged(boolean enabled);
         void onLanguageChanged(int langIndex);
         void onWebTextZoomChanged(int zoom);
+        void onShowAccountStripChanged(boolean enabled);
         void onImportBookmarksRequested();
         void onExportBookmarksRequested();
         void onTestWebDavRequested(WebDavClient.WebDavConfig config, BrowserBackupManager.BackupResultCallback callback);
@@ -208,6 +209,19 @@ public class BrowserSettingsSheet extends AcidBottomSheetView {
                         AcidSettings.WEB_TEXT_ZOOM.title, getWebTextZoomLabel(),
                         new OnClickListener() {
                             @Override public void onClick(View v) { pushPage(buildWebTextZoomPage()); }
+                        }
+                    ),
+                    AcidWidgets.switchRow(
+                        ctx, mIsDarkMode, AcidIcons.ICON_CONTAINER, accent,
+                        AcidSettings.SHOW_ACCOUNT_STRIP.title,
+                        "在底部工具栏上方显示同站多账号快捷切换条",
+                        mDataStore.isShowAccountStrip(),
+                        new AcidWidgets.OnToggleListener() {
+                            @Override
+                            public void onToggle(boolean isChecked) {
+                                mDataStore.setShowAccountStrip(isChecked);
+                                if (mListener != null) mListener.onShowAccountStripChanged(isChecked);
+                            }
                         }
                     )
                 ));

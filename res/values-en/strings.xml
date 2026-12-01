@@ -93,6 +93,14 @@
     <string name="container_proxy_test">Test Proxy (6s)</string>
     <string name="pwa_bind_container">Bind to container</string>
 
+    <!-- Veil Phase 3A.2: Account Switch Strip, Cookie Vault & Session Keep-Alive -->
+    <string name="account_strip_setting">Show Bottom Account Switch Strip</string>
+    <string name="menu_cookie_keepalive">Cookies &amp; Keep-Alive</string>
+    <string name="cookie_keepalive_title">Cookies &amp; Session Keep-Alive</string>
+    <string name="cookie_tab_extract">Extract &amp; Import Cookies</string>
+    <string name="cookie_tab_keepalive">Session Keep-Alive</string>
+    <string name="keepalive_bg_service">Background &amp; Lock-Screen Keep-Alive</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">OK</string>
     <string name="action_cancel">Cancel</string>

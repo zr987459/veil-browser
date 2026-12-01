@@ -93,6 +93,14 @@
     <string name="container_proxy_test">测试代理连通性 (6s)</string>
     <string name="pwa_bind_container">绑定当前容器</string>
 
+    <!-- Veil Phase 3A.2: Account Switch Strip, Cookie Vault & Session Keep-Alive -->
+    <string name="account_strip_setting">显示底部账号快捷切换条</string>
+    <string name="menu_cookie_keepalive">Cookie 与保活</string>
+    <string name="cookie_keepalive_title">Cookie 与登录态保活</string>
+    <string name="cookie_tab_extract">Cookie 提取与导入</string>
+    <string name="cookie_tab_keepalive">登录态保活</string>
+    <string name="keepalive_bg_service">后台锁屏持续保活</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">确定</string>
     <string name="action_cancel">取消</string>
