@@ -235,6 +235,60 @@ public final class VeilContainerEnv {
         }
     }
 
+    public static final class PresetDef {
+        public final String id;
+        public final String shortLabel;
+        public final String displayLabel;
+        public final String timezone;
+        public final String locale;
+        public final List<String> languages;
+        public final String acceptLanguage;
+
+        PresetDef(
+            String id,
+            String shortLabel,
+            String displayLabel,
+            String timezone,
+            String locale,
+            List<String> languages,
+            String acceptLanguage
+        ) {
+            this.id = id;
+            this.shortLabel = shortLabel;
+            this.displayLabel = displayLabel;
+            this.timezone = timezone;
+            this.locale = locale;
+            this.languages = Collections.unmodifiableList(languages);
+            this.acceptLanguage = acceptLanguage;
+        }
+    }
+
+    private static final Map<String, PresetDef> PRESETS = new LinkedHashMap<String, PresetDef>();
+    static {
+        addPreset(new PresetDef(PRESET_NATIVE, "原机直出 (Native)", "原机直出 (Native)", "", "",
+            Collections.<String>emptyList(), ""));
+        addPreset(new PresetDef(PRESET_AUTO, "自动防指纹 (Auto)", "自动防指纹 (Auto)", "", "",
+            Collections.<String>emptyList(), ""));
+        addPreset(new PresetDef(PRESET_CN_ZH, "中国 (cn-zh)", "中国 (cn-zh · Asia/Shanghai)", "Asia/Shanghai", "zh-CN",
+            Arrays.asList("zh-CN", "zh", "en-US"), "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7"));
+        addPreset(new PresetDef(PRESET_US_EN, "美国 (us-en)", "美国 (us-en · America/New_York)", "America/New_York", "en-US",
+            Arrays.asList("en-US", "en"), "en-US,en;q=0.9"));
+        addPreset(new PresetDef(PRESET_US_WEST, "美西 (us-west)", "美西 (us-west · America/Los_Angeles)", "America/Los_Angeles", "en-US",
+            Arrays.asList("en-US", "en"), "en-US,en;q=0.9"));
+        addPreset(new PresetDef(PRESET_UK_EN, "英国 (uk-en)", "英国 (uk-en · Europe/London)", "Europe/London", "en-GB",
+            Arrays.asList("en-GB", "en-US", "en"), "en-GB,en-US;q=0.9,en;q=0.8"));
+        addPreset(new PresetDef(PRESET_JP_JA, "日本 (jp-ja)", "日本 (jp-ja · Asia/Tokyo)", "Asia/Tokyo", "ja-JP",
+            Arrays.asList("ja-JP", "ja", "en-US"), "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7"));
+        addPreset(new PresetDef(PRESET_CA_EN, "加拿大 (ca-en)", "加拿大 (ca-en · America/Toronto)", "America/Toronto", "en-CA",
+            Arrays.asList("en-CA", "en-US", "en"), "en-CA,en-US;q=0.9,en;q=0.8"));
+        addPreset(new PresetDef(PRESET_AU_EN, "澳洲 (au-en)", "澳洲 (au-en · Australia/Sydney)", "Australia/Sydney", "en-AU",
+            Arrays.asList("en-AU", "en-GB", "en"), "en-AU,en-GB;q=0.9,en;q=0.8"));
+    }
+
+    private static void addPreset(PresetDef def) {
+        PRESETS.put(def.id, def);
+    }
+
     public static final Profile NATIVE = new Profile(
         "default", PRESET_NATIVE, "", "", Collections.<String>emptyList(), "", "", 0L, WEBRTC_OFF, false, ""
     );
@@ -291,60 +345,6 @@ public final class VeilContainerEnv {
         "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
         "MacIntel", "macOS", "14.5.0", "arm", 64, false
     );
-
-    public static final class PresetDef {
-        public final String id;
-        public final String shortLabel;
-        public final String displayLabel;
-        public final String timezone;
-        public final String locale;
-        public final List<String> languages;
-        public final String acceptLanguage;
-
-        PresetDef(
-            String id,
-            String shortLabel,
-            String displayLabel,
-            String timezone,
-            String locale,
-            List<String> languages,
-            String acceptLanguage
-        ) {
-            this.id = id;
-            this.shortLabel = shortLabel;
-            this.displayLabel = displayLabel;
-            this.timezone = timezone;
-            this.locale = locale;
-            this.languages = Collections.unmodifiableList(languages);
-            this.acceptLanguage = acceptLanguage;
-        }
-    }
-
-    private static final Map<String, PresetDef> PRESETS = new LinkedHashMap<String, PresetDef>();
-    static {
-        addPreset(new PresetDef(PRESET_NATIVE, "原机直出 (Native)", "原机直出 (Native)", "", "",
-            Collections.<String>emptyList(), ""));
-        addPreset(new PresetDef(PRESET_AUTO, "自动防指纹 (Auto)", "自动防指纹 (Auto)", "", "",
-            Collections.<String>emptyList(), ""));
-        addPreset(new PresetDef(PRESET_CN_ZH, "中国 (cn-zh)", "中国 (cn-zh · Asia/Shanghai)", "Asia/Shanghai", "zh-CN",
-            Arrays.asList("zh-CN", "zh", "en-US"), "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7"));
-        addPreset(new PresetDef(PRESET_US_EN, "美国 (us-en)", "美国 (us-en · America/New_York)", "America/New_York", "en-US",
-            Arrays.asList("en-US", "en"), "en-US,en;q=0.9"));
-        addPreset(new PresetDef(PRESET_US_WEST, "美西 (us-west)", "美西 (us-west · America/Los_Angeles)", "America/Los_Angeles", "en-US",
-            Arrays.asList("en-US", "en"), "en-US,en;q=0.9"));
-        addPreset(new PresetDef(PRESET_UK_EN, "英国 (uk-en)", "英国 (uk-en · Europe/London)", "Europe/London", "en-GB",
-            Arrays.asList("en-GB", "en-US", "en"), "en-GB,en-US;q=0.9,en;q=0.8"));
-        addPreset(new PresetDef(PRESET_JP_JA, "日本 (jp-ja)", "日本 (jp-ja · Asia/Tokyo)", "Asia/Tokyo", "ja-JP",
-            Arrays.asList("ja-JP", "ja", "en-US"), "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7"));
-        addPreset(new PresetDef(PRESET_CA_EN, "加拿大 (ca-en)", "加拿大 (ca-en · America/Toronto)", "America/Toronto", "en-CA",
-            Arrays.asList("en-CA", "en-US", "en"), "en-CA,en-US;q=0.9,en;q=0.8"));
-        addPreset(new PresetDef(PRESET_AU_EN, "澳洲 (au-en)", "澳洲 (au-en · Australia/Sydney)", "Australia/Sydney", "en-AU",
-            Arrays.asList("en-AU", "en-GB", "en"), "en-AU,en-GB;q=0.9,en;q=0.8"));
-    }
-
-    private static void addPreset(PresetDef def) {
-        PRESETS.put(def.id, def);
-    }
 
     private static volatile String sChromeFullVer;
     private static volatile String sChromeMajorVer;
