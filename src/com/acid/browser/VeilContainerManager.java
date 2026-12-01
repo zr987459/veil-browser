@@ -252,6 +252,7 @@ public final class VeilContainerManager {
     private final File mContainersFile;
     private final File mLegacyEnvFile;
     private final Object mLock = new Object();
+    private final Object mWriteLock = new Object();
     private final Map<String, Container> mContainers = new LinkedHashMap<String, Container>();
     private final ExecutorService mIoExecutor = Executors.newSingleThreadExecutor();
     private int mNextIndex = 1;
@@ -800,17 +801,20 @@ public final class VeilContainerManager {
     }
 
     public void saveAsync() {
-        final String payload = serializeJsonString();
         mIoExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                writePayload(payload);
+                synchronized (mWriteLock) {
+                    writePayload(serializeJsonString());
+                }
             }
         });
     }
 
     public boolean saveSync() {
-        return writePayload(serializeJsonString());
+        synchronized (mWriteLock) {
+            return writePayload(serializeJsonString());
+        }
     }
 
     private boolean writePayload(String payload) {
