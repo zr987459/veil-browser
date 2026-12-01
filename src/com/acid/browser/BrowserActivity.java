@@ -65,6 +65,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private LinearLayout mSearchContainer;
     private AcidIcons.SvgIconView mSearchIcon;
     private EditText mEtUrl;
+    private TextView mContainerBadge;
     private LinearLayout mReloadBox;
     private AcidIcons.SvgIconView mBtnReload;
     private FrameLayout mBtnTopAgent;
@@ -110,6 +111,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private SkillSheet mSkillSheet;
     private AdBlockSheet mAdBlockSheet;
     private VeilFingerprintSheet mStealthSheet;
+    private VeilContainerSheet mVeilContainerSheet;
     private BrowserSettingsSheet mSettingsSheet;
     private AboutSheet mAboutSheet;
     private McpSheet mMcpSheet;
@@ -289,6 +291,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         initViewportOverlays();
         mHttpServer = new HttpControlServer(mController, HttpControlServer.DEFAULT_PORT);
         initModalSheets();
+        updateContainerBadge();
 
         mWindowPixelCopyCapturer = new WindowPixelCopyCapturer(
             this,
@@ -640,10 +643,29 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 public void onStealthStateChanged(VeilContainerEnv.Profile profile) {
                     updateShieldVisual();
                     updateMenuSheetCards();
+                    updateContainerBadge();
                 }
             }
         );
         attachModalSheet(mStealthSheet);
+
+        // 7c. Veil Multi-Container & Proxy Isolation Console
+        mVeilContainerSheet = new VeilContainerSheet(
+            this,
+            mController,
+            new VeilContainerSheet.OnContainerSheetActionListener() {
+                @Override
+                public void onContainersChanged() {
+                    updateShieldVisual();
+                    updateMenuSheetCards();
+                    updateContainerBadge();
+                    if (mTabsOverview != null && mTabsOverview.isShowing()) {
+                        mTabsOverview.renderTabsGrid();
+                    }
+                }
+            }
+        );
+        attachModalSheet(mVeilContainerSheet);
 
         // 8. Model Provider Configuration
         mProviderConfigSheet = new ModelProviderConfigSheet(
@@ -1005,6 +1027,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
 
             @Override
+            public void onOpenContainers() {
+                if (mVeilContainerSheet != null) {
+                    mVeilContainerSheet.renderContent();
+                    mOverlayStack.openRootModal(mVeilContainerSheet);
+                }
+            }
+
+            @Override
             public void onOpenSettings() {
                 mSettingsSheet.setMcpRunning(mHttpServer != null && mHttpServer.isRunning());
                 mOverlayStack.openRootModal(mSettingsSheet);
@@ -1082,11 +1112,21 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                     return;
                 }
                 BrowserController.TabSession active = mController.getActiveTab();
+                String resolvedCid = (containerId != null && !containerId.trim().isEmpty())
+                    ? VeilContainerManager.normalizeContainerId(containerId)
+                    : null;
                 boolean reuseInitialHome = !isChromeLockedByAgent()
                     && active != null
                     && mController.getTabs().size() == 1
-                    && mController.isHomeUrl(active.url);
-                if (reuseInitialHome || (!isChromeLockedByAgent() && !BrowserController.canOpenScriptedTab(mController.getTabs().size()))) {
+                    && mController.isHomeUrl(active.url)
+                    && (resolvedCid == null || resolvedCid.equals(active.containerId));
+                if (resolvedCid != null && !VeilContainerManager.DEFAULT_CONTAINER_ID.equals(resolvedCid)) {
+                    if (reuseInitialHome) {
+                        mController.loadUrl(targetUrl);
+                    } else {
+                        mController.openNewTabInContainer(targetUrl, resolvedCid, true);
+                    }
+                } else if (reuseInitialHome || (!isChromeLockedByAgent() && !BrowserController.canOpenScriptedTab(mController.getTabs().size()))) {
                     mController.loadUrl(targetUrl);
                 } else {
                     mController.createNewTab(targetUrl, true);
@@ -1207,6 +1247,34 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         mSearchContainer.addView(mEtUrl, new LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         ));
+
+        mContainerBadge = new TextView(this);
+        mContainerBadge.setSingleLine(true);
+        mContainerBadge.setEllipsize(TextUtils.TruncateAt.END);
+        mContainerBadge.setMaxWidth(dp(96));
+        mContainerBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BADGE);
+        mContainerBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        mContainerBadge.setGravity(Gravity.CENTER_VERTICAL);
+        mContainerBadge.setPadding(dp(7), dp(3), dp(7), dp(3));
+        mContainerBadge.setClickable(true);
+        mContainerBadge.setFocusable(true);
+        mContainerBadge.setVisibility(View.GONE);
+        mContainerBadge.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (blockIfChromeLocked()) return;
+                if (mVeilContainerSheet != null) {
+                    mVeilContainerSheet.renderContent();
+                    mOverlayStack.openRootModal(mVeilContainerSheet);
+                }
+            }
+        });
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        badgeLp.leftMargin = dp(4);
+        badgeLp.rightMargin = dp(2);
+        mSearchContainer.addView(mContainerBadge, badgeLp);
 
         mReloadBox = new LinearLayout(this);
         mReloadBox.setGravity(Gravity.CENTER);
@@ -1771,10 +1839,11 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
         AcidBottomSheetView[] allSheets = new AcidBottomSheetView[]{
             mSettingsSheet, mAboutSheet, mMcpSheet, mAdBlockSheet, mStealthSheet,
-            mUserscriptSheet, mSkillSheet, mBookmarksHistorySheet,
+            mVeilContainerSheet, mUserscriptSheet, mSkillSheet, mBookmarksHistorySheet,
             mDownloadsSheet, mDownloadConfirmSheet, mSessionsSheet,
             mModelSelectorSheet, mProviderConfigSheet
         };
+        updateContainerBadge();
         for (AcidBottomSheetView s : allSheets) {
             if (s == null) continue;
             if (s.isShowing()) {
@@ -2199,6 +2268,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             ? mAgentLoop.getModelStore().getProviders().size() : 1;
         int modelCount = (mAgentLoop != null && mAgentLoop.getModelStore() != null)
             ? mAgentLoop.getModelStore().getTotalLoadedModelsCount() : 1;
+        VeilContainerManager.Container activeC = mController != null ? mController.getActiveContainer() : null;
+        boolean containerHighlight = activeC != null && (!activeC.isDefault() || activeC.hasProxy());
         mMenuSheet.updateCards(
             mIsDarkMode,
             mIncognitoMode,
@@ -2206,6 +2277,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             mIsFullscreenMode,
             mHttpServer != null && mHttpServer.isRunning(),
             mController != null && mController.getContainerEnv().isIsolated(),
+            containerHighlight,
             providerCount,
             modelCount
         );
@@ -2287,6 +2359,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
 
         updateAddressBarVisual();
+        updateContainerBadge();
         mProgressBar.setBackgroundColor(accent);
 
         if (mBtnTabs != null) {
@@ -2603,6 +2676,54 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 }
             }
         });
+    }
+
+    @Override
+    public void onActiveContainerChanged(final VeilContainerManager.Container container) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                updateContainerBadge();
+                updateShieldVisual();
+                updateMenuSheetCards();
+                if (mVeilContainerSheet != null && mVeilContainerSheet.isShowing()
+                    && mVeilContainerSheet.getPageDepth() == 0) {
+                    mVeilContainerSheet.renderContent();
+                }
+            }
+        });
+    }
+
+    private void updateContainerBadge() {
+        if (mContainerBadge == null) return;
+        VeilContainerManager.Container active = mController != null ? mController.getActiveContainer() : null;
+        if (active == null || active.isDefault()) {
+            mContainerBadge.setVisibility(View.GONE);
+            return;
+        }
+        int color;
+        try {
+            color = Color.parseColor(active.color);
+        } catch (Throwable ignored) {
+            color = AcidTheme.accent(mIsDarkMode);
+        }
+        VeilProxyManager proxyMgr = mController.getProxyManager();
+        String proxySuffix = "";
+        if (proxyMgr != null && proxyMgr.isSwitching()) {
+            proxySuffix = " · …";
+        } else if (active.hasProxy()) {
+            proxySuffix = " · P";
+        }
+        mContainerBadge.setText("● " + AcidLocale.tr(active.label) + proxySuffix);
+        mContainerBadge.setTextColor(color);
+        mContainerBadge.setBackground(AcidTheme.interactiveBg(
+            this,
+            AcidTheme.softTint(color, mIsDarkMode ? 36 : 24),
+            AcidTheme.rowPressed(mIsDarkMode),
+            AcidTheme.softTint(color, 130),
+            AcidTheme.RADIUS_PILL
+        ));
+        mContainerBadge.setVisibility(View.VISIBLE);
     }
 
     @Override

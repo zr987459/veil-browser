@@ -24,6 +24,7 @@
     <string name="menu_model_config">Models</string>
     <string name="menu_adblock">AdBlock</string>
     <string name="menu_stealth">Stealth</string>
+    <string name="menu_containers">Containers</string>
     <string name="menu_userscripts">Userscripts</string>
     <string name="menu_skills">Skills</string>
     <string name="menu_fullscreen">Fullscreen</string>
@@ -80,6 +81,17 @@
     <string name="stealth_section_verify">Fingerprint Verification</string>
     <string name="stealth_btn_browserleaks">Test BrowserLeaks WebRTC</string>
     <string name="stealth_btn_pixelscan">Test PixelScan Fingerprint</string>
+
+    <!-- Veil Phase 3A: Multi-Container & Proxy Isolation -->
+    <string name="container_sheet_title">Containers &amp; Proxy</string>
+    <string name="container_default_label">Default Container</string>
+    <string name="container_new_button">+ New Container</string>
+    <string name="container_edit_title">Edit Container</string>
+    <string name="container_create_title">New Container</string>
+    <string name="container_open_tab">Open Tab</string>
+    <string name="container_proxy_direct">Direct</string>
+    <string name="container_proxy_test">Test Proxy (6s)</string>
+    <string name="pwa_bind_container">Bind to container</string>
 
     <!-- Common Dialog Actions -->
     <string name="action_confirm">OK</string>

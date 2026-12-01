@@ -359,8 +359,19 @@ public class TabsOverviewView extends FrameLayout implements AcidOverlay {
         headGd.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         head.setBackground(headGd);
 
-        int globeColor = isAgentDriving ? AcidTheme.DARK_ACCENT : (isActive ? AcidTheme.COLOR_TAB_ACTIVE_BORDER : AcidTheme.muted(mIsDarkMode));
-        AcidIcons.SvgIconView globe = new AcidIcons.SvgIconView(ctx, AcidIcons.ICON_GLOBE, globeColor, 14);
+        VeilContainerManager.Container tabContainer = (mController != null)
+            ? mController.getContainerForTab(tab) : null;
+        boolean hasCustomContainer = tabContainer != null && !tabContainer.isDefault();
+        int containerColor = isActive ? AcidTheme.COLOR_TAB_ACTIVE_BORDER : AcidTheme.muted(mIsDarkMode);
+        if (hasCustomContainer) {
+            try {
+                containerColor = Color.parseColor(tabContainer.color);
+            } catch (Throwable ignored) {}
+        }
+
+        int iconTint = isAgentDriving ? AcidTheme.DARK_ACCENT
+            : (hasCustomContainer ? containerColor : (isActive ? AcidTheme.COLOR_TAB_ACTIVE_BORDER : AcidTheme.muted(mIsDarkMode)));
+        AcidIcons.SvgIconView globe = new AcidIcons.SvgIconView(ctx, AcidIcons.ICON_GLOBE, iconTint, 14);
         head.addView(globe);
 
         TextView title = new TextView(ctx);
@@ -374,6 +385,10 @@ public class TabsOverviewView extends FrameLayout implements AcidOverlay {
         tLp.leftMargin = AcidTheme.dp(ctx, 5);
         tLp.rightMargin = AcidTheme.dp(ctx, 4);
         head.addView(title, tLp);
+
+        if (hasCustomContainer) {
+            head.addView(AcidWidgets.statusTag(ctx, mIsDarkMode, AcidLocale.tr(tabContainer.label), containerColor));
+        }
 
         if (isAgentDriving) {
             head.addView(AcidWidgets.statusTag(ctx, mIsDarkMode, "● AI操作中", AcidTheme.DARK_ACCENT));

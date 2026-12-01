@@ -238,6 +238,11 @@ public final class TestRunner {
             @Override public void execute() throws Exception { testPhase2AntiDetectAndContainerEnv(); }
         });
 
+        // 37. Phase 3A: VeilContainerManager, VeilProxyTunnel (SOCKS5 ATYP=0x03 / 407-guard), Tab Container Binding & PWA Shortcuts
+        run("37. Phase 3A: VeilContainerManager Migration/Cleanup, ProxyEndpoint Parse/Mask, Loopback SOCKS5 ATYP=0x03 & 407 Guard, Tab Persistence & PWA Container", new TestCase() {
+            @Override public void execute() throws Exception { testPhase3aContainersAndProxy(); }
+        });
+
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
         System.exit(sFailed > 0 ? 1 : 0);
     }
@@ -6329,6 +6334,250 @@ public final class TestRunner {
             assertEquals("Stealth", AcidLocale.tr("防指纹"), "EN translation for menu tile");
             assertEquals("Stealth & Anti-Detect", AcidLocale.tr("隐身防指纹控制台"), "EN translation for sheet title");
             assertEquals("Relay Only (Safe)", AcidLocale.tr("仅中继 (防泄漏)"), "EN translation for WebRTC sanitize");
+        } finally {
+            AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
+        }
+    }
+
+    // =========================================================================
+    // 37. Phase 3A: Multi-Container, Proxy Tunnel & Container Binding
+    // =========================================================================
+
+    private static void testPhase3aContainersAndProxy() throws Exception {
+        // 1. VeilContainerManager: Phase 2 migration, CRUD, color rotation, keep/cleanup & persistence
+        File tmpDir = new File(System.getProperty("java.io.tmpdir"), "veil_phase3a_" + System.nanoTime());
+        tmpDir.mkdirs();
+        try {
+            File containersFile = new File(tmpDir, "veil_containers.json");
+            File legacyEnvFile = new File(tmpDir, "veil_container_env.json");
+
+            VeilContainerEnv.Profile legacyUs = VeilContainerEnv.createPreset("us-en", 4242L);
+            assertTrue(VeilContainerEnv.saveProfile(legacyEnvFile, legacyUs), "Saved legacy veil_container_env.json");
+
+            VeilContainerManager mgr = new VeilContainerManager(containersFile, legacyEnvFile);
+            try {
+                assertTrue(containersFile.exists(), "veil_containers.json created via migration");
+                VeilContainerManager.Container def = mgr.getDefaultContainer();
+                assertTrue(def != null && def.isDefault(), "Default container present");
+                assertEquals("us-en", def.profile.preset, "Migrated Phase 2 preset into default container");
+                assertEquals(Long.valueOf(4242L), Long.valueOf(def.profile.seed), "Migrated Phase 2 seed");
+                assertTrue(VeilContainerManager.profileNameForContainer("default") == null, "Default container uses default profile");
+                assertEquals("veil_c1", VeilContainerManager.profileNameForContainer("c1"), "Custom container uses veil_ prefix");
+
+                VeilContainerManager.Container c1 = mgr.createContainer("Survey US", "us-west", "socks5://alice:s3cr3t@1.2.3.4:1080", true);
+                VeilContainerManager.Container c2 = mgr.createContainer("Temp JP", "jp-ja", "http://5.6.7.8:8080", false);
+                VeilContainerManager.Container c3 = mgr.createContainer("Temp UK", "uk-en", "", false);
+                assertEquals("c1", c1.id, "First custom container id is c1");
+                assertEquals("c2", c2.id, "Second custom container id is c2");
+                assertEquals(VeilContainerManager.COLOR_HEXES[0], c1.color, "Color rotates index 0");
+                assertEquals(VeilContainerManager.COLOR_HEXES[1], c2.color, "Color rotates index 1");
+                assertTrue(!mgr.deleteContainer("default"), "Default container is protected from deletion");
+
+                // Cleanup unused keep=false containers (keep c2 because it's active, wipe c3 because unused)
+                int cleaned = mgr.cleanupUnusedNonKeptContainers(Arrays.asList("default", "c2"));
+                assertEquals(Integer.valueOf(1), Integer.valueOf(cleaned), "Cleaned 1 unused keep=false container");
+                assertTrue(mgr.hasContainer("c1"), "Kept c1 preserved");
+                assertTrue(mgr.hasContainer("c2"), "Active temp c2 preserved");
+                assertTrue(!mgr.hasContainer("c3"), "Unused temp c3 removed");
+
+                assertTrue(mgr.saveSync(), "Saved containers JSON synchronously");
+            } finally {
+                mgr.shutdown();
+            }
+
+            // Reload from disk and verify round-trip
+            VeilContainerManager reloaded = new VeilContainerManager(containersFile, legacyEnvFile);
+            try {
+                VeilContainerManager.Container rc1 = reloaded.getContainer("c1");
+                assertTrue(rc1 != null, "Reloaded c1 exists");
+                assertEquals("Survey US", rc1.label, "Reloaded c1 label");
+                assertEquals("us-west", rc1.profile.preset, "Reloaded c1 preset");
+                assertEquals("socks5://alice:s3cr3t@1.2.3.4:1080", rc1.proxyUrl, "Reloaded c1 proxyUrl");
+                assertEquals("socks5://***@1.2.3.4:1080", rc1.maskedProxyDisplay(), "Masked proxy hides credentials");
+            } finally {
+                reloaded.shutdown();
+            }
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(tmpDir);
+        }
+
+        // 2. ProxyEndpoint.parse & masking
+        VeilProxyTunnel.ProxyEndpoint ep1 = VeilProxyTunnel.ProxyEndpoint.parse("socks5://alice:p%40ss%2B1@10.0.0.2:1080");
+        assertTrue(ep1 != null && ep1.isSocks5(), "Parsed SOCKS5 endpoint");
+        assertEquals("alice", ep1.username, "Decoded username");
+        assertEquals("p@ss+1", ep1.password, "Decoded password preserving +");
+        assertEquals("socks5://***@10.0.0.2:1080", ep1.toMaskedDisplay(), "Masked display hides user & pass");
+        assertTrue(!ep1.toMaskedDisplay().contains("p@ss+1"), "Password never exposed in masked display");
+
+        VeilProxyTunnel.ProxyEndpoint ep2 = VeilProxyTunnel.ProxyEndpoint.parse("127.0.0.1:8888");
+        assertTrue(ep2 != null && !ep2.isSocks5() && ep2.port == 8888, "Host:port defaults to HTTP");
+
+        VeilProxyTunnel.ProxyEndpoint ep3 = VeilProxyTunnel.ProxyEndpoint.parse("socks5h://u:p@[::1]:1080");
+        assertTrue(ep3 != null && ep3.isSocks5() && "::1".equals(ep3.host) && ep3.port == 1080, "IPv6 SOCKS5 parsed");
+
+        assertTrue(VeilProxyTunnel.ProxyEndpoint.parse(null) == null, "Null proxy -> null");
+        assertTrue(VeilProxyTunnel.ProxyEndpoint.parse("direct") == null, "direct -> null");
+        assertTrue(VeilProxyTunnel.ProxyEndpoint.parse("ftp://1.2.3.4:21") == null, "Unsupported scheme -> null");
+        assertTrue(VeilProxyTunnel.ProxyEndpoint.parse("http://1.2.3.4:99999") == null, "Invalid port -> null");
+        assertTrue(VeilProxyTunnel.ProxyEndpoint.parse("http://1.2.3.4") == null, "Missing port -> null");
+
+        // 3. VeilProxyTunnel real loopback SOCKS5 ATYP=0x03 handshake + relay
+        final byte[] seenAtyp = new byte[] { 0 };
+        final String[] seenHost = new String[] { "" };
+        final int[] seenPort = new int[] { 0 };
+        final ServerSocket mockSocks = new ServerSocket(0, 8, InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 }));
+        Thread socksThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try (Socket s = mockSocks.accept()) {
+                    InputStream in = s.getInputStream();
+                    OutputStream out = s.getOutputStream();
+                    // Greeting: VER=5, NMETHODS=2, METHODS=[0, 2]
+                    int ver = in.read();
+                    int nm = in.read();
+                    byte[] methods = new byte[nm];
+                    for (int i = 0; i < nm; i++) methods[i] = (byte) in.read();
+                    if (ver != 5) return;
+                    out.write(new byte[] { 0x05, 0x02 }); // choose username/password
+                    out.flush();
+
+                    // RFC 1929 auth
+                    int aver = in.read();
+                    int ulen = in.read();
+                    byte[] ub = new byte[ulen];
+                    for (int i = 0; i < ulen; i++) ub[i] = (byte) in.read();
+                    int plen = in.read();
+                    byte[] pb = new byte[plen];
+                    for (int i = 0; i < plen; i++) pb[i] = (byte) in.read();
+                    String u = new String(ub, StandardCharsets.UTF_8);
+                    String p = new String(pb, StandardCharsets.UTF_8);
+                    if (aver != 1 || !"u测试".equals(u) || !"p密码".equals(p)) {
+                        out.write(new byte[] { 0x01, 0x01 });
+                        out.flush();
+                        return;
+                    }
+                    out.write(new byte[] { 0x01, 0x00 });
+                    out.flush();
+
+                    // CONNECT request
+                    int rver = in.read();
+                    int cmd = in.read();
+                    in.read(); // rsv
+                    int atyp = in.read();
+                    seenAtyp[0] = (byte) atyp;
+                    if (atyp == 0x03) {
+                        int dlen = in.read();
+                        byte[] db = new byte[dlen];
+                        for (int i = 0; i < dlen; i++) db[i] = (byte) in.read();
+                        seenHost[0] = new String(db, StandardCharsets.UTF_8);
+                    }
+                    int pHi = in.read();
+                    int pLo = in.read();
+                    seenPort[0] = ((pHi & 0xFF) << 8) | (pLo & 0xFF);
+                    if (rver != 5 || cmd != 1) return;
+
+                    out.write(new byte[] { 0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0 });
+                    out.flush();
+
+                    // Wait for client PING and reply
+                    byte[] ping = new byte[4];
+                    int readN = in.read(ping);
+                    if (readN == 4 && "PING".equals(new String(ping, StandardCharsets.US_ASCII))) {
+                        out.write("HELLO_SOCKS5_ATYP03".getBytes(StandardCharsets.US_ASCII));
+                        out.flush();
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
+        socksThread.setDaemon(true);
+        socksThread.start();
+
+        VeilProxyTunnel.ProxyEndpoint socksEp = new VeilProxyTunnel.ProxyEndpoint(
+            "socks5", "127.0.0.1", mockSocks.getLocalPort(), "u测试", "p密码"
+        );
+        try (VeilProxyTunnel tunnel = new VeilProxyTunnel(socksEp);
+             Socket client = new Socket("127.0.0.1", tunnel.getPort())) {
+            client.setSoTimeout(5000);
+            OutputStream cout = client.getOutputStream();
+            InputStream cin = client.getInputStream();
+            cout.write("CONNECT nonexist.example.invalid:443 HTTP/1.1\r\nHost: nonexist.example.invalid:443\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+            cout.flush();
+            byte[] hdr = VeilProxyTunnel.readHttpHeaderBlock(cin);
+            String hdrStr = new String(hdr, StandardCharsets.ISO_8859_1);
+            assertTrue(hdrStr.contains("200"), "Tunnel returned 200 Connection Established: " + hdrStr);
+            cout.write("PING".getBytes(StandardCharsets.US_ASCII));
+            cout.flush();
+            byte[] buf = new byte[64];
+            int n = cin.read(buf);
+            String body = n > 0 ? new String(buf, 0, n, StandardCharsets.US_ASCII) : "";
+            assertEquals("HELLO_SOCKS5_ATYP03", body, "Relayed response through SOCKS5 tunnel");
+            assertEquals(Byte.valueOf((byte) 0x03), Byte.valueOf(seenAtyp[0]), "SOCKS5 enforced ATYP=0x03 remote DNS");
+            assertEquals("nonexist.example.invalid", seenHost[0], "SOCKS5 received un-resolved domain");
+            assertEquals(Integer.valueOf(443), Integer.valueOf(seenPort[0]), "SOCKS5 received port 443");
+        } finally {
+            try { mockSocks.close(); } catch (Throwable ignored) {}
+        }
+
+        // 4. Verify VeilProxyTunnel never returns 407 to WebView when upstream HTTP proxy returns 407
+        final ServerSocket mock407 = new ServerSocket(0, 4, InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 }));
+        Thread t407 = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try (Socket s = mock407.accept()) {
+                    VeilProxyTunnel.readHttpHeaderBlock(s.getInputStream());
+                    OutputStream out = s.getOutputStream();
+                    out.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                    out.flush();
+                } catch (Throwable ignored) {}
+            }
+        });
+        t407.setDaemon(true);
+        t407.start();
+
+        VeilProxyTunnel.ProxyEndpoint httpEp = new VeilProxyTunnel.ProxyEndpoint(
+            "http", "127.0.0.1", mock407.getLocalPort(), "u", "p"
+        );
+        try (VeilProxyTunnel tunnel = new VeilProxyTunnel(httpEp);
+             Socket client = new Socket("127.0.0.1", tunnel.getPort())) {
+            client.setSoTimeout(5000);
+            client.getOutputStream().write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+            client.getOutputStream().flush();
+            byte[] hdr = VeilProxyTunnel.readHttpHeaderBlock(client.getInputStream());
+            String resp = new String(hdr, StandardCharsets.ISO_8859_1);
+            assertTrue(resp.contains("502"), "Upstream 407 converted to 502 Bad Gateway (never 407): " + resp);
+            assertTrue(!resp.contains("407"), "Never returns 407 to WebView");
+        } finally {
+            try { mock407.close(); } catch (Throwable ignored) {}
+        }
+
+        // 5. TabSessionRepository containerId persistence
+        MockPrefs tabPrefs = new MockPrefs();
+        TabSessionRepository repo = new TabSessionRepository(null, tabPrefs);
+        List<TabSessionRepository.SavedTabEntry> tabEntries = Arrays.asList(
+            new TabSessionRepository.SavedTabEntry("https://a.example/", "A", false, "default"),
+            new TabSessionRepository.SavedTabEntry("https://b.example/", "B", true, "c1"),
+            new TabSessionRepository.SavedTabEntry("https://c.example/", "C", false, "c2")
+        );
+        repo.saveTabSession(tabEntries, 1, null, false, BrowserController.HOME_URL);
+        TabSessionRepository.SavedTabSession loadedTabs = repo.loadTabSession(null, false, BrowserController.HOME_URL);
+        assertTrue(loadedTabs != null && loadedTabs.tabs.size() == 3, "Loaded 3 saved tabs");
+        assertEquals("default", loadedTabs.tabs.get(0).containerId, "Tab 0 containerId persisted");
+        assertEquals("c1", loadedTabs.tabs.get(1).containerId, "Tab 1 containerId persisted");
+        assertEquals("c2", loadedTabs.tabs.get(2).containerId, "Tab 2 containerId persisted");
+
+        // 6. WebAppShortcutManager container-bound shortcut ID differentiation
+        String idDefault = WebAppShortcutManager.buildDeterministicShortcutId("https://app.example/", true, null);
+        String idC1 = WebAppShortcutManager.buildDeterministicShortcutId("https://app.example/", true, "c1");
+        String idC2 = WebAppShortcutManager.buildDeterministicShortcutId("https://app.example/", true, "c2");
+        assertTrue(!idDefault.equals(idC1) && !idC1.equals(idC2), "Shortcut IDs differ per container");
+
+        // 7. Bilingual AcidLocale Phase 3A translations
+        boolean prevEn = AcidLocale.isEn();
+        try {
+            AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+            assertEquals("Containers", AcidLocale.tr("容器隔离"), "EN menu tile for Containers");
+            assertEquals("Containers & Proxy", AcidLocale.tr("多容器与代理隔离"), "EN sheet title for Containers");
+            assertEquals("Container 2", AcidLocale.tr("容器 2"), "EN dynamic container label");
         } finally {
             AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
         }

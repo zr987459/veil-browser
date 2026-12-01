@@ -327,6 +327,9 @@ public final class AcidLocale {
             String mapped = EN_MAP.get(r);
             return "Human Takeover: " + (mapped != null ? mapped : r);
         }
+        if (s.startsWith("容器 ") && s.length() > 3 && Character.isDigit(s.charAt(3))) {
+            return "Container " + s.substring(3);
+        }
         if (s.startsWith("已拦截 ") && s.endsWith(" 次")) {
             return "Blocked " + s.substring(4, s.length() - 2).trim() + " times";
         }
@@ -1572,5 +1575,65 @@ public final class AcidLocale {
         EN_MAP.put("原生 WebView", "Native WebView");
         EN_MAP.put("Canvas / WebGL / Audio 已绑定确定性噪点，同种子结果稳定一致。",
             "Canvas / WebGL / Audio noise is deterministically seeded for this profile.");
+
+        // Phase 3A: Multi-Container & Proxy Isolation
+        EN_MAP.put("容器隔离", "Containers");
+        EN_MAP.put("多容器与代理隔离", "Containers & Proxy");
+        EN_MAP.put("默认容器", "Default Container");
+        EN_MAP.put("当前容器: ", "Active Container: ");
+        EN_MAP.put("所属容器", "Container");
+        EN_MAP.put("上游代理", "Upstream Proxy");
+        EN_MAP.put("容器列表", "Containers");
+        EN_MAP.put("+ 新建容器", "+ New Container");
+        EN_MAP.put("新建隔离容器", "New Container");
+        EN_MAP.put("编辑容器配置", "Edit Container");
+        EN_MAP.put("容器名称", "Container Name");
+        EN_MAP.put("例如: 工作号 / 美区调研", "e.g. Work / US Survey");
+        EN_MAP.put("指纹环境预设", "Fingerprint Preset");
+        EN_MAP.put("指纹种子: #", "Seed: #");
+        EN_MAP.put("原机模式 (不伪造指纹)", "Native Mode (No spoofing)");
+        EN_MAP.put("轮换指纹", "Rotate Seed");
+        EN_MAP.put("独立代理隧道 (HTTP / SOCKS5 远程DNS)", "Proxy Tunnel (HTTP / SOCKS5 Remote DNS)");
+        EN_MAP.put("支持 http:// 与 socks5:// (可选账号密码)，留空即直连。本地端口 127.0.0.1/localhost 自动绕过。",
+            "Supports http:// and socks5:// (optional auth); blank for direct. 127.0.0.1/localhost bypassed.");
+        EN_MAP.put("测试代理连通性 (6s)", "Test Proxy (6s)");
+        EN_MAP.put("清空直连", "Clear / Direct");
+        EN_MAP.put("生命周期", "Lifecycle");
+        EN_MAP.put("关闭所有标签后保留容器", "Keep container after closing tabs");
+        EN_MAP.put("关闭后再次打开时将自动清理临时容器的隔离数据",
+            "Temporary container storage is wiped automatically when unused.");
+        EN_MAP.put("创建并打开标签", "Create & Open Tab");
+        EN_MAP.put("保存并应用", "Save & Apply");
+        EN_MAP.put("新标签打开", "Open Tab");
+        EN_MAP.put("编辑", "Edit");
+        EN_MAP.put("删除容器", "Delete Container");
+        EN_MAP.put("确定要删除容器", "Delete container");
+        EN_MAP.put("将关闭该容器下的 ", "This will close ");
+        EN_MAP.put(" 个标签并清除其 Cookie/存储隔离数据。", " open tab(s) and wipe its isolated cookies/storage.");
+        EN_MAP.put("将永久清除该容器的 Cookie、缓存与本地存储。", "This will permanently wipe its isolated cookies, cache, and storage.");
+        EN_MAP.put("已删除容器", "Container deleted");
+        EN_MAP.put("已创建并切换到容器: ", "Created & switched to container: ");
+        EN_MAP.put("容器配置已保存并生效", "Container updated & applied");
+        EN_MAP.put("代理地址格式无效，请修正或清空", "Invalid proxy URL format; fix or clear");
+        EN_MAP.put("代理格式无效，请填写 http:// 或 socks5://host:port", "Invalid proxy format; use http:// or socks5://host:port");
+        EN_MAP.put("正在通过隔离隧道探测出口 IP...", "Probing exit IP through isolated tunnel...");
+        EN_MAP.put("代理可用 · 出口: ", "Proxy OK · Exit: ");
+        EN_MAP.put("探测失败: ", "Probe failed: ");
+        EN_MAP.put("切换中...", "Switching...");
+        EN_MAP.put("代理已激活", "Proxy Active");
+        EN_MAP.put("直连", "Direct");
+        EN_MAP.put("网络出口: 直连 (无上游代理)", "Network: Direct (No upstream proxy)");
+        EN_MAP.put("代理: ", "Proxy: ");
+        EN_MAP.put("代理: 直连", "Proxy: Direct");
+        EN_MAP.put("标签", "tabs");
+        EN_MAP.put("常驻", "Keep");
+        EN_MAP.put("临时", "Temp");
+        EN_MAP.put("提示: 当前系统 WebView 不支持多 Profile 存储隔离", "Note: WebView MULTI_PROFILE not supported on this device");
+        EN_MAP.put("原生 WebView · 标准指纹", "Native WebView · Standard");
+        EN_MAP.put("WebRTC禁用", "WebRTC Off");
+        EN_MAP.put("WebRTC中继", "WebRTC Relay");
+        EN_MAP.put("WebRTC直连", "WebRTC Native");
+        EN_MAP.put("绑定当前容器", "Bind to container");
+        EN_MAP.put("绑定容器: 默认容器", "Container: Default Container");
     }
 }

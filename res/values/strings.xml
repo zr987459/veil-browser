@@ -24,6 +24,7 @@
     <string name="menu_model_config">模型配置</string>
     <string name="menu_adblock">广告拦截</string>
     <string name="menu_stealth">防指纹</string>
+    <string name="menu_containers">容器隔离</string>
     <string name="menu_userscripts">脚本管理</string>
     <string name="menu_skills">技能管理</string>
     <string name="menu_fullscreen">全屏模式</string>
@@ -80,6 +81,17 @@
     <string name="stealth_section_verify">检测页验证</string>
     <string name="stealth_btn_browserleaks">BrowserLeaks WebRTC 检测</string>
     <string name="stealth_btn_pixelscan">PixelScan 全项指纹检测</string>
+
+    <!-- Veil Phase 3A: Multi-Container & Proxy Isolation -->
+    <string name="container_sheet_title">多容器与代理隔离</string>
+    <string name="container_default_label">默认容器</string>
+    <string name="container_new_button">+ 新建容器</string>
+    <string name="container_edit_title">编辑容器配置</string>
+    <string name="container_create_title">新建隔离容器</string>
+    <string name="container_open_tab">新标签打开</string>
+    <string name="container_proxy_direct">直连</string>
+    <string name="container_proxy_test">测试代理连通性 (6s)</string>
+    <string name="pwa_bind_container">绑定当前容器</string>
 
     <!-- Common Dialog Actions -->
     <string name="action_confirm">确定</string>

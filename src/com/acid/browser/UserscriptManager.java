@@ -59,6 +59,7 @@ public class UserscriptManager {
     private final UserscriptDependencyResolver mDepResolver;
     private String mBridgeJs = "";
     private volatile boolean mStealthHideBridge = false;
+    private final Map<WebView, Boolean> mPerWebViewStealthHide = new WeakHashMap<WebView, Boolean>();
 
     /**
      * Parsed scripts, refreshed from disk when the directory changes. Guarded by itself
@@ -161,9 +162,33 @@ public class UserscriptManager {
         return mStealthHideBridge;
     }
 
+    public void setStealthHideBridgeForWebView(WebView wv, boolean hide) {
+        if (wv == null) return;
+        synchronized (mPerWebViewStealthHide) {
+            if (hide) {
+                mPerWebViewStealthHide.put(wv, Boolean.TRUE);
+            } else {
+                mPerWebViewStealthHide.put(wv, Boolean.FALSE);
+            }
+        }
+        if (hide) {
+            detachFromWebView(wv);
+        }
+    }
+
+    public boolean isStealthHideBridge(WebView wv) {
+        if (wv != null) {
+            synchronized (mPerWebViewStealthHide) {
+                Boolean b = mPerWebViewStealthHide.get(wv);
+                if (b != null) return b.booleanValue();
+            }
+        }
+        return mStealthHideBridge;
+    }
+
     public void syncBridgeAttachment(WebView wv, String url) {
         if (wv == null) return;
-        if (mStealthHideBridge) {
+        if (isStealthHideBridge(wv)) {
             detachFromWebView(wv);
             return;
         }
@@ -186,7 +211,7 @@ public class UserscriptManager {
 
     public void injectBootstrap(WebView wv, String url) {
         if (wv == null || url == null || url.isEmpty()) return;
-        if (mStealthHideBridge) {
+        if (isStealthHideBridge(wv)) {
             detachFromWebView(wv);
             return;
         }
@@ -377,7 +402,7 @@ public class UserscriptManager {
 
     public void attachToWebView(WebView wv) {
         if (wv == null) return;
-        if (mStealthHideBridge) {
+        if (isStealthHideBridge(wv)) {
             detachFromWebView(wv);
             return;
         }

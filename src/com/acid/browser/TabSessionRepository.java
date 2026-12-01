@@ -30,11 +30,17 @@ public class TabSessionRepository {
         public final String url;
         public final String title;
         public final boolean isDesktopMode;
+        public final String containerId;
 
         public SavedTabEntry(String url, String title, boolean isDesktopMode) {
+            this(url, title, isDesktopMode, VeilContainerManager.DEFAULT_CONTAINER_ID);
+        }
+
+        public SavedTabEntry(String url, String title, boolean isDesktopMode, String containerId) {
             this.url = url != null ? url : "";
             this.title = title != null ? title : "";
             this.isDesktopMode = isDesktopMode;
+            this.containerId = VeilContainerManager.normalizeContainerId(containerId);
         }
     }
 
@@ -194,7 +200,7 @@ public class TabSessionRepository {
                     entry.url, workspaceDir, allowAboutBlank, effectiveHomeUrl
                 );
                 if (safeUrl == null) continue;
-                validList.add(new SavedTabEntry(safeUrl, entry.title, entry.isDesktopMode));
+                validList.add(new SavedTabEntry(safeUrl, entry.title, entry.isDesktopMode, entry.containerId));
                 if (i <= clampedRawActive) {
                     mappedActive = validList.size() - 1;
                 }
@@ -243,6 +249,7 @@ public class TabSessionRepository {
                 o.put("url", entry.url);
                 o.put("title", entry.title);
                 o.put("desktop", entry.isDesktopMode);
+                o.put("containerId", entry.containerId);
                 arr.put(o);
             } catch (Exception e) {
                 Log.w(TAG, "Failed to encode saved tab[" + i + "]; skipped", e);
@@ -304,7 +311,8 @@ public class TabSessionRepository {
                         parsed = new SavedTabEntry(
                             o.optString("url", ""),
                             o.optString("title", ""),
-                            o.optBoolean("desktop", false)
+                            o.optBoolean("desktop", false),
+                            o.optString("containerId", VeilContainerManager.DEFAULT_CONTAINER_ID)
                         );
                     }
                 } catch (Exception e) {

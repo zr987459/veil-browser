@@ -76,6 +76,7 @@ public class VeilFingerprintSheet extends AcidBottomSheetView {
                 final int mutedColor = AcidTheme.muted(dark);
                 final int accentColor = AcidTheme.accent(dark);
 
+                final VeilContainerManager.Container activeContainer = mController.getActiveContainer();
                 final VeilContainerEnv.Profile env = mController.getContainerEnv();
                 final boolean isolated = env.isIsolated();
                 final boolean effectiveDesktop = mController.isDesktopMode() || env.desktop;
@@ -151,7 +152,15 @@ public class VeilFingerprintSheet extends AcidBottomSheetView {
                 String tzLabel = env.timezone.isEmpty() ? AcidLocale.tr("跟随系统") : env.timezone;
                 String locLabel = env.locale.isEmpty() ? AcidLocale.tr("跟随系统") : env.locale;
                 String seedLabel = isolated ? ("#" + (env.seed32() & 0x7fffffffL)) : "—";
+                String containerLabel = activeContainer != null
+                    ? (AcidLocale.tr(activeContainer.label) + " (" + activeContainer.id + ")")
+                    : AcidLocale.tr("默认容器");
+                String proxyLabel = (activeContainer != null && activeContainer.hasProxy())
+                    ? activeContainer.maskedProxyDisplay()
+                    : AcidLocale.tr("直连");
 
+                addSummaryLine(ctx, dark, metaBox, AcidLocale.tr("所属容器"), containerLabel);
+                addSummaryLine(ctx, dark, metaBox, AcidLocale.tr("上游代理"), proxyLabel);
                 addSummaryLine(ctx, dark, metaBox, AcidLocale.tr("环境预设"), AcidLocale.tr(VeilContainerEnv.presetDisplayLabel(env.preset)));
                 addSummaryLine(ctx, dark, metaBox, AcidLocale.tr("设备模型"), devName);
                 addSummaryLine(ctx, dark, metaBox, AcidLocale.tr("时区 / 语言"), tzLabel + " · " + locLabel);

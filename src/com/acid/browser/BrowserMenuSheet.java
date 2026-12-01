@@ -49,6 +49,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         void onOpenSkills();
         void onOpenAdBlock();
         void onOpenStealth();
+        void onOpenContainers();
         void onOpenSettings();
         void onToggleFullscreenMode();
         void onAddToHomeScreen();
@@ -368,6 +369,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
     private final StateSource.MutableBoolState mFullscreenState;
     private final StateSource.MutableBoolState mAdBlockState;
     private final StateSource.MutableBoolState mStealthState;
+    private final StateSource.MutableBoolState mContainerState;
     private final StateSource.MutableBoolState mMcpState;
 
     public BrowserMenuSheet(Context context, final MenuActionListener listener) {
@@ -393,6 +395,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
             dataStore != null ? dataStore.isAdBlockEnabled() : AdBlockManager.getInstance(context).isEnabled()
         );
         mStealthState = new StateSource.MutableBoolState(false);
+        mContainerState = new StateSource.MutableBoolState(false);
         mMcpState = new StateSource.MutableBoolState(false);
 
         if (dataStore != null) {
@@ -486,6 +489,9 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         }));
         list.add(TileSpec.routeWithStatus(AcidIcons.ICON_STEALTH, "防指纹", mStealthState, new Runnable() {
             @Override public void run() { if (listener != null) listener.onOpenStealth(); }
+        }));
+        list.add(TileSpec.routeWithStatus(AcidIcons.ICON_CONTAINER, "容器隔离", mContainerState, new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenContainers(); }
         }));
         list.add(TileSpec.route(AcidIcons.ICON_FILE, "脚本管理", new Runnable() {
             @Override public void run() { if (listener != null) listener.onOpenUserscripts(); }
@@ -723,12 +729,27 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         int providerCount,
         int modelCount
     ) {
+        updateCards(isDarkMode, isIncognito, isDesktop, isFullscreen, isMcpRunning, isStealthActive, mContainerState != null && mContainerState.get(), providerCount, modelCount);
+    }
+
+    public void updateCards(
+        boolean isDarkMode,
+        boolean isIncognito,
+        boolean isDesktop,
+        boolean isFullscreen,
+        boolean isMcpRunning,
+        boolean isStealthActive,
+        boolean isContainerActive,
+        int providerCount,
+        int modelCount
+    ) {
         mDarkState.syncExternal(isDarkMode);
         mIncognitoState.syncExternal(isIncognito);
         mDesktopState.syncExternal(isDesktop);
         mFullscreenState.syncExternal(isFullscreen);
         mAdBlockState.syncExternal(AdBlockManager.getInstance(getContext()).isEnabled());
         mStealthState.syncExternal(isStealthActive);
+        mContainerState.syncExternal(isContainerActive);
         mMcpState.syncExternal(isMcpRunning);
         refreshTileVisuals();
     }

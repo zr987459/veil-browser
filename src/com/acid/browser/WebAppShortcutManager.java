@@ -164,6 +164,7 @@ public final class WebAppShortcutManager {
         }
 
         final String fallbackTitle = tab != null ? tab.title : "";
+        final VeilContainerManager.Container activeContainer = controller.getActiveContainer();
         final Bitmap webViewFavicon = (wv != null) ? safeCopyBitmap(wv.getFavicon()) : null;
 
         if (wv != null) {
@@ -171,11 +172,11 @@ public final class WebAppShortcutManager {
                 @Override
                 public void onReceiveValue(String value) {
                     if (activity.isFinishing()) return;
-                    showShortcutDialog(activity, url, fallbackTitle, value, webViewFavicon, isDarkMode);
+                    showShortcutDialog(activity, url, fallbackTitle, value, webViewFavicon, isDarkMode, activeContainer);
                 }
             });
         } else {
-            showShortcutDialog(activity, url, fallbackTitle, null, webViewFavicon, isDarkMode);
+            showShortcutDialog(activity, url, fallbackTitle, null, webViewFavicon, isDarkMode, activeContainer);
         }
     }
 
@@ -185,7 +186,8 @@ public final class WebAppShortcutManager {
         final String fallbackTitle,
         String probeJsonQuoted,
         final Bitmap webViewFavicon,
-        final boolean isDarkMode
+        final boolean isDarkMode,
+        final VeilContainerManager.Container activeContainer
     ) {
         String probeTitle = fallbackTitle;
         String manifestUrl = "";
@@ -302,6 +304,34 @@ public final class WebAppShortcutManager {
         cbLp.topMargin = AcidTheme.dp(activity, 12);
         body.addView(standaloneBox, cbLp);
 
+        final boolean hasCustomContainer = activeContainer != null && !activeContainer.isDefault();
+        final CheckBox bindContainerBox;
+        if (hasCustomContainer) {
+            bindContainerBox = new CheckBox(activity);
+            bindContainerBox.setText(
+                AcidLocale.tr("绑定当前容器") + ": " + AcidLocale.tr(activeContainer.label)
+            );
+            bindContainerBox.setChecked(true);
+            bindContainerBox.setTextColor(AcidTheme.text(isDarkMode));
+            bindContainerBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            LinearLayout.LayoutParams ccbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            ccbLp.topMargin = AcidTheme.dp(activity, 6);
+            body.addView(bindContainerBox, ccbLp);
+        } else {
+            bindContainerBox = null;
+            TextView containerHintTv = new TextView(activity);
+            containerHintTv.setText(AcidLocale.tr("绑定容器: 默认容器"));
+            containerHintTv.setTextColor(AcidTheme.muted(isDarkMode));
+            containerHintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            chLp.topMargin = AcidTheme.dp(activity, 8);
+            body.addView(containerHintTv, chLp);
+        }
+
         final String finalManifestUrl = manifestUrl;
         final String finalThemeColor = themeColor;
         EXECUTOR.execute(new Runnable() {
@@ -396,11 +426,14 @@ public final class WebAppShortcutManager {
                     String chosen = nameInput.getText() != null ? nameInput.getText().toString().trim() : "";
                     if (chosen.isEmpty()) chosen = initialLabel;
                     boolean standalone = standaloneBox.isChecked();
+                    String bindCid = (hasCustomContainer && bindContainerBox != null && bindContainerBox.isChecked())
+                        ? activeContainer.id
+                        : null;
                     Bitmap iconBmp = activeBitmap[0];
                     if (iconBmp == null) {
                         iconBmp = createMonogramIcon(chosen, url, finalThemeColor, ICON_SIZE_PX);
                     }
-                    boolean ok = pinShortcut(activity, url, chosen, iconBmp, standalone);
+                    boolean ok = pinShortcut(activity, url, chosen, iconBmp, standalone, bindCid);
                     Toast.makeText(
                         activity,
                         AcidLocale.tr(ok ? "已请求系统创建桌面快捷方式" : "创建桌面快捷方式失败"),
@@ -419,18 +452,33 @@ public final class WebAppShortcutManager {
         Bitmap iconBitmap,
         boolean standalone
     ) {
+        return pinShortcut(context, url, label, iconBitmap, standalone, null);
+    }
+
+    public static boolean pinShortcut(
+        Context context,
+        String url,
+        String label,
+        Bitmap iconBitmap,
+        boolean standalone,
+        String containerId
+    ) {
         if (context == null || !isShortcutSupportedUrl(url)) return false;
+        String normContainerId = (containerId != null && !containerId.trim().isEmpty()
+            && !VeilContainerManager.DEFAULT_CONTAINER_ID.equalsIgnoreCase(containerId.trim()))
+            ? containerId.trim()
+            : null;
         String safeLabel = !TextUtils.isEmpty(label) ? label.trim() : resolveShortcutLabel(null, null, null, url);
         Bitmap safeBitmap = (iconBitmap != null)
             ? createRoundedShortcutBitmap(iconBitmap, ICON_SIZE_PX)
             : createMonogramIcon(safeLabel, url, null, ICON_SIZE_PX);
-        Intent launchIntent = buildLaunchIntent(context, url, safeLabel, standalone, null);
+        Intent launchIntent = buildLaunchIntent(context, url, safeLabel, standalone, normContainerId);
 
         if (Build.VERSION.SDK_INT >= 26) {
             try {
                 ShortcutManager sm = context.getSystemService(ShortcutManager.class);
                 if (sm != null && sm.isRequestPinShortcutSupported()) {
-                    String id = buildDeterministicShortcutId(url, standalone);
+                    String id = buildDeterministicShortcutId(url, standalone, normContainerId);
                     ShortcutInfo info = new ShortcutInfo.Builder(context, id)
                         .setShortLabel(safeLabel)
                         .setLongLabel(safeLabel)
@@ -481,7 +529,18 @@ public final class WebAppShortcutManager {
     }
 
     public static String buildDeterministicShortcutId(String url, boolean standalone) {
-        String key = (standalone ? "pwa:" : "web:") + (url == null ? "" : url.trim());
+        return buildDeterministicShortcutId(url, standalone, null);
+    }
+
+    public static String buildDeterministicShortcutId(String url, boolean standalone, String containerId) {
+        String cidPrefix = "";
+        if (containerId != null) {
+            String trimmedCid = containerId.trim();
+            if (!trimmedCid.isEmpty() && !VeilContainerManager.DEFAULT_CONTAINER_ID.equalsIgnoreCase(trimmedCid)) {
+                cidPrefix = trimmedCid + ":";
+            }
+        }
+        String key = (standalone ? "pwa:" : "web:") + cidPrefix + (url == null ? "" : url.trim());
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(key.getBytes(StandardCharsets.UTF_8));

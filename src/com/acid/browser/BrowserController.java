@@ -88,11 +88,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         void onHideCustomView();
         /** 网页(input type=file)请求选文件：宿主 Activity 负责 startActivityForResult。 */
         void onFileChooserRequested(Intent intent, int requestCode);
+        void onActiveContainerChanged(VeilContainerManager.Container container);
     }
 
     public static class TabSession {
         public final int id;
         public final WebView webView;
+        public final String containerId;
         public volatile String title = "New Tab";
         public volatile String url = HOME_URL;
         public volatile int progress = 0;
@@ -101,6 +103,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public volatile String lastHistoryTitle = "";
         public volatile boolean isDesktopMode = false;
         public volatile boolean pendingLazyLoad = false;
+        public volatile boolean proxyFrozen = false;
         public volatile int zoomPercent = 100;
         public VeilPinchZoom pinchZoom = null;
         public ScriptHandler veilScriptHandler = null;
@@ -108,8 +111,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public Bitmap snapshot = null;
 
         public TabSession(int id, WebView webView) {
+            this(id, webView, VeilContainerManager.DEFAULT_CONTAINER_ID);
+        }
+
+        public TabSession(int id, WebView webView, String containerId) {
             this.id = id;
             this.webView = webView;
+            this.containerId = VeilContainerManager.normalizeContainerId(containerId);
         }
     }
 
@@ -164,6 +172,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private boolean mFileChooserAllowMultiple = false;
     private int mFileChooserTabId = -1;
     private BrowserDataStore mDataStore = null;
+    private VeilContainerManager mContainerManager = null;
+    private VeilProxyManager mProxyManager = null;
     private VeilContainerEnv.Profile mContainerEnv = VeilContainerEnv.NATIVE;
     private boolean mApplyingHotReload = false;
     private static final long TAB_SESSION_SAVE_DEBOUNCE_MS = 350L;
@@ -264,10 +274,15 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
         mUserscriptManager = new UserscriptManager(context);
         mUserscriptManager.setHost(new UserscriptHostBridge(this, mUserscriptManager, mMainHandler, context));
-        mContainerEnv = VeilContainerEnv.loadDefaultProfile(context);
-        if (mContainerEnv == null) {
-            mContainerEnv = VeilContainerEnv.createAuto();
-        }
+        mContainerManager = new VeilContainerManager(context);
+        mProxyManager = new VeilProxyManager(context, new Runnable() {
+            @Override
+            public void run() {
+                notifyActiveContainerChanged();
+            }
+        });
+        VeilContainerManager.Container defContainer = mContainerManager.getDefaultContainer();
+        mContainerEnv = defContainer != null ? defContainer.profile : VeilContainerEnv.createAuto();
         mIsDesktopMode = mContainerEnv.desktop;
         mUserscriptManager.setStealthHideBridge(mContainerEnv.isIsolated());
         mSkillManager = new SkillManager(context, getWorkspaceDir());
@@ -313,7 +328,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 try {
                     for (TabSessionRepository.SavedTabEntry entry : session.tabs) {
                         String title = !entry.title.isEmpty() ? entry.title : entry.url;
-                        restoredTabs.add(allocateTab(entry.url, title, entry.isDesktopMode, true));
+                        String cid = mContainerManager.hasContainer(entry.containerId)
+                            ? entry.containerId
+                            : VeilContainerManager.DEFAULT_CONTAINER_ID;
+                        restoredTabs.add(allocateTab(entry.url, title, entry.isDesktopMode, true, cid));
                     }
                     TabSession activeTarget = restoredTabs.get(session.activeIndex);
                     mIsDesktopMode = activeTarget.isDesktopMode;
@@ -365,27 +383,89 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         Log.i(TAG, msg);
     }
 
+    public VeilContainerManager getContainerManager() {
+        return mContainerManager;
+    }
+
+    public VeilProxyManager getProxyManager() {
+        return mProxyManager;
+    }
+
+    public VeilContainerManager.Container getActiveContainer() {
+        String cid = mActiveTab != null ? mActiveTab.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+        return mContainerManager != null ? mContainerManager.resolveContainer(cid) : null;
+    }
+
+    public VeilContainerManager.Container getContainerForTab(TabSession tab) {
+        String cid = tab != null ? tab.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+        return mContainerManager != null ? mContainerManager.resolveContainer(cid) : null;
+    }
+
+    public VeilContainerEnv.Profile getProfileForTab(TabSession tab) {
+        if (mContainerManager != null) {
+            return mContainerManager.getProfileOrDefault(tab != null ? tab.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID);
+        }
+        return mContainerEnv != null ? mContainerEnv : VeilContainerEnv.NATIVE;
+    }
+
+    public int countTabsInContainer(String containerId) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        int count = 0;
+        for (TabSession t : mTabs) {
+            if (t != null && cid.equals(t.containerId)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void notifyActiveContainerChanged() {
+        if (mListener != null) {
+            mListener.onActiveContainerChanged(getActiveContainer());
+        }
+    }
+
     // =========================================================================
     // Tab Management
     // =========================================================================
 
     public TabSession createNewTab(String initialUrl, boolean switchToIt) {
-        return createTabInternal(initialUrl, switchToIt, true, mIsDesktopMode);
+        return createTabInternal(initialUrl, switchToIt, true, mIsDesktopMode, VeilContainerManager.DEFAULT_CONTAINER_ID);
     }
 
     public TabSession createNewTabBlank(boolean switchToIt) {
-        return createTabInternal(null, switchToIt, false, mIsDesktopMode);
+        return createTabInternal(null, switchToIt, false, mIsDesktopMode, VeilContainerManager.DEFAULT_CONTAINER_ID);
+    }
+
+    public TabSession openNewTabInContainer(String initialUrl, String containerId) {
+        return openNewTabInContainer(initialUrl, containerId, true);
+    }
+
+    public TabSession openNewTabInContainer(String initialUrl, String containerId, boolean switchToIt) {
+        VeilContainerManager.Container container = mContainerManager != null
+            ? mContainerManager.resolveContainer(containerId)
+            : null;
+        String resolvedId = container != null ? container.id : VeilContainerManager.DEFAULT_CONTAINER_ID;
+        boolean desktop = (container != null && container.profile != null && container.profile.desktop)
+            || mIsDesktopMode;
+        String targetUrl = (initialUrl != null && !initialUrl.isEmpty()) ? initialUrl : getHomeUrl();
+        return createTabInternal(targetUrl, switchToIt, true, desktop, resolvedId);
     }
 
     private TabSession allocateTab(
         String initialUrl,
         String initialTitle,
         boolean desktopMode,
-        boolean pendingLazyLoad
+        boolean pendingLazyLoad,
+        String containerId
     ) {
         int tabId = mNextTabId++;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
         WebView wv = new AcidWebView(mContext);
-        TabSession tab = new TabSession(tabId, wv);
+        if (mContainerManager != null) {
+            mContainerManager.applyProfileToWebView(wv, cid);
+        }
+        TabSession tab = new TabSession(tabId, wv, cid);
         tab.isDesktopMode = desktopMode;
         if (initialUrl != null) {
             tab.url = initialUrl;
@@ -405,29 +485,41 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     }
 
     private TabSession createTabInternal(
-        String initialUrl,
+        final String initialUrl,
         boolean switchToIt,
-        boolean loadInitialPage,
-        boolean initialDesktopMode
+        final boolean loadInitialPage,
+        boolean initialDesktopMode,
+        String containerId
     ) {
-        final TabSession tab = allocateTab(!loadInitialPage ? "about:blank" : null, null, initialDesktopMode, false);
+        final TabSession tab = allocateTab(
+            !loadInitialPage ? "about:blank" : null,
+            null,
+            initialDesktopMode,
+            false,
+            containerId
+        );
         final int tabId = tab.id;
         final WebView wv = tab.webView;
 
+        final Runnable loadAction = new Runnable() {
+            @Override
+            public void run() {
+                if (!loadInitialPage) return;
+                String targetUrl = (initialUrl != null && !initialUrl.isEmpty()) ? initialUrl : getHomeUrl();
+                tab.url = targetUrl;
+                if (initialUrl != null && !initialUrl.isEmpty()) {
+                    loadUrlWithTab(tab, targetUrl, true);
+                } else {
+                    loadWebViewUrlWithVeilHeaders(tab, wv, targetUrl);
+                }
+            }
+        };
+
         if (switchToIt || mActiveTab == null) {
-            switchToTab(tabId);
+            switchToTabInternal(tabId, loadAction);
         } else {
             syncAllTabWebViewPolicies();
-        }
-
-        if (loadInitialPage) {
-            String targetUrl = (initialUrl != null && !initialUrl.isEmpty()) ? initialUrl : getHomeUrl();
-            tab.url = targetUrl;
-            if (initialUrl != null && !initialUrl.isEmpty()) {
-                loadUrlWithTab(tab, targetUrl, true);
-            } else {
-                loadWebViewUrlWithVeilHeaders(wv, targetUrl);
-            }
+            loadAction.run();
         }
 
         if (mListener != null) {
@@ -437,15 +529,15 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return tab;
     }
 
-    private void ensureTabLoaded(TabSession tab) {
+    private void ensureTabLoaded(final TabSession tab) {
         if (tab == null || !tab.pendingLazyLoad || tab.webView == null) return;
         tab.pendingLazyLoad = false;
-        String targetUrl = (tab.url != null && !tab.url.isEmpty()) ? tab.url : getHomeUrl();
+        final String targetUrl = (tab.url != null && !tab.url.isEmpty()) ? tab.url : getHomeUrl();
         tab.url = targetUrl;
         if (tab.title == null || tab.title.isEmpty()) {
             tab.title = targetUrl;
         }
-        loadWebViewUrlWithVeilHeaders(tab.webView, targetUrl);
+        loadWebViewUrlWithVeilHeaders(tab, tab.webView, targetUrl);
     }
 
     public void suppressTabSessionPersistence() {
@@ -485,7 +577,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             if (t.id == activeId) {
                 activeIndex = entries.size();
             }
-            entries.add(new TabSessionRepository.SavedTabEntry(t.url, t.title, t.isDesktopMode));
+            entries.add(new TabSessionRepository.SavedTabEntry(t.url, t.title, t.isDesktopMode, t.containerId));
         }
         mDataStore.saveTabSession(entries, activeIndex);
     }
@@ -517,11 +609,32 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     }
 
     public boolean switchToTab(int tabId) {
+        return switchToTabInternal(tabId, null);
+    }
+
+    private boolean switchToTabInternal(int tabId, final Runnable onProxyReady) {
         if (mActiveTab != null && mActiveTab.id == tabId) {
-            boolean wasPending = mActiveTab.pendingLazyLoad;
-            ensureTabLoaded(mActiveTab);
-            if (wasPending) {
-                schedulePersistTabSession();
+            final TabSession cur = mActiveTab;
+            VeilContainerManager.Container c = getContainerForTab(cur);
+            if (mProxyManager != null && c != null) {
+                mProxyManager.applyForContainer(c, mContainerManager, mTabs, new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean wasPending = cur.pendingLazyLoad;
+                        ensureTabLoaded(cur);
+                        if (wasPending) {
+                            schedulePersistTabSession();
+                        }
+                        if (onProxyReady != null) onProxyReady.run();
+                    }
+                });
+            } else {
+                boolean wasPending = cur.pendingLazyLoad;
+                ensureTabLoaded(cur);
+                if (wasPending) {
+                    schedulePersistTabSession();
+                }
+                if (onProxyReady != null) onProxyReady.run();
             }
             return true;
         }
@@ -549,8 +662,24 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         } catch (Throwable ignored) {}
         target.webView.bringToFront();
         mActiveTab = target;
+        final TabSession activeTarget = target;
+        VeilContainerManager.Container targetContainer = getContainerForTab(activeTarget);
+        mContainerEnv = targetContainer != null ? targetContainer.profile : VeilContainerEnv.NATIVE;
         syncAllTabWebViewPolicies();
-        ensureTabLoaded(target);
+
+        if (mProxyManager != null && targetContainer != null) {
+            mProxyManager.applyForContainer(targetContainer, mContainerManager, mTabs, new Runnable() {
+                @Override
+                public void run() {
+                    ensureTabLoaded(activeTarget);
+                    if (onProxyReady != null) onProxyReady.run();
+                }
+            });
+        } else {
+            ensureTabLoaded(activeTarget);
+            if (onProxyReady != null) onProxyReady.run();
+        }
+
         if (target.pinchZoom != null && target.zoomPercent != 100
             && VeilPinchZoom.isEligibleZoomUrl(target.url)) {
             target.pinchZoom.syncCurrentZoom();
@@ -570,6 +699,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             mListener.onTabsChanged(mTabs.size(), mActiveTab.id);
             mListener.onUrlChanged(mActiveTab.url, mActiveTab.title);
             mListener.onProgressChanged(mActiveTab.progress, mActiveTab.isLoading);
+            mListener.onActiveContainerChanged(targetContainer);
         }
         schedulePersistTabSession();
         return true;
@@ -723,6 +853,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         toRemove.webView.destroy();
         mTabs.remove(removeIndex);
         mTabHistory.remove(Integer.valueOf(tabId));
+        cleanupUnusedNonKeptContainers();
 
         if (mTabs.isEmpty()) {
             // Fallback: the browser must always own one tab. Closing the last tab destroys it completely
@@ -799,10 +930,20 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             }
         }
         switchToTab(keepTabId);
+        cleanupUnusedNonKeptContainers();
         if (mListener != null) {
             mListener.onTabsChanged(mTabs.size(), mActiveTab != null ? mActiveTab.id : -1);
         }
         schedulePersistTabSession();
+    }
+
+    private void cleanupUnusedNonKeptContainers() {
+        if (mContainerManager == null) return;
+        List<String> activeIds = new ArrayList<String>(mTabs.size());
+        for (TabSession t : mTabs) {
+            if (t != null) activeIds.add(t.containerId);
+        }
+        mContainerManager.cleanupUnusedNonKeptContainers(activeIds);
     }
 
     public List<TabSession> getTabs() {
@@ -1094,14 +1235,17 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
 
-        CookieManager cm = CookieManager.getInstance();
+        CookieManager cm = mContainerManager != null
+            ? mContainerManager.getCookieManager(tab.containerId)
+            : CookieManager.getInstance();
         cm.setAcceptCookie(true);
         if (Build.VERSION.SDK_INT >= 21) {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
             cm.setAcceptThirdPartyCookies(wv, true);
         }
 
-        applyIdentityToSettings(wv, tab.isDesktopMode);
+        VeilContainerEnv.Profile tabEnv = getProfileForTab(tab);
+        applyIdentityToSettings(tab, tab.isDesktopMode);
         installVeilDocumentStartScript(tab, false);
         applyDarkModeToSettings(wv, mDarkMode);
         applyIncognitoToSettings(wv, mIncognitoMode);
@@ -1113,6 +1257,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
         // Attach Userscript Native Bridge only when userscripts are enabled and not in Veil stealth mode
         if (mUserscriptManager != null) {
+            mUserscriptManager.setStealthHideBridgeForWebView(wv, tabEnv != null && tabEnv.isIsolated());
             mUserscriptManager.syncBridgeAttachment(wv, tab.url);
         }
 
@@ -1211,6 +1356,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 if (request != null && request.getUrl() != null) {
                     Uri u = request.getUrl();
+                    if (isBlockedByProxyFreeze(tab, u)) {
+                        return buildProxyFrozen503Response();
+                    }
                     if ("acid-favicon.local".equalsIgnoreCase(u.getHost())) {
                         boolean refererTrusted = false;
                         if (Build.VERSION.SDK_INT >= 21) {
@@ -1249,6 +1397,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
                 if (url != null) {
                     Uri u = Uri.parse(url);
+                    if (isBlockedByProxyFreeze(tab, u)) {
+                        return buildProxyFrozen503Response();
+                    }
                     if ("acid-favicon.local".equalsIgnoreCase(u.getHost())) {
                         if (!isTrustedLocalHomepageFileUrl(tab.url, getWorkspaceDir())) {
                             return FaviconManager.buildEmpty404Response();
@@ -1337,11 +1488,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 }
                 mUploadManager.cancelForTab(tab.id, "navigated");
                 // Fallback for older WebViews lacking DOCUMENT_START_SCRIPT support
-                if (mContainerEnv != null && mContainerEnv.isIsolated() && tab.veilScriptHandler == null
+                VeilContainerEnv.Profile tabEnv = getProfileForTab(tab);
+                if (tabEnv != null && tabEnv.isIsolated() && tab.veilScriptHandler == null
                     && url != null && !url.startsWith("file://") && !url.startsWith("about:")
                     && !url.startsWith("data:") && !url.startsWith("acid://")) {
-                    String effectiveUa = VeilContainerEnv.buildEffectiveUa(mContext, mContainerEnv, tab.isDesktopMode, null);
-                    String fallbackJs = VeilAntiDetectJs.build(mContext, mContainerEnv, tab.isDesktopMode, effectiveUa, "acid://");
+                    String effectiveUa = VeilContainerEnv.buildEffectiveUa(mContext, tabEnv, tab.isDesktopMode, null);
+                    String fallbackJs = VeilAntiDetectJs.build(mContext, tabEnv, tab.isDesktopMode, effectiveUa, "acid://");
                     if (fallbackJs != null && !fallbackJs.isEmpty()) {
                         view.evaluateJavascript(fallbackJs, null);
                     }
@@ -1510,7 +1662,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         sourceTab == mActiveTab
                     );
                     boolean initialDesktop = sourceTab != null ? sourceTab.isDesktopMode : mIsDesktopMode;
-                    TabSession newTab = createTabInternal(null, switchToNew, false, initialDesktop);
+                    String targetContainerId = sourceTab != null
+                        ? sourceTab.containerId
+                        : VeilContainerManager.DEFAULT_CONTAINER_ID;
+                    TabSession newTab = createTabInternal(null, switchToNew, false, initialDesktop, targetContainerId);
                     if (transferBinding) {
                         setAgentBoundTabId(newTab.id);
                     }
@@ -1807,9 +1962,37 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return mDefaultUserAgent != null ? mDefaultUserAgent : UA_MOBILE;
     }
 
-    private void applyIdentityToSettings(WebView wv, boolean desktopMode) {
-        if (wv == null) return;
-        VeilContainerEnv.applyToWebSettings(mContext, wv.getSettings(), mContainerEnv, desktopMode, null);
+    private boolean isBlockedByProxyFreeze(TabSession tab, Uri uri) {
+        if (tab == null || !tab.proxyFrozen || uri == null) return false;
+        String scheme = uri.getScheme();
+        if (scheme == null) return false;
+        String low = scheme.toLowerCase(java.util.Locale.ROOT);
+        if (!"http".equals(low) && !"https".equals(low)) return false;
+        String host = uri.getHost();
+        if (host != null) {
+            String h = host.toLowerCase(java.util.Locale.ROOT);
+            if ("127.0.0.1".equals(h) || "localhost".equals(h) || "::1".equals(h)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static WebResourceResponse buildProxyFrozen503Response() {
+        return new WebResourceResponse(
+            "text/plain",
+            "UTF-8",
+            503,
+            "Proxy Switching",
+            Collections.<String, String>emptyMap(),
+            new java.io.ByteArrayInputStream(new byte[0])
+        );
+    }
+
+    private void applyIdentityToSettings(TabSession tab, boolean desktopMode) {
+        if (tab == null || tab.webView == null) return;
+        VeilContainerEnv.Profile env = getProfileForTab(tab);
+        VeilContainerEnv.applyToWebSettings(mContext, tab.webView.getSettings(), env, desktopMode, null);
     }
 
     private void removeVeilScriptHandler(TabSession tab) {
@@ -1825,14 +2008,14 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
     private void installVeilDocumentStartScript(TabSession tab, boolean forceReinstall) {
         if (tab == null || tab.webView == null) return;
-        VeilContainerEnv.Profile env = mContainerEnv != null ? mContainerEnv : VeilContainerEnv.NATIVE;
-        if (!env.isIsolated()) {
+        VeilContainerEnv.Profile env = getProfileForTab(tab);
+        if (env == null || !env.isIsolated()) {
             removeVeilScriptHandler(tab);
             return;
         }
         boolean effectiveDesktop = tab.isDesktopMode || env.desktop;
         String effectiveUa = VeilContainerEnv.buildEffectiveUa(mContext, env, effectiveDesktop, null);
-        String key = env.preset + "|" + env.timezone + "|" + env.locale + "|" + env.acceptLanguage
+        String key = tab.containerId + "|" + env.preset + "|" + env.timezone + "|" + env.locale + "|" + env.acceptLanguage
             + "|" + env.device + "|" + effectiveDesktop + "|" + env.seed + "|" + env.webrtcMode + "|" + effectiveUa;
         if (!forceReinstall && tab.veilScriptHandler != null && key.equals(tab.lastAppliedVeilKey)) {
             return;
@@ -1854,10 +2037,11 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         tab.lastAppliedVeilKey = key;
     }
 
-    private void loadWebViewUrlWithVeilHeaders(WebView wv, String url) {
+    private void loadWebViewUrlWithVeilHeaders(TabSession tab, WebView wv, String url) {
         if (wv == null || url == null) return;
         if (url.startsWith("http://") || url.startsWith("https://")) {
-            Map<String, String> headers = VeilContainerEnv.extraHeaders(mContainerEnv);
+            VeilContainerEnv.Profile env = getProfileForTab(tab);
+            Map<String, String> headers = VeilContainerEnv.extraHeaders(env);
             if (headers != null && !headers.isEmpty()) {
                 wv.loadUrl(url, headers);
                 return;
@@ -1867,48 +2051,135 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     }
 
     public VeilContainerEnv.Profile getContainerEnv() {
+        if (mActiveTab != null) {
+            return getProfileForTab(mActiveTab);
+        }
+        if (mContainerManager != null) {
+            return mContainerManager.getProfileOrDefault(VeilContainerManager.DEFAULT_CONTAINER_ID);
+        }
         return mContainerEnv != null ? mContainerEnv : VeilContainerEnv.NATIVE;
     }
 
     public void setContainerEnv(VeilContainerEnv.Profile profile, boolean reloadActive) {
+        VeilContainerManager.Container activeC = getActiveContainer();
+        String targetCid = activeC != null ? activeC.id : VeilContainerManager.DEFAULT_CONTAINER_ID;
         VeilContainerEnv.Profile prev = getContainerEnv();
         VeilContainerEnv.Profile next = profile != null ? profile : VeilContainerEnv.NATIVE;
         boolean desktopChanged = next.desktop != prev.desktop;
+        if (mContainerManager != null) {
+            mContainerManager.setContainerProfile(targetCid, next);
+        } else {
+            VeilContainerEnv.saveDefaultProfile(mContext, next);
+        }
         mContainerEnv = next;
-        VeilContainerEnv.saveDefaultProfile(mContext, next);
         if (desktopChanged) {
             mIsDesktopMode = next.desktop;
         }
-        if (mUserscriptManager != null) {
-            mUserscriptManager.setStealthHideBridge(next.isIsolated());
-        }
-        for (TabSession t : mTabs) {
-            if (t == null || t.webView == null) continue;
+        reapplyContainerProfileToTabs(targetCid, desktopChanged, next.desktop, reloadActive);
+    }
+
+    public void updateContainerAndSync(
+        String containerId,
+        String label,
+        VeilContainerEnv.Profile profile,
+        String proxyUrl,
+        boolean keep,
+        boolean reloadActiveIfBound
+    ) {
+        if (mContainerManager == null) return;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        VeilContainerManager.Container before = mContainerManager.getContainer(cid);
+        boolean prevDesktop = before != null && before.profile != null && before.profile.desktop;
+        VeilContainerManager.Container updated = mContainerManager.updateContainer(cid, label, profile, proxyUrl, keep);
+        if (updated == null) return;
+        boolean desktopChanged = updated.profile.desktop != prevDesktop;
+        boolean isActiveContainer = mActiveTab != null && cid.equals(mActiveTab.containerId);
+        if (isActiveContainer) {
+            mContainerEnv = updated.profile;
             if (desktopChanged) {
-                t.isDesktopMode = next.desktop;
+                mIsDesktopMode = updated.profile.desktop;
+            }
+        }
+        reapplyContainerProfileToTabs(cid, desktopChanged, updated.profile.desktop, isActiveContainer && reloadActiveIfBound);
+    }
+
+    private void reapplyContainerProfileToTabs(
+        final String containerId,
+        boolean desktopChanged,
+        boolean newDesktop,
+        final boolean reloadActive
+    ) {
+        VeilContainerManager.Container container = mContainerManager != null
+            ? mContainerManager.resolveContainer(containerId)
+            : null;
+        VeilContainerEnv.Profile env = container != null ? container.profile : getContainerEnv();
+        for (TabSession t : mTabs) {
+            if (t == null || t.webView == null || !containerId.equals(t.containerId)) continue;
+            if (desktopChanged) {
+                t.isDesktopMode = newDesktop;
             }
             if (mUserscriptManager != null) {
-                if (next.isIsolated()) {
+                mUserscriptManager.setStealthHideBridgeForWebView(t.webView, env.isIsolated());
+                if (env.isIsolated()) {
                     mUserscriptManager.detachFromWebView(t.webView);
                 } else {
                     mUserscriptManager.syncBridgeAttachment(t.webView, t.url);
                 }
             }
-            applyIdentityToSettings(t.webView, t.isDesktopMode);
+            applyIdentityToSettings(t, t.isDesktopMode);
             installVeilDocumentStartScript(t, true);
         }
-        if (reloadActive && mActiveTab != null && mActiveTab.webView != null && !mActiveTab.pendingLazyLoad) {
-            String curUrl = mActiveTab.url;
-            if (curUrl != null && (curUrl.startsWith("http://") || curUrl.startsWith("https://"))) {
-                loadWebViewUrlWithVeilHeaders(mActiveTab.webView, curUrl);
-            } else {
-                mActiveTab.webView.reload();
+
+        final TabSession active = mActiveTab;
+        final boolean activeMatches = active != null && containerId.equals(active.containerId);
+        Runnable afterProxy = new Runnable() {
+            @Override
+            public void run() {
+                if (reloadActive && activeMatches && active.webView != null && !active.pendingLazyLoad) {
+                    String curUrl = active.url;
+                    if (curUrl != null && (curUrl.startsWith("http://") || curUrl.startsWith("https://"))) {
+                        loadWebViewUrlWithVeilHeaders(active, active.webView, curUrl);
+                    } else {
+                        active.webView.reload();
+                    }
+                }
             }
+        };
+
+        if (activeMatches && mProxyManager != null && container != null) {
+            mProxyManager.applyForContainer(container, mContainerManager, mTabs, afterProxy);
+        } else {
+            afterProxy.run();
         }
+
         if (mListener != null) {
             mListener.onModeChanged(isDesktopMode(), mOverlayView != null ? mOverlayView.getControlMode() : AgentOverlayView.MODE_HUMAN, mSomEnabled);
+            mListener.onActiveContainerChanged(getActiveContainer());
         }
         schedulePersistTabSession();
+    }
+
+    public boolean deleteContainerAndTabs(String containerId) {
+        if (mContainerManager == null) return false;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        if (VeilContainerManager.DEFAULT_CONTAINER_ID.equals(cid)) {
+            return false;
+        }
+        List<TabSession> boundTabs = new ArrayList<TabSession>();
+        for (TabSession t : mTabs) {
+            if (t != null && cid.equals(t.containerId)) {
+                boundTabs.add(t);
+            }
+        }
+        for (TabSession t : boundTabs) {
+            closeTab(t.id);
+        }
+        boolean deleted = mContainerManager.deleteContainer(cid);
+        if (mListener != null) {
+            mListener.onTabsChanged(mTabs.size(), mActiveTab != null ? mActiveTab.id : -1);
+            mListener.onActiveContainerChanged(getActiveContainer());
+        }
+        return deleted;
     }
 
     public void switchVeilPreset(String presetId, boolean reloadActive) {
@@ -1954,6 +2225,14 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         mLastCookieFlushMs = now;
         try {
             CookieManager.getInstance().flush();
+            if (mContainerManager != null) {
+                java.util.Set<String> seen = new java.util.HashSet<String>();
+                for (TabSession t : mTabs) {
+                    if (t != null && !VeilContainerManager.DEFAULT_CONTAINER_ID.equals(t.containerId) && seen.add(t.containerId)) {
+                        mContainerManager.getCookieManager(t.containerId).flush();
+                    }
+                }
+            }
         } catch (Exception e) {
             Log.w(TAG, "Failed to flush cookies", e);
         }
@@ -1980,6 +2259,14 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         mLastCookieFlushMs = System.currentTimeMillis();
         try {
             CookieManager.getInstance().flush();
+            if (mContainerManager != null) {
+                java.util.Set<String> seen = new java.util.HashSet<String>();
+                for (TabSession t : mTabs) {
+                    if (t != null && !VeilContainerManager.DEFAULT_CONTAINER_ID.equals(t.containerId) && seen.add(t.containerId)) {
+                        mContainerManager.getCookieManager(t.containerId).flush();
+                    }
+                }
+            }
         } catch (Exception e) {
             Log.w(TAG, "Failed to flush cookies", e);
         }
@@ -2587,7 +2874,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         if (mUserscriptManager != null) {
             mUserscriptManager.syncBridgeAttachment(tab.webView, url);
         }
-        loadWebViewUrlWithVeilHeaders(tab.webView, url);
+        loadWebViewUrlWithVeilHeaders(tab, tab.webView, url);
         schedulePersistTabSession();
     }
 
@@ -2613,7 +2900,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private void applyDesktopModeToTab(TabSession tab, boolean desktop) {
         if (tab == null || tab.webView == null) return;
         tab.isDesktopMode = desktop;
-        applyIdentityToSettings(tab.webView, desktop);
+        applyIdentityToSettings(tab, desktop);
         installVeilDocumentStartScript(tab, false);
         if (!tab.pendingLazyLoad && DesktopViewportManager.isEligibleUrl(tab.url)) {
             DesktopViewportManager.applyDesktopViewport(tab.webView, desktop);
@@ -2649,9 +2936,18 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
         mAutomationDriver.clearAllScreenshotFrames();
         mIsDesktopMode = desktop;
-        if (mContainerEnv != null && mContainerEnv.desktop != desktop) {
-            mContainerEnv = mContainerEnv.withDesktop(desktop);
-            VeilContainerEnv.saveDefaultProfile(mContext, mContainerEnv);
+        VeilContainerEnv.Profile activeProf = getContainerEnv();
+        if (activeProf != null && activeProf.desktop != desktop) {
+            VeilContainerEnv.Profile updated = activeProf.withDesktop(desktop);
+            mContainerEnv = updated;
+            if (mContainerManager != null) {
+                VeilContainerManager.Container activeC = getActiveContainer();
+                if (activeC != null) {
+                    mContainerManager.setContainerProfile(activeC.id, updated);
+                }
+            } else {
+                VeilContainerEnv.saveDefaultProfile(mContext, updated);
+            }
         }
         for (TabSession t : mTabs) {
             if (t != mActiveTab && isTabDrivenByAgent(t.id)) {
@@ -3002,6 +3298,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         if (mDownloadCoordinator != null) {
             mDownloadCoordinator.destroy();
+        }
+        if (mProxyManager != null) {
+            mProxyManager.shutdown();
+        }
+        if (mContainerManager != null) {
+            mContainerManager.shutdown();
         }
     }
 }

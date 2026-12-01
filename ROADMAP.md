@@ -29,10 +29,17 @@
 
 ---
 
-## Phase 3：多容器多进程独立代理
-- [ ] 容器管理器 UI 与数据结构：支持新建、切换、克隆、清除容器配置与独立数据目录
-- [ ] Android 多进程/独立 `DataDirectorySuffix` Cookie 与 WebStorage 彻底隔离
-- [ ] 单容器级 HTTP / SOCKS5 独立代理通道与认证支持（本地轻量化代理转发与连接池隔离）
+## Phase 3A：多容器存储隔离 + 单容器独立代理隧道 + 快捷方式容器绑定（当前阶段）
+- [x] 多容器数据层与 `ProfileStore` 隔离（`VeilContainerManager`）：内置 `"default"` 与自定义容器 `"c1"`, `"c2"`, ...（8 色轮转色标、`keep` 生命周期策略、独立 `VeilContainerEnv.Profile` 与 `proxyUrl`），`veil_containers.json` 持久化并自动迁移 Phase 2 `veil_container_env.json`；非默认容器基于 `WebViewFeature.MULTI_PROFILE` + `WebViewCompat.setProfile(webView, "veil_" + id)` 实现 `CookieManager` / `WebStorage` / `IndexedDB` / 缓存完全隔离与 `ProfileStore.deleteProfile` 清理
+- [x] HTTP / SOCKS5 远程 DNS 本地代理隧道与热切换（`VeilProxyTunnel` + `VeilProxyManager`）：`127.0.0.1` 随机端口监听本地无认证 HTTP/`CONNECT`、支持 UTF-8 账密认证与 SOCKS5 `ATYP=0x03` 远程 DNS（永不回传 `407`）；基于 `WebViewFeature.PROXY_OVERRIDE` + `ProxyController.setProxyOverride` 热切换且严格绕过 `127.0.0.1`/`localhost`/`::1`/`<local>`（保护端口 `3090` 的 `HttpControlServer`），支持 6 秒超时独立隧道出口探测 `testProxyAsync`
+- [x] 每标签容器绑定与持久化（`BrowserController` + `TabSessionRepository`）：支持 `openNewTabInContainer`、`onCreateWindow` 弹窗继承容器、切换标签自动同步 `VeilProxyManager` 并冻结不匹配后台标签防串线、`VeilFingerprintSheet` 编辑当前激活标签所属容器指纹
+- [x] 多容器管理控制台与界面角标（`VeilContainerSheet` + `BrowserActivity` + `TabsOverviewView`）：主菜单入口、地址栏可点击彩色容器角标、标签总览容器标签、容器创建/编辑/轮换指纹/代理探测/删除确认（保护 `"default"`）及完整中英双语适配
+- [x] PWA 桌面快捷方式容器绑定（`WebAppShortcutManager` + `BrowserActivity`）：添加弹窗支持绑定当前容器、携带 `EXTRA_VEIL_CONTAINER_ID` 与按容器区分的快捷方式 ID，启动自动路由 `openNewTabInContainer`
+
+---
+
+## Phase 3B：多进程 / 更新源切换（后续规划）
+- [ ] 多容器并发与跨容器多进程/独立 `DataDirectorySuffix` 进一步隔离探索
 - [ ] `AboutSheet` / `AppUpdateChecker` 切换至 `zr987459/veil-browser` Releases 源
 
 ---

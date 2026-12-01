@@ -40,9 +40,15 @@
     - `VeilAntiDetectJs` 经 `WebViewCompat.addDocumentStartJavaScript`（`TabSession` 持有 `ScriptHandler` 生命周期并在低版本 WebView 自动回退至 `onPageStarted`）在页面首行脚本前注入全闭包防指纹脚本：覆盖 `Navigator` / `UserAgentData`、DST 精确 `Date` / `Intl` 时区与语言、`hash32` 确定性 Canvas 2D / WebGL / AudioContext 噪点、`Screen` / `devicePixelRatio`、`Function.prototype.toString` 原生签名伪装、同源 `iframe` 同步注入与 Blob `Worker` CSP 自动回退垫片，并在隐身模式下彻底卸载 `__acid_gm_host__` 原生桥。
     - `VeilFingerprintSheet` 提供状态总览卡、3×3 区域预设胶囊、WebRTC 三态切换、一键轮换新指纹以及 BrowserLeaks WebRTC / PixelScan 一键直达检测。
 
-### 模块四：多容器与多进程独立代理 + MCP/Bridge 平替 Pi 浏览器
+### 模块四：多容器独立存储、本地代理隧道 + MCP/Bridge 平替 Pi 浏览器
 - **目标**：实现真正物理隔离的多身份工作空间，并对外提供标准化的 MCP / HTTP Bridge 自动化能力以平替 Pi 浏览器。
 - **设计要点**：
-  - **多容器隔离**：每个容器拥有独立的 `WebView.setDataDirectorySuffix()`（Android 9+）或独立存储目录、CookieJar、LocalStorage/IndexedDB、User-Agent 与指纹种子。
-  - **多进程独立代理**：按容器或进程维度绑定独立 HTTP/SOCKS5 代理（基于本地代理转发网关或 Chromium Proxy Override），实现同机多标签/多容器同时使用不同出口 IP 且互不串线。
-  - **MCP / Bridge 自动化平替**：在现有 `HttpControlServer` + `agent_bridge.js` + `WebAutomationDriver` 基础上扩展容器路由参数（`containerId`）、标签隔离、元素定位/填表/原生触摸闭环与状态自检接口，无缝对接外部 Agent 控制面。
+  - **多容器数据层与 `ProfileStore` 隔离（Phase 3A 已落地）**：
+    - `VeilContainerManager` 管理内置 `"default"` 容器与自定义容器（`"c1"`, `"c2"`, ...，8 色高对比度轮转色标、`keep` 生命周期策略、独立 `VeilContainerEnv.Profile` 指纹与 `proxyUrl`），持久化至应用私有目录 `veil_containers.json`（首次启动自动迁移 Phase 2 的 `veil_container_env.json` 至 `"default"` 容器）。
+    - 非 `"default"` 容器在创建 WebView 后、`loadUrl` 前通过 `WebViewFeature.MULTI_PROFILE` + `WebViewCompat.setProfile(webView, "veil_" + containerId)` 绑定独立 `ProfileStore` Profile，实现 `CookieManager`、`WebStorage`、`IndexedDB` 与 HTTP Cache 彻底隔离；删除容器或清理未使用的 `keep=false` 临时容器时同步调用 `ProfileStore.deleteProfile()` 清除隔离数据。
+    - `BrowserController.TabSession` 与 `TabSessionRepository` 持久化每标签 `containerId`，`onCreateWindow()` 弹窗自动继承源标签容器；`WebAppShortcutManager` 支持将 PWA 桌面快捷方式绑定到指定 `containerId` 并通过 `EXTRA_VEIL_CONTAINER_ID` 路由启动。
+    - `VeilContainerSheet` 提供当前容器与代理状态胶囊、容器卡片（创建/打开标签/编辑预设与 WebRTC/轮换指纹/配置代理/6s 连通性探测/删除保护），主地址栏与标签总览页展示可点击彩色容器角标；`VeilFingerprintSheet` 同步支持编辑当前激活标签所属容器的指纹配置。
+  - **HTTP / SOCKS5 远程 DNS 本地代理隧道与热切换（Phase 3A 已落地）**：
+    - `VeilProxyTunnel` 仅监听 `127.0.0.1` 随机回环端口接收 WebView 无认证 HTTP/`CONNECT` 请求，转发至上游 HTTP（UTF-8 Basic 认证）或 SOCKS5（RFC 1928/1929 UTF-8 认证）代理；对非 IP 域名严格使用 `ATYP=0x03` 交由上游远程 DNS 解析，永不向 WebView 回传 `407`。
+    - `VeilProxyManager` 基于 `WebViewFeature.PROXY_OVERRIDE` + `ProxyController.setProxyOverride` 指向 `http://127.0.0.1:<port>`，严格绕过 `127.0.0.1`、`localhost`、`::1`、`<local>`（保障端口 `3090` 的 `HttpControlServer` 本地通信不受影响）；切换时先启新端口隧道再热更新 `ProxyController` 并异步关闭旧隧道，切换期间对不匹配标签执行 `webView.onPause()` 与 `shouldInterceptRequest` 503 熔断防止代理串线（直连时调用 `clearProxyOverride`），并提供 6 秒超时的独立临时隧道代理探测 `testProxyAsync`。
+  - **MCP / Bridge 自动化平替（Phase 4 规划）**：在现有 `HttpControlServer` + `agent_bridge.js` + `WebAutomationDriver` 基础上扩展容器路由参数（`containerId`）、多容器并发调度与抗风控事件派发，无缝对接外部 Agent 控制面。

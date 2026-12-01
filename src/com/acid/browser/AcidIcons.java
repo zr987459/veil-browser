@@ -84,6 +84,7 @@ public class AcidIcons {
     public static final int ICON_TEXT_SIZE = 51;      // typographic "TT" text size icon
     public static final int ICON_ADD_TO_HOME = 52;    // rounded app tile with plus (add to home screen)
     public static final int ICON_STEALTH = 53;        // stealth anti-detect shield with visor
+    public static final int ICON_CONTAINER = 54;      // 3D isometric multi-container cube
 
     /**
      * Parses a subset of SVG path data ("M x y L x y H x V y C x1 y1 x2 y2 x y Z")
@@ -633,6 +634,12 @@ public class AcidIcons {
                 p.addPath(parseSvgPath("M 12 2.5 L 4 6 V 11.5 C 4 16.8 7.4 20.6 12 22 C 16.6 20.6 20 16.8 20 11.5 V 6 L 12 2.5 Z"));
                 p.addPath(parseSvgPath("M 7.6 10.6 H 16.4 L 15.2 13.4 H 8.8 Z"));
                 p.addPath(parseSvgPath("M 9.6 16.2 H 14.4"));
+                break;
+
+            case ICON_CONTAINER:
+                // Isometric 3D container cube
+                p.addPath(parseSvgPath("M 12 2.6 L 20.4 7.1 V 16.9 L 12 21.4 L 3.6 16.9 V 7.1 L 12 2.6 Z"));
+                p.addPath(parseSvgPath("M 3.6 7.1 L 12 11.6 L 20.4 7.1 M 12 11.6 V 21.4"));
                 break;
 
 

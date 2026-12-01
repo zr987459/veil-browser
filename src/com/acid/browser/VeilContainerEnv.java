@@ -543,6 +543,20 @@ public final class VeilContainerEnv {
         );
     }
 
+    /** Returns a copy of {@code base} bound to {@code containerId} and {@code proxyUrl}. */
+    public static Profile withContainerAndProxy(Profile base, String containerId, String proxyUrl) {
+        Profile b = base != null ? base : createAuto();
+        String cid = (containerId == null || containerId.trim().isEmpty()) ? "default" : containerId.trim();
+        String proxy = proxyUrl == null ? "" : proxyUrl.trim();
+        if (cid.equals(b.containerId) && proxy.equals(b.proxyUrl)) {
+            return b;
+        }
+        return new Profile(
+            cid, b.preset, b.timezone, b.locale, b.languages, b.acceptLanguage,
+            b.device, b.seed, b.webrtcMode, b.desktop, proxy
+        );
+    }
+
     private static String buildAcceptLanguage(List<String> langs) {
         if (langs == null || langs.isEmpty()) return "";
         StringBuilder sb = new StringBuilder();
