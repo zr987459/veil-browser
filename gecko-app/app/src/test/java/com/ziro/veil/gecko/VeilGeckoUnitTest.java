@@ -118,10 +118,15 @@ public class VeilGeckoUnitTest {
 
     VeilGeckoContainer mihomoContainer =
         store.createContainer("VLESS容器", VeilGeckoContainer.PALETTE[5]);
-    mihomoContainer.applyProxyUrl(
-        "vless://11111111-1111-1111-1111-111111111111@edge.example.com:443?security=tls&type=ws#US-Node");
+    List<VeilProxySubscriptionManager.ProxyNode> parsedNodes =
+        VeilProxySubscriptionManager.parseSubscriptionContent(
+            "sub0",
+            "vless://11111111-1111-1111-1111-111111111111@edge.example.com:443?security=tls&type=ws#US-Node");
+    assertEquals(1, parsedNodes.size());
+    mihomoContainer.bindSubscriptionNode(parsedNodes.get(0));
     assertTrue(mihomoContainer.isMihomoNodeBound());
     assertTrue(mihomoContainer.hasActiveProxy());
+    assertEquals("US-Node", mihomoContainer.getMaskedProxyLabel());
 
     Map<String, Integer> mihomoPorts = new LinkedHashMap<>();
     mihomoPorts.put(mihomoContainer.id, 28101);
@@ -240,8 +245,10 @@ public class VeilGeckoUnitTest {
     assertTrue(yaml.contains("listeners:"));
     assertTrue(yaml.contains("port: 28101"));
     assertTrue(yaml.contains("port: 28102"));
-    assertTrue(yaml.contains("IN-NAME,veil-in-c1"));
-    assertTrue(yaml.contains("IN-NAME,veil-in-c2"));
+    assertTrue(yaml.contains("veil-listener-c1-0"));
+    assertTrue(yaml.contains("veil-listener-c2-1"));
+    assertTrue(yaml.contains("veil_c_c1_0"));
+    assertTrue(yaml.contains("veil_c_c2_1"));
     assertTrue(yaml.contains("proxies:"));
   }
 
