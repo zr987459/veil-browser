@@ -114,13 +114,24 @@ public final class VeilCookieManager {
         public JSONObject toJson(String fallbackDomain, boolean fallbackSecure) {
             JSONObject o = new JSONObject();
             try {
+                boolean isHost = name.startsWith("__Host-");
+                boolean isSecurePrefix = isHost || name.startsWith("__Secure-");
                 o.put("name", name);
                 o.put("value", value);
                 String dom = !domain.isEmpty() ? domain : (fallbackDomain != null ? fallbackDomain : "");
+                if (isHost && dom != null) {
+                    dom = dom.trim();
+                    while (dom.startsWith(".")) {
+                        dom = dom.substring(1);
+                    }
+                }
                 o.put("domain", dom);
-                o.put("path", path);
-                o.put("secure", secure || fallbackSecure);
+                o.put("path", isHost ? "/" : path);
+                o.put("secure", secure || fallbackSecure || isSecurePrefix);
                 o.put("httpOnly", httpOnly);
+                if (isHost) {
+                    o.put("hostOnly", true);
+                }
                 if (!sameSite.isEmpty()) {
                     o.put("sameSite", sameSite);
                 }
@@ -335,7 +346,7 @@ public final class VeilCookieManager {
             String name = item.substring(0, eq).trim();
             String value = item.substring(eq + 1).trim();
             if (name.isEmpty() || containsControlOrSeparator(name)) continue;
-            dedup.put(name, new CookieEntry(name, value, "", "/", false, false));
+            dedup.put(name, normalizeCookiePrefixEntry(new CookieEntry(name, value, "", "/", false, false)));
         }
         return new ArrayList<CookieEntry>(dedup.values());
     }
@@ -422,7 +433,9 @@ public final class VeilCookieManager {
         }
         List<CookieEntry> withDomain = new ArrayList<CookieEntry>(headerEntries.size());
         for (CookieEntry e : headerEntries) {
-            withDomain.add(new CookieEntry(e.name, e.value, cleanDefDomain, "/", false, false));
+            withDomain.add(normalizeCookiePrefixEntry(
+                new CookieEntry(e.name, e.value, cleanDefDomain, "/", e.secure, e.httpOnly, e.sameSite, e.expirationDate)
+            ));
         }
         return withDomain;
     }
@@ -473,7 +486,7 @@ public final class VeilCookieManager {
             String name = cols[5].trim();
             String value = cols[6];
             if (name.isEmpty() || containsControlOrSeparator(name)) continue;
-            out.add(new CookieEntry(name, value, domain, path, secure, httpOnly, "", exp));
+            out.add(normalizeCookiePrefixEntry(new CookieEntry(name, value, domain, path, secure, httpOnly, "", exp)));
         }
         return out;
     }
@@ -508,7 +521,45 @@ public final class VeilCookieManager {
         if (Double.isNaN(expirationDate) || Double.isInfinite(expirationDate) || expirationDate < 0) {
             expirationDate = 0.0;
         }
-        return new CookieEntry(name, value, domain, path, secure, httpOnly, sameSite, expirationDate);
+        return normalizeCookiePrefixEntry(
+            new CookieEntry(name, value, domain, path, secure, httpOnly, sameSite, expirationDate)
+        );
+    }
+
+    /**
+     * Enforces RFC6265bis {@code __Secure-} and {@code __Host-} cookie prefix security invariants:
+     * <ul>
+     *   <li>{@code __Secure-} / {@code __Host-}: forces {@code secure = true};</li>
+     *   <li>{@code __Host-}: additionally forces {@code path = "/"} and strips any leading dot from {@code domain}.</li>
+     * </ul>
+     */
+    public static CookieEntry normalizeCookiePrefixEntry(CookieEntry entry) {
+        if (entry == null) return null;
+        String name = entry.name;
+        boolean isHost = name.startsWith("__Host-");
+        boolean isSecurePrefix = isHost || name.startsWith("__Secure-");
+        if (!isHost && !isSecurePrefix) {
+            return entry;
+        }
+        boolean secure = true;
+        String path = isHost ? "/" : entry.path;
+        String domain = entry.domain;
+        if (isHost && domain != null) {
+            domain = domain.trim();
+            while (domain.startsWith(".")) {
+                domain = domain.substring(1);
+            }
+        }
+        return new CookieEntry(
+            name,
+            entry.value,
+            domain,
+            path,
+            secure,
+            entry.httpOnly,
+            entry.sameSite,
+            entry.expirationDate
+        );
     }
 
     private static boolean containsControlOrSeparator(String name) {
@@ -733,18 +784,20 @@ public final class VeilCookieManager {
         boolean pageHttps = pageUrl != null && pageUrl.trim().toLowerCase(Locale.ROOT).startsWith("https://");
         int count = 0;
 
-        for (CookieEntry entry : entries) {
+        for (CookieEntry rawEntry : entries) {
+            CookieEntry entry = normalizeCookiePrefixEntry(rawEntry);
             if (entry == null || entry.name.isEmpty()) continue;
             String targetUrl = resolveCookieTargetUrl(pageUrl, pageHost, pageHttps, entry);
             if (targetUrl.isEmpty()) continue;
 
+            boolean isHostPrefix = entry.name.startsWith("__Host-");
             StringBuilder setCookie = new StringBuilder();
             setCookie.append(entry.name).append('=').append(entry.value);
-            String path = entry.path.isEmpty() ? "/" : entry.path;
+            String path = isHostPrefix ? "/" : (entry.path.isEmpty() ? "/" : entry.path);
             setCookie.append("; Path=").append(path);
 
             String entryDom = entry.domain;
-            if (!entryDom.isEmpty()) {
+            if (!isHostPrefix && !entryDom.isEmpty()) {
                 String cleanDom = entryDom.startsWith(".") ? entryDom.substring(1) : entryDom;
                 String targetHost = extractRawHost(targetUrl);
                 if (!cleanDom.isEmpty() && hostMatchesDomain(targetHost, cleanDom)) {

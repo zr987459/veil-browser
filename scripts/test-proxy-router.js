@@ -13,13 +13,16 @@ const bgPath = path.join(
 );
 const code = fs.readFileSync(bgPath, 'utf8');
 
-function createHarness() {
+function createHarness(options) {
+  const opts = options || {};
   const storageData = {};
   const portMessages = [];
   let onMessageListener = null;
   let onTabCreatedListener = null;
   let onTabRemovedListener = null;
   let onProxyRequestListener = null;
+  let onBeforeSendHeadersListener = null;
+  let onHeadersReceivedListener = null;
 
   const port = {
     postMessage(msg) {
@@ -50,6 +53,7 @@ function createHarness() {
     Boolean,
     RegExp,
     Error,
+    Date,
     setTimeout,
     clearTimeout,
     __VEIL_TEST_HOOKS__: {},
@@ -91,7 +95,22 @@ function createHarness() {
           },
         },
       },
-      cookies: {
+      webRequest: {
+        onAuthRequired: {
+          addListener() {},
+        },
+        onBeforeSendHeaders: {
+          addListener(fn) {
+            onBeforeSendHeadersListener = fn;
+          },
+        },
+        onHeadersReceived: {
+          addListener(fn) {
+            onHeadersReceivedListener = fn;
+          },
+        },
+      },
+      cookies: opts.cookiesApi || {
         async getAll() {
           return [];
         },
@@ -116,6 +135,8 @@ function createHarness() {
     emitTabCreated: (tab) => onTabCreatedListener(tab),
     emitTabRemoved: (tabId) => onTabRemovedListener(tabId),
     emitProxyRequest: (details) => onProxyRequestListener(details),
+    emitBeforeSendHeaders: (details) => onBeforeSendHeadersListener(details),
+    emitHeadersReceived: (details) => onHeadersReceivedListener(details),
   };
 }
 
@@ -194,13 +215,195 @@ async function main() {
     'Expected persisted store map'
   );
 
-  // 9. cookies_export on unmapped context returns COOKIE_STORE_UNMAPPED
+  // 9. cookies_export on unmapped context safely falls back to observedCookies (no COOKIE_STORE_UNMAPPED crash)
   await h.emitPortMessage({ type: 'cookies_export', reqId: 'req-unmapped', contextId: 'veil_unmapped', domain: 'example.com' });
   await new Promise((r) => setTimeout(r, 10));
   const unmappedResp = h.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'req-unmapped');
-  assert.ok(unmappedResp && !unmappedResp.ok && unmappedResp.error === 'COOKIE_STORE_UNMAPPED');
+  assert.ok(unmappedResp && unmappedResp.ok && Array.isArray(unmappedResp.cookies) && unmappedResp.cookies.length === 0);
+
+  // 10. GeckoView 161 "Invalid cookie store id: firefox-container-veil_c2" full dual-channel test suite
+  await runGeckoView161CustomContainerCookieSuite();
 
   console.log('ALL_PROXY_ROUTER_TESTS_PASSED');
+}
+
+async function runGeckoView161CustomContainerCookieSuite() {
+  const invalidStoreCookieApi = {
+    async getAll({ storeId }) {
+      throw new Error(`Invalid cookie store id: "${storeId}"`);
+    },
+    async set(details) {
+      throw new Error(`Invalid cookie store id: "${details.storeId}"`);
+    },
+    async remove(details) {
+      throw new Error(`Invalid cookie store id: "${details.storeId}"`);
+    },
+  };
+
+  const g = createHarness({ cookiesApi: invalidStoreCookieApi });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Bind veil_c2 -> firefox-container-veil_c2 and veil_c3 -> firefox-container-veil_c3
+  await g.emitPortMessage({ type: 'expectContext', contextId: 'veil_c2', seq: 21 });
+  g.emitTabCreated({ id: 202, cookieStoreId: 'firefox-container-veil_c2', url: 'https://hark.com/' });
+  await g.emitPortMessage({ type: 'expectContext', contextId: 'veil_c3', seq: 22 });
+  g.emitTabCreated({ id: 203, cookieStoreId: 'firefox-container-veil_c3', url: 'https://hark.com/' });
+
+  // 10.1 Import __Secure- cookie with secure=false -> auto-normalizes secure=true & falls back without error
+  await g.emitPortMessage({
+    type: 'cookies_import',
+    reqId: 'gv-imp-1',
+    contextId: 'veil_c2',
+    url: 'https://hark.com/chat',
+    domain: 'hark.com',
+    cookies: [
+      {
+        name: '__Secure-hark.session_token',
+        value: 'tok123',
+        domain: 'hark.com',
+        secure: false,
+        httpOnly: true,
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const impResp = g.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'gv-imp-1');
+  assert.ok(impResp, 'Expected cookieResult for gv-imp-1');
+  assert.strictEqual(impResp.ok, true);
+  assert.strictEqual(impResp.count, 1);
+  assert.strictEqual(impResp.viaHeaderInjection, true);
+
+  // 10.2 onBeforeSendHeaders injects Cookie: __Secure-hark.session_token=tok123 on very first GET
+  const beforeRes = g.emitBeforeSendHeaders({
+    tabId: 202,
+    cookieStoreId: 'firefox-container-veil_c2',
+    url: 'https://hark.com/chat',
+    requestHeaders: [{ name: 'User-Agent', value: 'VeilGecko/161' }],
+  });
+  assert.ok(beforeRes && Array.isArray(beforeRes.requestHeaders), 'Expected modified requestHeaders');
+  const cookieReqHdr = beforeRes.requestHeaders.find((h) => h.name.toLowerCase() === 'cookie');
+  assert.ok(cookieReqHdr && cookieReqHdr.value.includes('__Secure-hark.session_token=tok123'));
+
+  // 10.3 onHeadersReceived emits persistent Set-Cookie with Secure and Path=/
+  const recvRes = g.emitHeadersReceived({
+    tabId: 202,
+    cookieStoreId: 'firefox-container-veil_c2',
+    url: 'https://hark.com/chat',
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+  });
+  assert.ok(recvRes && Array.isArray(recvRes.responseHeaders), 'Expected modified responseHeaders');
+  const setCookieHdrs = recvRes.responseHeaders.filter((h) => h.name.toLowerCase() === 'set-cookie');
+  assert.strictEqual(setCookieHdrs.length, 1);
+  assert.ok(setCookieHdrs[0].value.includes('__Secure-hark.session_token=tok123'));
+  assert.ok(setCookieHdrs[0].value.includes('Path=/'));
+  assert.ok(setCookieHdrs[0].value.includes('Secure'));
+  assert.ok(setCookieHdrs[0].value.includes('HttpOnly'));
+
+  // 10.4 handleCookiesExport reads back __Secure-hark.session_token completely
+  await g.emitPortMessage({
+    type: 'cookies_export',
+    reqId: 'gv-exp-1',
+    contextId: 'veil_c2',
+    domain: 'hark.com',
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const expResp = g.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'gv-exp-1');
+  assert.ok(expResp && expResp.ok, 'Expected export ok=true');
+  assert.strictEqual(expResp.cookies.length, 1);
+  assert.strictEqual(expResp.cookies[0].name, '__Secure-hark.session_token');
+  assert.strictEqual(expResp.cookies[0].value, 'tok123');
+  assert.strictEqual(expResp.cookies[0].secure, true);
+  assert.strictEqual(expResp.cookies[0].httpOnly, true);
+
+  // 10.5 Container veil_c3 is 100% isolated (no injected Cookie header, empty observedCookies)
+  const c3Before = g.emitBeforeSendHeaders({
+    tabId: 203,
+    cookieStoreId: 'firefox-container-veil_c3',
+    url: 'https://hark.com/chat',
+    requestHeaders: [{ name: 'User-Agent', value: 'VeilGecko/161' }],
+  });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c3Before)), {});
+  await g.emitPortMessage({
+    type: 'cookies_export',
+    reqId: 'gv-exp-c3',
+    contextId: 'veil_c3',
+    domain: 'hark.com',
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const c3Exp = g.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'gv-exp-c3');
+  assert.ok(c3Exp && c3Exp.ok && c3Exp.cookies.length === 0, 'veil_c3 must have zero cookies from veil_c2');
+
+  // 10.6 __Host-token enforces Path=/; Secure and forbids Domain=
+  await g.emitPortMessage({
+    type: 'cookies_import',
+    reqId: 'gv-imp-host',
+    contextId: 'veil_c3',
+    url: 'https://hark.com/app',
+    domain: '.hark.com',
+    cookies: [
+      {
+        name: '__Host-token',
+        value: 'hostVal',
+        domain: '.hark.com',
+        path: '/sub',
+        secure: false,
+        httpOnly: true,
+        hostOnly: false,
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const hostRecv = g.emitHeadersReceived({
+    tabId: 203,
+    cookieStoreId: 'firefox-container-veil_c3',
+    url: 'https://hark.com/app',
+    responseHeaders: [],
+  });
+  assert.ok(hostRecv && Array.isArray(hostRecv.responseHeaders));
+  const hostSetCookie = hostRecv.responseHeaders.find((h) => h.name === 'Set-Cookie');
+  assert.ok(hostSetCookie, 'Expected Set-Cookie for __Host-token');
+  assert.ok(hostSetCookie.value.includes('__Host-token=hostVal'));
+  assert.ok(hostSetCookie.value.includes('Path=/'));
+  assert.ok(hostSetCookie.value.includes('Secure'));
+  assert.ok(!/Domain=/i.test(hostSetCookie.value), '__Host- cookie must never emit Domain=');
+
+  // 10.7 handleCookiesClear strips Cookie header on request and emits Max-Age=0 Set-Cookie
+  await g.emitPortMessage({
+    type: 'cookies_clear',
+    reqId: 'gv-clr-1',
+    contextId: 'veil_c2',
+    domain: 'hark.com',
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const clrResp = g.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'gv-clr-1');
+  assert.ok(clrResp && clrResp.ok && clrResp.viaHeaderInjection);
+
+  const afterClearReq = g.emitBeforeSendHeaders({
+    tabId: 202,
+    cookieStoreId: 'firefox-container-veil_c2',
+    url: 'https://hark.com/chat',
+    requestHeaders: [{ name: 'Cookie', value: '__Secure-hark.session_token=tok123' }],
+  });
+  assert.ok(afterClearReq && Array.isArray(afterClearReq.requestHeaders));
+  assert.strictEqual(
+    afterClearReq.requestHeaders.some((h) => h.name.toLowerCase() === 'cookie'),
+    false,
+    'Expected Cookie header stripped after clear'
+  );
+
+  const afterClearResp = g.emitHeadersReceived({
+    tabId: 202,
+    cookieStoreId: 'firefox-container-veil_c2',
+    url: 'https://hark.com/chat',
+    responseHeaders: [],
+  });
+  assert.ok(afterClearResp && Array.isArray(afterClearResp.responseHeaders));
+  assert.ok(
+    afterClearResp.responseHeaders.some(
+      (h) => h.name === 'Set-Cookie' && h.value.includes('__Secure-hark.session_token=;') && h.value.includes('Max-Age=0')
+    ),
+    'Expected Max-Age=0 deletion Set-Cookie header'
+  );
 }
 
 main().catch((err) => {

@@ -672,9 +672,11 @@ public final class VeilGeckoRuntime {
                 }
                 mMainHandler.post(() -> pending.exportCb.onComplete(ok, list, err.isEmpty() ? null : err));
             } else if (pending.opCb != null) {
-                int count = obj.has("importedCount")
-                    ? obj.optInt("importedCount", 0)
-                    : obj.optInt("removedCount", 0);
+                int count = obj.has("count")
+                    ? obj.optInt("count", 0)
+                    : (obj.has("importedCount")
+                        ? obj.optInt("importedCount", 0)
+                        : obj.optInt("removedCount", 0));
                 if (ok && pending.contextId != null) {
                     mMappedContexts.add(pending.contextId);
                 }
@@ -1156,10 +1158,6 @@ public final class VeilGeckoRuntime {
         boolean retriedAfterWarm
     ) {
         final String ctxId = contextIdForContainer(containerId);
-        if (!retriedAfterWarm && !mMappedContexts.contains(ctxId)) {
-            warmContainerStoreAsync(containerId, () -> exportCookiesAsyncInternal(containerId, domain, cb, true));
-            return;
-        }
         whenRouterReady(() -> {
             WebExtension.Port port = mRouterPort;
             if (port == null) {
@@ -1218,11 +1216,21 @@ public final class VeilGeckoRuntime {
         boolean retriedAfterWarm
     ) {
         final String ctxId = contextIdForContainer(containerId);
-        if (!retriedAfterWarm && !mMappedContexts.contains(ctxId)) {
-            warmContainerStoreAsync(containerId, () ->
-                importCookiesAsyncInternal(containerId, fallbackUrl, fallbackDomain, entries, cb, true)
-            );
-            return;
+        final String resolvedDomain;
+        if (fallbackDomain != null && !fallbackDomain.trim().isEmpty()) {
+            resolvedDomain = fallbackDomain.trim();
+        } else if (fallbackUrl != null && !fallbackUrl.trim().isEmpty()) {
+            resolvedDomain = VeilCookieManager.extractRawHost(fallbackUrl);
+        } else {
+            String firstDom = "";
+            for (VeilCookieManager.CookieEntry e : entries) {
+                if (e != null && e.domain != null && !e.domain.trim().isEmpty()) {
+                    firstDom = e.domain.trim();
+                    while (firstDom.startsWith(".")) firstDom = firstDom.substring(1);
+                    if (!firstDom.isEmpty()) break;
+                }
+            }
+            resolvedDomain = firstDom;
         }
         whenRouterReady(() -> {
             WebExtension.Port port = mRouterPort;
@@ -1240,7 +1248,8 @@ public final class VeilGeckoRuntime {
                     return;
                 }
                 if (ok) {
-                    refreshContainerCookieStatsAsync(containerId, fallbackDomain != null ? fallbackDomain : fallbackUrl, null);
+                    String statsHost = !resolvedDomain.isEmpty() ? resolvedDomain : fallbackUrl;
+                    refreshContainerCookieStatsAsync(containerId, statsHost, null);
                 }
                 cb.onComplete(ok, count, err);
             };

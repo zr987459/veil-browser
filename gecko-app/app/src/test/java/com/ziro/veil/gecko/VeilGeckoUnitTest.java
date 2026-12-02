@@ -517,8 +517,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20008, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.7", BuildInfo.VERSION_NAME);
+    assertEquals(20009, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.8", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -779,6 +779,58 @@ public class VeilGeckoUnitTest {
     String ctrlSrc = new String(Files.readAllBytes(ctrlFile.toPath()), StandardCharsets.UTF_8);
     assertTrue(ctrlSrc.contains("hasAnyMihomoBoundContainer()"));
     assertTrue(ctrlSrc.contains("!mMihomoEngine.isMultiContainerAlive()"));
+  }
+
+  @Test
+  public void cookiePrefixNormalizationForSecureAndHostPrefixes() throws Exception {
+    // 1. JSON with __Secure- and secure=false must force secure=true
+    String jsonInput =
+        "[{\"name\":\"__Secure-hark.session_token\",\"value\":\"tok123\",\"domain\":\"hark.com\",\"secure\":false,\"httpOnly\":true},"
+            + "{\"name\":\"__Host-csrf\",\"value\":\"csrf456\",\"domain\":\".hark.com\",\"path\":\"/sub\",\"secure\":false}]";
+    List<VeilCookieManager.CookieEntry> parsedJson =
+        VeilCookieManager.parseImportedCookies(jsonInput, "hark.com");
+    assertEquals(2, parsedJson.size());
+
+    VeilCookieManager.CookieEntry secEntry = parsedJson.get(0);
+    assertEquals("__Secure-hark.session_token", secEntry.name);
+    assertTrue("__Secure- must force secure=true", secEntry.secure);
+    assertTrue(secEntry.httpOnly);
+
+    VeilCookieManager.CookieEntry hostEntry = parsedJson.get(1);
+    assertEquals("__Host-csrf", hostEntry.name);
+    assertTrue("__Host- must force secure=true", hostEntry.secure);
+    assertEquals("/", hostEntry.path);
+    assertEquals("hark.com", hostEntry.domain);
+    JSONObject hostJson = hostEntry.toJson("hark.com", false);
+    assertTrue(hostJson.optBoolean("secure", false));
+    assertEquals("/", hostJson.optString("path"));
+    assertTrue(hostJson.optBoolean("hostOnly", false));
+    assertFalse(hostJson.optString("domain").startsWith("."));
+
+    // 2. Header format with __Secure- and __Host-
+    List<VeilCookieManager.CookieEntry> parsedHeader =
+        VeilCookieManager.parseImportedCookies(
+            "__Secure-hark.session_token=tok_hdr; __Host-sid=host_hdr; normal=1",
+            ".sub.hark.com");
+    assertEquals(3, parsedHeader.size());
+    assertTrue(parsedHeader.get(0).secure);
+    assertTrue(parsedHeader.get(1).secure);
+    assertEquals("/", parsedHeader.get(1).path);
+    assertEquals("sub.hark.com", parsedHeader.get(1).domain);
+    assertFalse(parsedHeader.get(2).secure);
+
+    // 3. Netscape format with __Host- and __Secure-
+    String netscape =
+        "#HttpOnly_.hark.com\tTRUE\t/app\tFALSE\t1893456000\t__Host-net\tval1\n"
+            + ".hark.com\tTRUE\t/api\tFALSE\t1893456000\t__Secure-net\tval2\n";
+    List<VeilCookieManager.CookieEntry> parsedNetscape =
+        VeilCookieManager.parseImportedCookies(netscape, "hark.com");
+    assertEquals(2, parsedNetscape.size());
+    assertTrue(parsedNetscape.get(0).secure);
+    assertEquals("/", parsedNetscape.get(0).path);
+    assertEquals("hark.com", parsedNetscape.get(0).domain);
+    assertTrue(parsedNetscape.get(1).secure);
+    assertEquals("/api", parsedNetscape.get(1).path);
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

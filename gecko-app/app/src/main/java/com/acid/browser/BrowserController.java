@@ -1100,7 +1100,14 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         mContainerManager.recordKnownSiteHost(tab.containerId, tab.url);
                     }
                     if (mGeckoRuntime != null && !mIncognitoMode) {
-                        mGeckoRuntime.refreshContainerCookieStatsAsync(tab.containerId, tab.url, null);
+                        mGeckoRuntime.refreshContainerCookieStatsAsync(tab.containerId, tab.url, new Runnable() {
+                            @Override
+                            public void run() {
+                                if (mListener != null && mActiveTab != null) {
+                                    mListener.onUrlChanged(mActiveTab.url, mActiveTab.title);
+                                }
+                            }
+                        });
                     }
                     if (mListener != null) {
                         mListener.onVisitHistoryUpdated(tab.url, tab.title, tab.containerId);
@@ -1791,6 +1798,29 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             }
         }
         return clearedCookies;
+    }
+
+    /**
+     * Records {@code urlOrHost} as a known site host for {@code containerId}, refreshes
+     * {@link VeilGeckoRuntime}'s live cookie stats cache, and notifies the UI strip to update.
+     */
+    public void notifyCookieInjectionCompleted(String containerId, String urlOrHost) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        if (mContainerManager != null && urlOrHost != null && !urlOrHost.trim().isEmpty()) {
+            mContainerManager.recordKnownSiteHost(cid, urlOrHost);
+        }
+        if (mGeckoRuntime != null && !mIncognitoMode && urlOrHost != null && !urlOrHost.trim().isEmpty()) {
+            mGeckoRuntime.refreshContainerCookieStatsAsync(cid, urlOrHost, new Runnable() {
+                @Override
+                public void run() {
+                    if (mListener != null && mActiveTab != null) {
+                        mListener.onUrlChanged(mActiveTab.url, mActiveTab.title);
+                    }
+                }
+            });
+        } else if (mListener != null && mActiveTab != null) {
+            mListener.onUrlChanged(mActiveTab.url, mActiveTab.title);
+        }
     }
 
     public List<VeilContainerManager.Container> getHiddenAccountStripContainers() {

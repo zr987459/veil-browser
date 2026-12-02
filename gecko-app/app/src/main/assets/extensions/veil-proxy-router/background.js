@@ -2,6 +2,10 @@
 
 const NATIVE_APP = "veilProxyRouter";
 const STORAGE_KEY = "veil_cookie_store_map_v1";
+const OBSERVED_COOKIES_STORAGE_KEY = "veil_observed_cookies_v1";
+const MAX_OBSERVED_COOKIES_PER_CONTEXT = 500;
+const PENDING_COMMIT_GRACE_MS = 1500;
+const PENDING_UNCOMMITTED_TTL_MS = 30 * 60 * 1000;
 
 let port = null;
 let reconnectTimer = null;
@@ -14,9 +18,18 @@ let pendingContexts = [];
 let routesSynced = false;
 const lastUnmappedReportAt = Object.create(null);
 
+// contextId -> Map<hostKey, Map<cookieName, CookieObj>>
+const observedCookiesByContext = Object.create(null);
+// contextId -> Array<PendingInjection>
+const pendingInjections = Object.create(null);
+let persistObservedTimer = null;
+
 bindContextCookieStoreInMemory("veil_default", "firefox-default");
 
-let storageLoadedPromise = loadPersistedStoreMappings();
+let storageLoadedPromise = Promise.all([
+  loadPersistedStoreMappings(),
+  loadPersistedObservedCookies()
+]);
 
 async function loadPersistedStoreMappings() {
   try {
@@ -63,6 +76,149 @@ function persistStoreMappings() {
       contextToCookieStore: Object.assign({}, contextToCookieStore)
     };
     Promise.resolve(browser.storage.local.set({ [STORAGE_KEY]: payload })).catch(() => {});
+  } catch (e) {}
+}
+
+function getContextHostMap(contextId, createIfMissing) {
+  if (!contextId) return null;
+  let hostMap = observedCookiesByContext[contextId];
+  if (!hostMap && createIfMissing) {
+    hostMap = new Map();
+    observedCookiesByContext[contextId] = hostMap;
+  }
+  return hostMap || null;
+}
+
+function countCookiesInHostMap(hostMap) {
+  if (!hostMap) return 0;
+  let total = 0;
+  for (const nameMap of hostMap.values()) {
+    total += nameMap.size;
+  }
+  return total;
+}
+
+function enforceContextCookieLimit(contextId) {
+  const hostMap = observedCookiesByContext[contextId];
+  if (!hostMap) return;
+  const nowSec = Date.now() / 1000;
+  for (const [hk, nameMap] of hostMap.entries()) {
+    for (const [cname, cobj] of nameMap.entries()) {
+      if (cobj && typeof cobj.expirationDate === "number" && cobj.expirationDate > 0 && cobj.expirationDate <= nowSec) {
+        nameMap.delete(cname);
+      }
+    }
+    if (nameMap.size === 0) {
+      hostMap.delete(hk);
+    }
+  }
+  let total = countCookiesInHostMap(hostMap);
+  if (total <= MAX_OBSERVED_COOKIES_PER_CONTEXT) return;
+  const allEntries = [];
+  for (const [hk, nameMap] of hostMap.entries()) {
+    for (const [cname, cobj] of nameMap.entries()) {
+      allEntries.push({ hk, cname, updatedAt: (cobj && cobj.updatedAt) || 0 });
+    }
+  }
+  allEntries.sort((a, b) => a.updatedAt - b.updatedAt);
+  let toRemove = total - MAX_OBSERVED_COOKIES_PER_CONTEXT;
+  for (let i = 0; i < allEntries.length && toRemove > 0; i++) {
+    const item = allEntries[i];
+    const nameMap = hostMap.get(item.hk);
+    if (nameMap && nameMap.delete(item.cname)) {
+      toRemove--;
+      if (nameMap.size === 0) {
+        hostMap.delete(item.hk);
+      }
+    }
+  }
+}
+
+function serializeObservedCookies() {
+  const out = Object.create(null);
+  const nowSec = Date.now() / 1000;
+  for (const cid of Object.keys(observedCookiesByContext)) {
+    const hostMap = observedCookiesByContext[cid];
+    if (!hostMap || hostMap.size === 0) continue;
+    const list = [];
+    for (const [hk, nameMap] of hostMap.entries()) {
+      for (const c of nameMap.values()) {
+        if (!c || !c.name) continue;
+        if (typeof c.expirationDate === "number" && c.expirationDate > 0 && c.expirationDate <= nowSec) {
+          continue;
+        }
+        list.push({
+          name: c.name,
+          value: c.value || "",
+          hostKey: c.hostKey || hk,
+          domain: c.domain || hk,
+          domainAttr: c.domainAttr || "",
+          path: c.path || "/",
+          secure: !!c.secure,
+          httpOnly: !!c.httpOnly,
+          sameSite: c.sameSite || "unspecified",
+          expirationDate: typeof c.expirationDate === "number" ? c.expirationDate : 0,
+          hostOnly: !!c.hostOnly,
+          session: !!c.session,
+          updatedAt: c.updatedAt || 0
+        });
+      }
+    }
+    if (list.length > 0) {
+      if (list.length > MAX_OBSERVED_COOKIES_PER_CONTEXT) {
+        list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        list.length = MAX_OBSERVED_COOKIES_PER_CONTEXT;
+      }
+      out[cid] = list;
+    }
+  }
+  return out;
+}
+
+function persistObservedCookiesImmediate() {
+  if (persistObservedTimer) {
+    clearTimeout(persistObservedTimer);
+    persistObservedTimer = null;
+  }
+  try {
+    if (!browser.storage || !browser.storage.local || !browser.storage.local.set) {
+      return;
+    }
+    const payload = serializeObservedCookies();
+    Promise.resolve(browser.storage.local.set({ [OBSERVED_COOKIES_STORAGE_KEY]: payload })).catch(() => {});
+  } catch (e) {}
+}
+
+function schedulePersistObservedCookies() {
+  if (persistObservedTimer) return;
+  persistObservedTimer = setTimeout(() => {
+    persistObservedTimer = null;
+    persistObservedCookiesImmediate();
+  }, 250);
+}
+
+async function loadPersistedObservedCookies() {
+  try {
+    if (!browser.storage || !browser.storage.local || !browser.storage.local.get) {
+      return;
+    }
+    const data = await browser.storage.local.get(OBSERVED_COOKIES_STORAGE_KEY);
+    const saved = data && data[OBSERVED_COOKIES_STORAGE_KEY];
+    if (!saved || typeof saved !== "object") return;
+    const nowSec = Date.now() / 1000;
+    for (const cid of Object.keys(saved)) {
+      const arr = saved[cid];
+      if (!Array.isArray(arr)) continue;
+      for (const raw of arr) {
+        if (!raw || !raw.name) continue;
+        if (typeof raw.expirationDate === "number" && raw.expirationDate > 0 && raw.expirationDate <= nowSec) {
+          continue;
+        }
+        const norm = normalizeCookieItem(raw, raw.hostKey || raw.domain || "", "");
+        if (!norm || !norm.hostKey) continue;
+        upsertObservedCookie(cid, norm, false);
+      }
+    }
   } catch (e) {}
 }
 
@@ -267,12 +423,53 @@ function cleanDomainName(domain) {
   return String(domain).trim().replace(/^\.+/, "").replace(/\.+$/, "").toLowerCase();
 }
 
+function extractUrlInfo(url) {
+  if (!url || typeof url !== "string") return null;
+  try {
+    const u = new URL(url);
+    const protocol = (u.protocol || "").toLowerCase();
+    if (protocol !== "http:" && protocol !== "https:") {
+      return null;
+    }
+    const host = cleanDomainName(u.hostname || "");
+    if (!host) return null;
+    return {
+      host,
+      path: u.pathname || "/",
+      isHttps: protocol === "https:"
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
 function cookieDomainMatches(cookieDomain, targetDomain) {
   const target = cleanDomainName(targetDomain);
   if (!target) return true;
   const cd = cleanDomainName(cookieDomain);
   if (!cd) return false;
   return cd === target || cd.endsWith("." + target) || target.endsWith("." + cd);
+}
+
+function cookieMatchesRequestDomain(cookie, reqHost) {
+  if (!cookie || !reqHost) return false;
+  const hk = cookie.hostKey || cleanDomainName(cookie.domain);
+  if (!hk) return false;
+  if (cookie.isHostPrefix || cookie.hostOnly) {
+    return reqHost === hk;
+  }
+  return reqHost === hk || reqHost.endsWith("." + hk);
+}
+
+function cookiePathMatches(cookiePath, reqPath) {
+  const cp = cookiePath && cookiePath.startsWith("/") ? cookiePath : "/";
+  const rp = reqPath && reqPath.startsWith("/") ? reqPath : "/";
+  if (cp === "/") return true;
+  if (rp === cp) return true;
+  if (rp.startsWith(cp)) {
+    return cp.endsWith("/") || rp.charAt(cp.length) === "/";
+  }
+  return false;
 }
 
 function normalizeSameSite(raw) {
@@ -285,48 +482,661 @@ function normalizeSameSite(raw) {
   return undefined;
 }
 
-async function handleCookiesExport(msg) {
-  const reqId = msg.reqId || "";
-  const contextId = msg.contextId || "veil_default";
-  const targetDomain = msg.domain || "";
-  try {
-    await storageLoadedPromise;
-    if (!browser.cookies || !browser.cookies.getAll) {
-      throw new Error("browser.cookies API unavailable");
+function normalizeCookieItem(item, fallbackDomain, fallbackUrl) {
+  if (!item || !item.name) return null;
+  const name = String(item.name).trim();
+  if (!name) return null;
+  const value = item.value != null ? String(item.value) : "";
+  const isHostPrefix = name.startsWith("__Host-");
+  const isSecurePrefix = isHostPrefix || name.startsWith("__Secure-");
+
+  const rawDom = item.domain ? String(item.domain).trim() : "";
+  const fbInfo = extractUrlInfo(fallbackUrl);
+  const cleanHost = cleanDomainName(rawDom) || cleanDomainName(fallbackDomain) || (fbInfo ? fbInfo.host : "");
+  const hasLeadingDot = rawDom.startsWith(".");
+
+  let path = item.path && String(item.path).startsWith("/") ? String(item.path) : "/";
+  let secure = !!item.secure;
+  if (isSecurePrefix) {
+    secure = true;
+  } else if (item.secure === undefined && fbInfo && fbInfo.isHttps) {
+    secure = true;
+  }
+
+  let hostOnly;
+  let domain;
+  let domainAttr = "";
+  if (isHostPrefix) {
+    path = "/";
+    hostOnly = true;
+    domain = cleanHost;
+    domainAttr = "";
+  } else if (hasLeadingDot && cleanHost) {
+    hostOnly = false;
+    domain = "." + cleanHost;
+    domainAttr = "." + cleanHost;
+  } else if (item.hostOnly === false && cleanHost) {
+    hostOnly = false;
+    domain = cleanHost;
+    domainAttr = cleanHost;
+  } else {
+    hostOnly = true;
+    domain = cleanHost;
+    domainAttr = "";
+  }
+
+  let expirationDate = 0;
+  if (typeof item.expirationDate === "number" && Number.isFinite(item.expirationDate) && item.expirationDate > 0) {
+    expirationDate = item.expirationDate;
+  }
+  const sameSite = normalizeSameSite(item.sameSite) || "unspecified";
+
+  return {
+    name,
+    value,
+    hostKey: cleanHost,
+    domain,
+    domainAttr,
+    path,
+    secure,
+    httpOnly: !!item.httpOnly,
+    sameSite,
+    expirationDate,
+    hostOnly,
+    session: expirationDate <= 0,
+    isHostPrefix,
+    isSecurePrefix,
+    updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : Date.now()
+  };
+}
+
+function buildSetCookieHeader(cookie, reqHost) {
+  const parts = [cookie.name + "=" + cookie.value];
+  const path = cookie.isHostPrefix ? "/" : (cookie.path || "/");
+  parts.push("Path=" + path);
+  if (!cookie.isHostPrefix && !cookie.hostOnly && cookie.domainAttr) {
+    const cleanAttr = cleanDomainName(cookie.domainAttr);
+    if (cleanAttr && (!reqHost || reqHost === cleanAttr || reqHost.endsWith("." + cleanAttr))) {
+      parts.push("Domain=" + cookie.domainAttr);
     }
-    const storeId = resolveCookieStoreId(contextId);
-    if (!storeId) {
-      return {
-        type: "cookieResult",
-        reqId,
-        ok: false,
-        unmappedStore: true,
-        contextId,
-        cookies: [],
-        error: "COOKIE_STORE_UNMAPPED"
-      };
+  }
+  const mustSecure = cookie.secure || cookie.isHostPrefix || cookie.isSecurePrefix;
+  if (mustSecure) {
+    parts.push("Secure");
+  }
+  if (cookie.httpOnly) {
+    parts.push("HttpOnly");
+  }
+  if (cookie.sameSite === "no_restriction") {
+    if (mustSecure) {
+      parts.push("SameSite=None");
     }
-    const all = await browser.cookies.getAll({ storeId });
-    const filtered = [];
-    for (const c of all) {
+  } else if (cookie.sameSite === "strict") {
+    parts.push("SameSite=Strict");
+  } else if (cookie.sameSite === "lax") {
+    parts.push("SameSite=Lax");
+  }
+  if (typeof cookie.expirationDate === "number" && cookie.expirationDate > 0) {
+    parts.push("Expires=" + new Date(cookie.expirationDate * 1000).toUTCString());
+  } else {
+    parts.push("Max-Age=2592000");
+  }
+  return parts.join("; ");
+}
+
+function isCookieStoreIdApiSupported(storeId) {
+  if (!storeId) return false;
+  return (
+    storeId === "firefox-default" ||
+    storeId === "firefox-private" ||
+    /^firefox-container-\d+$/.test(storeId)
+  );
+}
+
+function resolveContextIdForCookieDetails(details) {
+  const storeId = details && details.cookieStoreId ? String(details.cookieStoreId) : "";
+  const tabId = details && typeof details.tabId === "number" ? details.tabId : -1;
+  if (storeId === "firefox-private") {
+    return "__private__";
+  }
+  if (storeId === "firefox-default") {
+    return "veil_default";
+  }
+  if (storeId && cookieStoreToContext[storeId]) {
+    return cookieStoreToContext[storeId];
+  }
+  if (tabId >= 0 && tabIdToContext[tabId]) {
+    return tabIdToContext[tabId];
+  }
+  if (storeId && storeId.startsWith("firefox-container-")) {
+    const suffix = storeId.slice("firefox-container-".length);
+    if (suffix && !/^\d+$/.test(suffix)) {
+      return suffix;
+    }
+  }
+  return null;
+}
+
+function upsertObservedCookie(contextId, cookie, persist) {
+  if (!contextId || contextId === "__private__" || !cookie || !cookie.name || !cookie.hostKey) return;
+  const hostMap = getContextHostMap(contextId, true);
+  let nameMap = hostMap.get(cookie.hostKey);
+  if (!nameMap) {
+    nameMap = new Map();
+    hostMap.set(cookie.hostKey, nameMap);
+  }
+  nameMap.set(cookie.name, Object.assign({}, cookie, { updatedAt: Date.now() }));
+  enforceContextCookieLimit(contextId);
+  if (persist !== false) {
+    schedulePersistObservedCookies();
+  }
+}
+
+function removeObservedCookies(contextId, targetDomain, cookieName) {
+  const hostMap = getContextHostMap(contextId, false);
+  if (!hostMap) return 0;
+  let removed = 0;
+  for (const [hk, nameMap] of hostMap.entries()) {
+    for (const [cname, cobj] of nameMap.entries()) {
+      if (cookieName && cname !== cookieName) continue;
+      if (targetDomain && !cookieDomainMatches(cobj.domain || hk, targetDomain)) continue;
+      nameMap.delete(cname);
+      removed++;
+    }
+    if (nameMap.size === 0) {
+      hostMap.delete(hk);
+    }
+  }
+  if (removed > 0) {
+    schedulePersistObservedCookies();
+  }
+  return removed;
+}
+
+function collectObservedCookiesForExport(contextId, targetDomain) {
+  const hostMap = getContextHostMap(contextId, false);
+  if (!hostMap) return [];
+  const nowSec = Date.now() / 1000;
+  const out = [];
+  for (const [hk, nameMap] of hostMap.entries()) {
+    for (const c of nameMap.values()) {
       if (!c || !c.name) continue;
-      if (targetDomain && !cookieDomainMatches(c.domain, targetDomain)) continue;
-      filtered.push({
+      if (typeof c.expirationDate === "number" && c.expirationDate > 0 && c.expirationDate <= nowSec) {
+        continue;
+      }
+      if (targetDomain && !cookieDomainMatches(c.domain || hk, targetDomain)) continue;
+      out.push({
         name: c.name,
         value: c.value || "",
-        domain: c.domain || "",
+        domain: c.domain || hk,
         path: c.path || "/",
         secure: !!c.secure,
         httpOnly: !!c.httpOnly,
         sameSite: c.sameSite || "unspecified",
         expirationDate: typeof c.expirationDate === "number" ? c.expirationDate : 0,
         hostOnly: !!c.hostOnly,
-        session: !!c.session
+        session: typeof c.expirationDate === "number" ? c.expirationDate <= 0 : !!c.session
       });
     }
-    return { type: "cookieResult", reqId, ok: true, cookies: filtered };
+  }
+  return out;
+}
+
+function findObservedCookieForRequest(contextId, reqHost, name) {
+  const hostMap = getContextHostMap(contextId, false);
+  if (!hostMap || !reqHost || !name) return null;
+  const directMap = hostMap.get(reqHost);
+  if (directMap && directMap.has(name)) {
+    return { hk: reqHost, cookie: directMap.get(name) };
+  }
+  for (const [hk, nameMap] of hostMap.entries()) {
+    const c = nameMap.get(name);
+    if (c && cookieMatchesRequestDomain(c, reqHost)) {
+      return { hk, cookie: c };
+    }
+  }
+  return null;
+}
+
+function parseCookieHeaderPairs(headerVal) {
+  const map = new Map();
+  if (!headerVal || typeof headerVal !== "string") return map;
+  const parts = headerVal.split(";");
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const name = trimmed.slice(0, eq).trim();
+    const value = trimmed.slice(eq + 1).trim();
+    if (name) {
+      map.set(name, value);
+    }
+  }
+  return map;
+}
+
+function parseSetCookieLine(line, reqHost, isHttps) {
+  if (!line || typeof line !== "string") return null;
+  const parts = line.split(";");
+  if (parts.length === 0) return null;
+  const first = parts[0].trim();
+  const eq = first.indexOf("=");
+  if (eq <= 0) return null;
+  const name = first.slice(0, eq).trim();
+  const value = first.slice(eq + 1).trim();
+  if (!name) return null;
+
+  let domain = "";
+  let path = "/";
+  let secure = false;
+  let httpOnly = false;
+  let sameSite = "unspecified";
+  let expirationDate = 0;
+  let expired = false;
+  let hasMaxAge = false;
+  const nowSec = Date.now() / 1000;
+
+  for (let i = 1; i < parts.length; i++) {
+    const attr = parts[i].trim();
+    if (!attr) continue;
+    const eqIdx = attr.indexOf("=");
+    const attrKey = (eqIdx >= 0 ? attr.slice(0, eqIdx) : attr).trim().toLowerCase();
+    const attrVal = eqIdx >= 0 ? attr.slice(eqIdx + 1).trim() : "";
+    if (attrKey === "domain" && attrVal) {
+      domain = attrVal;
+    } else if (attrKey === "path" && attrVal) {
+      path = attrVal;
+    } else if (attrKey === "secure") {
+      secure = true;
+    } else if (attrKey === "httponly") {
+      httpOnly = true;
+    } else if (attrKey === "samesite") {
+      sameSite = normalizeSameSite(attrVal) || "unspecified";
+    } else if (attrKey === "max-age") {
+      const maxAge = Number(attrVal);
+      if (Number.isFinite(maxAge)) {
+        hasMaxAge = true;
+        if (maxAge <= 0) {
+          expired = true;
+        } else {
+          expirationDate = nowSec + maxAge;
+        }
+      }
+    } else if (attrKey === "expires" && !hasMaxAge) {
+      const ms = Date.parse(attrVal);
+      if (Number.isFinite(ms)) {
+        const expSec = ms / 1000;
+        if (expSec <= nowSec) {
+          expired = true;
+        } else {
+          expirationDate = expSec;
+        }
+      }
+    }
+  }
+
+  const hostOnly = !domain;
+  const norm = normalizeCookieItem(
+    {
+      name,
+      value,
+      domain: domain || reqHost,
+      path,
+      secure: secure || (isHttps && (name.startsWith("__Secure-") || name.startsWith("__Host-"))),
+      httpOnly,
+      sameSite,
+      expirationDate,
+      hostOnly
+    },
+    reqHost,
+    (isHttps ? "https://" : "http://") + reqHost + path
+  );
+  if (!norm) return null;
+  norm.expired = expired;
+  return norm;
+}
+
+function prunePendingInjections(contextId, now) {
+  const queue = pendingInjections[contextId];
+  if (!queue || queue.length === 0) return null;
+  const kept = [];
+  for (let i = 0; i < queue.length; i++) {
+    const entry = queue[i];
+    if (!entry) continue;
+    if (entry.committedAt > 0 && now - entry.committedAt > PENDING_COMMIT_GRACE_MS) {
+      continue;
+    }
+    if (entry.committedAt === 0 && now - entry.createdAt > PENDING_UNCOMMITTED_TTL_MS) {
+      continue;
+    }
+    kept.push(entry);
+  }
+  if (kept.length === 0) {
+    delete pendingInjections[contextId];
+    return null;
+  }
+  pendingInjections[contextId] = kept;
+  return kept;
+}
+
+function hasActivePendingForCookie(queue, reqHost, name) {
+  if (!queue || queue.length === 0) return false;
+  for (let i = 0; i < queue.length; i++) {
+    const entry = queue[i];
+    if (!entry) continue;
+    if (entry.action === "set" && entry.cookie && entry.cookie.name === name) {
+      if (cookieMatchesRequestDomain(entry.cookie, reqHost)) return true;
+    } else if (entry.action === "clear") {
+      if (!entry.targetDomain || cookieDomainMatches(reqHost, entry.targetDomain)) {
+        if (!entry.cookieName || entry.cookieName === name) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function handleBeforeSendHeaders(details) {
+  try {
+    if (!details || !details.url) return {};
+    const urlInfo = extractUrlInfo(details.url);
+    if (!urlInfo) return {};
+    const contextId = resolveContextIdForCookieDetails(details);
+    if (!contextId || contextId === "__private__") return {};
+
+    const now = Date.now();
+    const queue = prunePendingInjections(contextId, now);
+    const headers = Array.isArray(details.requestHeaders) ? details.requestHeaders.slice() : [];
+    const cookiePairs = new Map();
+
+    for (let i = 0; i < headers.length; i++) {
+      const h = headers[i];
+      if (h && h.name && h.name.toLowerCase() === "cookie" && typeof h.value === "string") {
+        const parsed = parseCookieHeaderPairs(h.value);
+        for (const [k, v] of parsed.entries()) {
+          cookiePairs.set(k, v);
+        }
+      }
+    }
+
+    // Observe outgoing cookies (preserving existing metadata)
+    for (const [cname, cval] of cookiePairs.entries()) {
+      if (hasActivePendingForCookie(queue, urlInfo.host, cname)) continue;
+      const existing = findObservedCookieForRequest(contextId, urlInfo.host, cname);
+      if (existing) {
+        if (existing.cookie.value !== cval) {
+          existing.cookie.value = cval;
+          existing.cookie.updatedAt = now;
+          schedulePersistObservedCookies();
+        }
+      } else {
+        const obs = normalizeCookieItem(
+          {
+            name: cname,
+            value: cval,
+            domain: urlInfo.host,
+            path: "/",
+            secure: urlInfo.isHttps && (cname.startsWith("__Secure-") || cname.startsWith("__Host-")),
+            hostOnly: true
+          },
+          urlInfo.host,
+          details.url
+        );
+        if (obs) {
+          upsertObservedCookie(contextId, obs, true);
+        }
+      }
+    }
+
+    // Apply pending injections/clears so the very first HTTP request carries new login state
+    let modified = false;
+    if (queue && queue.length > 0) {
+      for (let i = 0; i < queue.length; i++) {
+        const entry = queue[i];
+        if (entry.action === "set" && entry.cookie) {
+          const c = entry.cookie;
+          if (c.secure && !urlInfo.isHttps) continue;
+          if (!cookieMatchesRequestDomain(c, urlInfo.host)) continue;
+          if (!cookiePathMatches(c.path, urlInfo.path)) continue;
+          cookiePairs.set(c.name, c.value);
+          modified = true;
+        } else if (entry.action === "clear") {
+          if (entry.targetDomain && !cookieDomainMatches(urlInfo.host, entry.targetDomain)) continue;
+          if (entry.cookieName) {
+            if (cookiePairs.delete(entry.cookieName)) modified = true;
+          } else if (cookiePairs.size > 0) {
+            if (!Array.isArray(entry.namesToClear)) entry.namesToClear = [];
+            for (const k of cookiePairs.keys()) {
+              if (entry.namesToClear.indexOf(k) < 0) entry.namesToClear.push(k);
+            }
+            cookiePairs.clear();
+            modified = true;
+          }
+        }
+      }
+    }
+
+    if (!modified) return {};
+
+    const filteredHeaders = headers.filter(
+      (h) => !(h && h.name && h.name.toLowerCase() === "cookie")
+    );
+    if (cookiePairs.size > 0) {
+      const pairs = [];
+      for (const [k, v] of cookiePairs.entries()) {
+        pairs.push(k + "=" + v);
+      }
+      filteredHeaders.push({ name: "Cookie", value: pairs.join("; ") });
+    }
+    return { requestHeaders: filteredHeaders };
+  } catch (e) {
+    return {};
+  }
+}
+
+function handleHeadersReceived(details) {
+  try {
+    if (!details || !details.url) return {};
+    const urlInfo = extractUrlInfo(details.url);
+    if (!urlInfo) return {};
+    const contextId = resolveContextIdForCookieDetails(details);
+    if (!contextId || contextId === "__private__") return {};
+
+    const now = Date.now();
+    const queue = prunePendingInjections(contextId, now);
+    const headers = Array.isArray(details.responseHeaders) ? details.responseHeaders.slice() : [];
+    const serverSetNames = new Set();
+
+    // Observe response Set-Cookie headers
+    for (let i = 0; i < headers.length; i++) {
+      const h = headers[i];
+      if (!h || !h.name || h.name.toLowerCase() !== "set-cookie" || typeof h.value !== "string") {
+        continue;
+      }
+      const lines = h.value.split(/\r?\n/);
+      for (const line of lines) {
+        const parsed = parseSetCookieLine(line, urlInfo.host, urlInfo.isHttps);
+        if (!parsed) continue;
+        if (parsed.expired) {
+          removeObservedCookies(contextId, parsed.domain || urlInfo.host, parsed.name);
+        } else {
+          upsertObservedCookie(contextId, parsed, true);
+          serverSetNames.add(parsed.name);
+        }
+      }
+    }
+
+    if (!queue || queue.length === 0) return {};
+
+    const injectedHeaders = [];
+    for (let i = 0; i < queue.length; i++) {
+      const entry = queue[i];
+      if (entry.action === "set" && entry.cookie) {
+        const c = entry.cookie;
+        if (c.secure && !urlInfo.isHttps) continue;
+        if (!cookieMatchesRequestDomain(c, urlInfo.host)) continue;
+        if (entry.committedAt > 0 && serverSetNames.has(c.name)) continue;
+        injectedHeaders.push({
+          name: "Set-Cookie",
+          value: buildSetCookieHeader(c, urlInfo.host)
+        });
+        if (entry.committedAt === 0) {
+          entry.committedAt = now;
+        }
+      } else if (entry.action === "clear") {
+        if (entry.targetDomain && !cookieDomainMatches(urlInfo.host, entry.targetDomain)) continue;
+        const names = Array.isArray(entry.namesToClear) && entry.namesToClear.length > 0
+          ? entry.namesToClear
+          : (entry.cookieName ? [entry.cookieName] : []);
+        const domCandidates = new Set([""]);
+        if (entry.targetDomain) {
+          domCandidates.add(entry.targetDomain);
+          domCandidates.add("." + entry.targetDomain);
+        }
+        domCandidates.add(urlInfo.host);
+        domCandidates.add("." + urlInfo.host);
+        for (const cname of names) {
+          if (!cname) continue;
+          for (const dom of domCandidates) {
+            const domAttr = dom ? "; Domain=" + dom : "";
+            const secAttr = urlInfo.isHttps ? "; Secure" : "";
+            injectedHeaders.push({
+              name: "Set-Cookie",
+              value: cname + "=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT" + domAttr + secAttr
+            });
+          }
+        }
+        if (entry.committedAt === 0) {
+          entry.committedAt = now;
+        }
+      }
+    }
+
+    if (injectedHeaders.length === 0) return {};
+
+    // Place injected Set-Cookie before server Set-Cookie headers so any fresh server rotation wins
+    const firstSetCookieIdx = headers.findIndex(
+      (h) => h && h.name && h.name.toLowerCase() === "set-cookie"
+    );
+    if (firstSetCookieIdx >= 0) {
+      headers.splice(firstSetCookieIdx, 0, ...injectedHeaders);
+    } else {
+      headers.push(...injectedHeaders);
+    }
+    return { responseHeaders: headers };
+  } catch (e) {
+    return {};
+  }
+}
+
+function enqueuePendingSetCookies(contextId, normalizedCookies) {
+  if (!contextId || !Array.isArray(normalizedCookies) || normalizedCookies.length === 0) return;
+  const now = Date.now();
+  const existing = prunePendingInjections(contextId, now) || [];
+  const incomingNamesByHost = new Set(
+    normalizedCookies.map((c) => (c.hostKey || "") + "::" + c.name)
+  );
+  const filtered = existing.filter((entry) => {
+    if (!entry) return false;
+    if (entry.action === "set" && entry.cookie) {
+      return !incomingNamesByHost.has((entry.cookie.hostKey || "") + "::" + entry.cookie.name);
+    }
+    if (entry.action === "clear") {
+      return !normalizedCookies.some(
+        (c) => !entry.targetDomain || cookieDomainMatches(c.domain || c.hostKey, entry.targetDomain)
+      );
+    }
+    return true;
+  });
+  for (const c of normalizedCookies) {
+    filtered.push({
+      action: "set",
+      cookie: c,
+      createdAt: now,
+      committedAt: 0
+    });
+  }
+  pendingInjections[contextId] = filtered;
+}
+
+function enqueuePendingClearCookies(contextId, targetDomain, namesToClear) {
+  if (!contextId) return;
+  const now = Date.now();
+  const cleanTarget = cleanDomainName(targetDomain);
+  const existing = prunePendingInjections(contextId, now) || [];
+  const filtered = existing.filter((entry) => {
+    if (!entry) return false;
+    if (entry.action === "set" && entry.cookie) {
+      return cleanTarget && !cookieDomainMatches(entry.cookie.domain || entry.cookie.hostKey, cleanTarget);
+    }
+    return true;
+  });
+  filtered.push({
+    action: "clear",
+    targetDomain: cleanTarget,
+    namesToClear: Array.isArray(namesToClear) ? namesToClear.slice() : [],
+    createdAt: now,
+    committedAt: 0
+  });
+  pendingInjections[contextId] = filtered;
+}
+
+async function handleCookiesExport(msg) {
+  const reqId = msg.reqId || "";
+  const contextId = msg.contextId || "veil_default";
+  const targetDomain = msg.domain || "";
+  try {
+    await storageLoadedPromise;
+    const storeId = resolveCookieStoreId(contextId);
+    let apiCookies = null;
+    if (storeId && isCookieStoreIdApiSupported(storeId) && browser.cookies && browser.cookies.getAll) {
+      try {
+        const all = await browser.cookies.getAll({ storeId });
+        apiCookies = [];
+        for (const c of all) {
+          if (!c || !c.name) continue;
+          const norm = normalizeCookieItem(c, c.domain || "", "");
+          if (norm && norm.hostKey) {
+            upsertObservedCookie(contextId, norm, false);
+          }
+          if (targetDomain && !cookieDomainMatches(c.domain, targetDomain)) continue;
+          apiCookies.push({
+            name: c.name,
+            value: c.value || "",
+            domain: c.domain || "",
+            path: c.path || "/",
+            secure: !!c.secure,
+            httpOnly: !!c.httpOnly,
+            sameSite: c.sameSite || "unspecified",
+            expirationDate: typeof c.expirationDate === "number" ? c.expirationDate : 0,
+            hostOnly: !!c.hostOnly,
+            session: !!c.session
+          });
+        }
+      } catch (apiErr) {
+        apiCookies = null;
+      }
+    }
+    if (apiCookies !== null) {
+      return { type: "cookieResult", reqId, ok: true, cookies: apiCookies };
+    }
+    const observed = collectObservedCookiesForExport(contextId, targetDomain);
+    return {
+      type: "cookieResult",
+      reqId,
+      ok: true,
+      cookies: observed,
+      viaObservedStore: true
+    };
   } catch (err) {
-    return { type: "cookieResult", reqId, ok: false, error: String(err && err.message ? err.message : err) };
+    const observed = collectObservedCookiesForExport(contextId, targetDomain);
+    return {
+      type: "cookieResult",
+      reqId,
+      ok: true,
+      cookies: observed,
+      viaObservedStore: true
+    };
   }
 }
 
@@ -334,62 +1144,100 @@ async function handleCookiesImport(msg) {
   const reqId = msg.reqId || "";
   const contextId = msg.contextId || "veil_default";
   const fallbackUrl = msg.url || "";
-  const cookies = Array.isArray(msg.cookies) ? msg.cookies : [];
+  const fallbackDomain = msg.domain || "";
+  const rawCookies = Array.isArray(msg.cookies) ? msg.cookies : [];
   try {
     await storageLoadedPromise;
-    if (!browser.cookies || !browser.cookies.set) {
-      throw new Error("browser.cookies API unavailable");
+    const normalized = [];
+    for (const item of rawCookies) {
+      const norm = normalizeCookieItem(item, fallbackDomain, fallbackUrl);
+      if (norm && (norm.hostKey || (fallbackUrl && (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))))) {
+        normalized.push(norm);
+      }
     }
-    const storeId = resolveCookieStoreId(contextId);
-    if (!storeId) {
+    if (normalized.length === 0) {
       return {
         type: "cookieResult",
         reqId,
         ok: false,
-        unmappedStore: true,
-        contextId,
-        error: "COOKIE_STORE_UNMAPPED"
+        count: 0,
+        importedCount: 0,
+        error: "NO_VALID_COOKIES"
       };
     }
-    let importedCount = 0;
-    for (const item of cookies) {
-      if (!item || !item.name) continue;
-      const rawDom = item.domain ? String(item.domain).trim() : "";
-      const cleanHost = cleanDomainName(rawDom) || cleanDomainName(msg.domain || "");
-      let targetUrl = fallbackUrl;
-      if (cleanHost) {
-        const scheme = item.secure ? "https://" : "http://";
-        const path = item.path && String(item.path).startsWith("/") ? String(item.path) : "/";
-        targetUrl = scheme + cleanHost + path;
+
+    const storeId = resolveCookieStoreId(contextId);
+    let apiImportedCount = 0;
+    let apiFailed = false;
+
+    if (storeId && isCookieStoreIdApiSupported(storeId) && browser.cookies && browser.cookies.set) {
+      for (const norm of normalized) {
+        const cleanHost = norm.hostKey;
+        let targetUrl = fallbackUrl;
+        if (cleanHost) {
+          const scheme = norm.secure ? "https://" : "http://";
+          targetUrl = scheme + cleanHost + (norm.path || "/");
+        }
+        if (!targetUrl || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
+          continue;
+        }
+        const details = {
+          url: targetUrl,
+          name: norm.name,
+          value: norm.value,
+          path: norm.path || "/",
+          secure: !!norm.secure,
+          httpOnly: !!norm.httpOnly,
+          storeId
+        };
+        if (!norm.isHostPrefix && !norm.hostOnly && norm.domainAttr) {
+          details.domain = norm.domainAttr;
+        }
+        if (norm.sameSite && norm.sameSite !== "unspecified") {
+          details.sameSite = norm.sameSite;
+        }
+        if (norm.expirationDate > 0) {
+          details.expirationDate = norm.expirationDate;
+        }
+        try {
+          const setRes = await browser.cookies.set(details);
+          if (setRes) apiImportedCount++;
+        } catch (apiErr) {
+          apiFailed = true;
+          break;
+        }
       }
-      if (!targetUrl || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
-        continue;
-      }
-      const details = {
-        url: targetUrl,
-        name: String(item.name),
-        value: item.value != null ? String(item.value) : "",
-        path: item.path ? String(item.path) : "/",
-        secure: !!item.secure,
-        httpOnly: !!item.httpOnly,
-        storeId
-      };
-      if (rawDom && rawDom.startsWith(".")) {
-        details.domain = rawDom;
-      } else if (rawDom && !item.hostOnly) {
-        details.domain = cleanHost;
-      }
-      const sameSite = normalizeSameSite(item.sameSite);
-      if (sameSite) {
-        details.sameSite = sameSite;
-      }
-      if (typeof item.expirationDate === "number" && Number.isFinite(item.expirationDate) && item.expirationDate > 0) {
-        details.expirationDate = item.expirationDate;
-      }
-      const setRes = await browser.cookies.set(details);
-      if (setRes) importedCount++;
+    } else {
+      apiFailed = true;
     }
-    return { type: "cookieResult", reqId, ok: true, importedCount };
+
+    // Always mirror into observedCookiesByContext so preview/export is immediate and complete
+    for (const norm of normalized) {
+      upsertObservedCookie(contextId, norm, false);
+    }
+    persistObservedCookiesImmediate();
+
+    if (!apiFailed && apiImportedCount > 0) {
+      return {
+        type: "cookieResult",
+        reqId,
+        ok: true,
+        count: apiImportedCount,
+        importedCount: apiImportedCount
+      };
+    }
+
+    // Dual-channel native HTTP injection fallback (bypasses GeckoView "Invalid cookie store id")
+    enqueuePendingSetCookies(contextId, normalized);
+    return {
+      type: "cookieResult",
+      reqId,
+      ok: true,
+      count: normalized.length,
+      importedCount: normalized.length,
+      viaHeaderInjection: true,
+      needsReload: true
+    };
   } catch (err) {
     return { type: "cookieResult", reqId, ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -401,30 +1249,52 @@ async function handleCookiesClear(msg) {
   const targetDomain = msg.domain || "";
   try {
     await storageLoadedPromise;
-    if (!browser.cookies || !browser.cookies.getAll || !browser.cookies.remove) {
-      throw new Error("browser.cookies API unavailable");
-    }
+    const observedBefore = collectObservedCookiesForExport(contextId, targetDomain);
+    const namesToClear = Array.from(new Set(observedBefore.map((c) => c.name).filter(Boolean)));
+    const observedRemoved = removeObservedCookies(contextId, targetDomain, null);
+    persistObservedCookiesImmediate();
+
     const storeId = resolveCookieStoreId(contextId);
-    if (!storeId) {
-      return { type: "cookieResult", reqId, ok: true, removedCount: 0 };
+    let apiRemovedCount = 0;
+    let apiUsed = false;
+
+    if (storeId && isCookieStoreIdApiSupported(storeId) && browser.cookies && browser.cookies.getAll && browser.cookies.remove) {
+      try {
+        const all = await browser.cookies.getAll({ storeId });
+        apiUsed = true;
+        for (const c of all) {
+          if (!c || !c.name) continue;
+          if (targetDomain && !cookieDomainMatches(c.domain, targetDomain)) continue;
+          const host = cleanDomainName(c.domain);
+          if (!host) continue;
+          const scheme = c.secure ? "https://" : "http://";
+          const path = c.path && c.path.startsWith("/") ? c.path : "/";
+          await browser.cookies.remove({
+            url: scheme + host + path,
+            name: c.name,
+            storeId
+          });
+          apiRemovedCount++;
+        }
+      } catch (apiErr) {
+        apiUsed = false;
+      }
     }
-    const all = await browser.cookies.getAll({ storeId });
-    let removedCount = 0;
-    for (const c of all) {
-      if (!c || !c.name) continue;
-      if (targetDomain && !cookieDomainMatches(c.domain, targetDomain)) continue;
-      const host = cleanDomainName(c.domain);
-      if (!host) continue;
-      const scheme = c.secure ? "https://" : "http://";
-      const path = c.path && c.path.startsWith("/") ? c.path : "/";
-      await browser.cookies.remove({
-        url: scheme + host + path,
-        name: c.name,
-        storeId
-      });
-      removedCount++;
+
+    if (apiUsed) {
+      const totalRemoved = Math.max(apiRemovedCount, observedRemoved);
+      return { type: "cookieResult", reqId, ok: true, count: totalRemoved, removedCount: totalRemoved };
     }
-    return { type: "cookieResult", reqId, ok: true, removedCount };
+
+    enqueuePendingClearCookies(contextId, targetDomain, namesToClear);
+    return {
+      type: "cookieResult",
+      reqId,
+      ok: true,
+      count: observedRemoved,
+      removedCount: observedRemoved,
+      viaHeaderInjection: true
+    };
   } catch (err) {
     return { type: "cookieResult", reqId, ok: false, error: String(err && err.message ? err.message : err) };
   }
@@ -515,6 +1385,16 @@ function handleTabCreated(tab) {
       if (matchIdx >= 0) {
         pendingContexts.splice(matchIdx, 1);
       }
+      return;
+    }
+    const suffix = storeId.slice("firefox-container-".length);
+    if (suffix && !/^\d+$/.test(suffix) && suffix.startsWith("veil_")) {
+      tabIdToContext[tab.id] = suffix;
+      const matchIdx = pendingContexts.findIndex((p) => p && p.contextId === suffix);
+      if (matchIdx >= 0) {
+        pendingContexts.splice(matchIdx, 1);
+      }
+      bindContextCookieStore(suffix, storeId);
       return;
     }
     if (pendingContexts.length > 0) {
@@ -614,6 +1494,22 @@ if (browser.webRequest && browser.webRequest.onAuthRequired) {
   );
 }
 
+if (browser.webRequest && browser.webRequest.onBeforeSendHeaders) {
+  browser.webRequest.onBeforeSendHeaders.addListener(
+    handleBeforeSendHeaders,
+    { urls: ["<all_urls>"] },
+    ["blocking", "requestHeaders"]
+  );
+}
+
+if (browser.webRequest && browser.webRequest.onHeadersReceived) {
+  browser.webRequest.onHeadersReceived.addListener(
+    handleHeadersReceived,
+    { urls: ["<all_urls>"] },
+    ["blocking", "responseHeaders"]
+  );
+}
+
 connectNativePort();
 
 if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
@@ -622,13 +1518,22 @@ if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
     handleTabCreated,
     resolveRawSpec,
     resolveProxyDecision,
+    handleCookiesImport,
+    handleCookiesExport,
+    handleCookiesClear,
+    handleBeforeSendHeaders,
+    handleHeadersReceived,
+    normalizeCookieItem,
+    buildSetCookieHeader,
     getState: () => ({
       containerProxies,
       cookieStoreToContext,
       contextToCookieStore,
       tabIdToContext,
       pendingContexts,
-      routesSynced
+      routesSynced,
+      observedCookiesByContext,
+      pendingInjections
     })
   };
 }

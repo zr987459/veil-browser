@@ -295,7 +295,7 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
 
         // Fetch full-scope GeckoView cookies (including HttpOnly) asynchronously
         VeilGeckoRuntime geckoRuntime = mController.getGeckoRuntime();
-        if (geckoRuntime != null && !baseHost.isEmpty()) {
+        if (geckoRuntime != null) {
             geckoRuntime.exportCookiesAsync(cid, baseHost, new VeilGeckoRuntime.CookieExportCallback() {
                 @Override
                 public void onComplete(boolean ok, List<VeilCookieManager.CookieEntry> cookies, String error) {
@@ -414,11 +414,12 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
             new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (currentUrl.isEmpty() || entries.isEmpty()) {
+                    String snapHost = !baseHost.isEmpty() ? baseHost : extractPrimaryDomain(entries, "");
+                    if (entries.isEmpty() || snapHost.isEmpty()) {
                         AcidFeedback.warn(ctx, AcidLocale.tr("当前网页无可用 Cookie 可保存"));
                         return;
                     }
-                    promptSaveSnapshotDialog(ctx, dark, cookieMgr, cid, baseHost, entries, isHttps);
+                    promptSaveSnapshotDialog(ctx, dark, cookieMgr, cid, snapHost, entries, isHttps || currentUrl.isEmpty());
                 }
             }
         );
@@ -484,18 +485,38 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
                                 VeilGeckoRuntime rt = mController != null ? mController.getGeckoRuntime() : null;
                                 List<VeilCookieManager.CookieEntry> snapEntries =
                                     VeilCookieManager.parseImportedCookies(snap.cookiesJson, snap.host);
+                                if (snapEntries.isEmpty()) {
+                                    snapEntries = VeilCookieManager.parseImportedCookies(snap.cookieHeader, snap.host);
+                                }
+                                final String targetUrl = !currentUrl.isEmpty()
+                                    ? currentUrl
+                                    : (!snap.host.isEmpty() ? ("https://" + snap.host + "/") : "");
                                 if (rt != null && !snapEntries.isEmpty()) {
-                                    rt.importCookiesAsync(cid, currentUrl, snap.host, snapEntries,
+                                    rt.importCookiesAsync(cid, targetUrl, snap.host, snapEntries,
                                         new VeilGeckoRuntime.CookieOpCallback() {
                                             @Override
                                             public void onComplete(boolean ok, int count, String error) {
-                                                reloadActiveTabIfMatchingContainer(cid);
-                                                AcidFeedback.ok(ctx, AcidLocale.tr("已还原 ") + count + AcidLocale.tr(" 条 Cookie"));
-                                                refreshActivePage();
+                                                if (ok) {
+                                                    if (mController != null) {
+                                                        mController.notifyCookieInjectionCompleted(
+                                                            cid, !targetUrl.isEmpty() ? targetUrl : snap.host
+                                                        );
+                                                    }
+                                                    reloadOrNavigateForInjectedContainer(cid, targetUrl);
+                                                    AcidFeedback.ok(ctx, AcidLocale.tr("已还原 ") + count + AcidLocale.tr(" 条 Cookie 到当前容器，正在刷新登录..."));
+                                                    refreshActivePage();
+                                                } else {
+                                                    AcidFeedback.error(ctx, error != null ? error : AcidLocale.tr("Cookie 还原失败"));
+                                                }
                                             }
                                         });
                                 } else if (res.ok) {
-                                    reloadActiveTabIfMatchingContainer(cid);
+                                    if (mController != null) {
+                                        mController.notifyCookieInjectionCompleted(
+                                            cid, !targetUrl.isEmpty() ? targetUrl : snap.host
+                                        );
+                                    }
+                                    reloadOrNavigateForInjectedContainer(cid, targetUrl);
                                     AcidFeedback.ok(ctx, AcidLocale.tr(res.message));
                                     refreshActivePage();
                                 } else {
@@ -878,19 +899,25 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
                         AcidFeedback.error(ctx, AcidLocale.tr("未识别到有效的 Cookie 格式"));
                         return false;
                     }
-                    VeilCookieManager.importCookiesToContainer(containerId, currentUrl, parsed);
+                    final String targetHost = extractPrimaryDomain(parsed, rawHost);
+                    final String targetUrl = !currentUrl.isEmpty()
+                        ? currentUrl
+                        : (!targetHost.isEmpty() ? ("https://" + targetHost + "/") : "");
+                    VeilCookieManager.importCookiesToContainer(containerId, targetUrl, parsed);
                     VeilGeckoRuntime rt = mController != null ? mController.getGeckoRuntime() : null;
                     if (rt != null) {
-                        rt.importCookiesAsync(containerId, currentUrl, rawHost, parsed,
+                        rt.importCookiesAsync(containerId, targetUrl, targetHost, parsed,
                             new VeilGeckoRuntime.CookieOpCallback() {
                                 @Override
                                 public void onComplete(boolean ok, int count, String error) {
                                     if (ok) {
-                                        if (mController != null && mController.getContainerManager() != null && !currentUrl.isEmpty()) {
-                                            mController.getContainerManager().recordKnownSiteHost(containerId, currentUrl);
+                                        if (mController != null) {
+                                            mController.notifyCookieInjectionCompleted(
+                                                containerId, !targetUrl.isEmpty() ? targetUrl : targetHost
+                                            );
                                         }
-                                        reloadActiveTabIfMatchingContainer(containerId);
-                                        AcidFeedback.ok(ctx, AcidLocale.tr("已注入 ") + count + AcidLocale.tr(" 条 Cookie"));
+                                        reloadOrNavigateForInjectedContainer(containerId, targetUrl);
+                                        AcidFeedback.ok(ctx, AcidLocale.tr("已注入 ") + count + AcidLocale.tr(" 条 Cookie 到当前容器，正在刷新登录..."));
                                         refreshActivePage();
                                     } else {
                                         AcidFeedback.error(ctx, error != null ? error : AcidLocale.tr("Cookie 注入失败"));
@@ -899,11 +926,13 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
                             });
                         return true;
                     }
-                    if (mController != null && mController.getContainerManager() != null) {
-                        mController.getContainerManager().recordKnownSiteHost(containerId, currentUrl);
+                    if (mController != null) {
+                        mController.notifyCookieInjectionCompleted(
+                            containerId, !targetUrl.isEmpty() ? targetUrl : targetHost
+                        );
                     }
-                    reloadActiveTabIfMatchingContainer(containerId);
-                    AcidFeedback.ok(ctx, AcidLocale.tr("已注入 ") + parsed.size() + AcidLocale.tr(" 条 Cookie"));
+                    reloadOrNavigateForInjectedContainer(containerId, targetUrl);
+                    AcidFeedback.ok(ctx, AcidLocale.tr("已注入 ") + parsed.size() + AcidLocale.tr(" 条 Cookie 到当前容器，正在刷新登录..."));
                     refreshActivePage();
                     return true;
                 }
@@ -984,6 +1013,66 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
             } catch (Throwable ignored) {}
         }
         return s;
+    }
+
+    private static String extractPrimaryDomain(List<VeilCookieManager.CookieEntry> entries, String fallbackHost) {
+        if (fallbackHost != null && !fallbackHost.trim().isEmpty()) {
+            String clean = fallbackHost.trim().toLowerCase(Locale.ROOT);
+            while (clean.startsWith(".")) clean = clean.substring(1);
+            if (!clean.isEmpty()) return clean;
+        }
+        if (entries != null) {
+            for (VeilCookieManager.CookieEntry e : entries) {
+                if (e == null || e.domain == null) continue;
+                String d = e.domain.trim().toLowerCase(Locale.ROOT);
+                while (d.startsWith(".")) d = d.substring(1);
+                if (!d.isEmpty()) return d;
+            }
+        }
+        return "";
+    }
+
+    private boolean isBlankOrHomeTab(BrowserController.TabSession tab) {
+        if (tab == null || tab.url == null) return true;
+        String u = tab.url.trim();
+        if (u.isEmpty() || "about:blank".equalsIgnoreCase(u) || "acid://home".equalsIgnoreCase(u)) {
+            return true;
+        }
+        if (mController != null && mController.isHomeUrl(u)) {
+            return true;
+        }
+        return VeilCookieManager.extractRawHost(u).isEmpty();
+    }
+
+    private void reloadOrNavigateForInjectedContainer(String containerId, String fallbackNavUrl) {
+        if (mController == null) return;
+        String normCid = VeilContainerManager.normalizeContainerId(containerId);
+        BrowserController.TabSession active = mController.getActiveTab();
+        if (active != null && normCid.equals(active.containerId)) {
+            if (!isBlankOrHomeTab(active)) {
+                mController.reloadActiveTab();
+            } else if (fallbackNavUrl != null && !fallbackNavUrl.trim().isEmpty()) {
+                mController.loadUrl(fallbackNavUrl);
+            }
+            return;
+        }
+        List<BrowserController.TabSession> tabs = mController.getTabs();
+        if (tabs != null) {
+            for (BrowserController.TabSession t : tabs) {
+                if (t != null && normCid.equals(t.containerId)) {
+                    mController.switchToTab(t.id);
+                    if (!isBlankOrHomeTab(t)) {
+                        mController.reloadActiveTab();
+                    } else if (fallbackNavUrl != null && !fallbackNavUrl.trim().isEmpty()) {
+                        mController.loadUrl(fallbackNavUrl);
+                    }
+                    return;
+                }
+            }
+        }
+        if (fallbackNavUrl != null && !fallbackNavUrl.trim().isEmpty()) {
+            mController.openNewTabInContainer(fallbackNavUrl, normCid, true);
+        }
     }
 
     private void reloadActiveTabIfMatchingContainer(String containerId) {
