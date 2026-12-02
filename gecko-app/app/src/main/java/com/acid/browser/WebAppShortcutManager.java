@@ -75,14 +75,14 @@ public final class WebAppShortcutManager {
     private static final String ACTION_INSTALL_SHORTCUT = "com.android.launcher.action.INSTALL_SHORTCUT";
 
     private static final int[] MONOGRAM_PALETTE = {
-        Color.parseColor("#2563EB"),
-        Color.parseColor("#0D9488"),
-        Color.parseColor("#4F46E5"),
-        Color.parseColor("#DB2777"),
-        Color.parseColor("#D97706"),
-        Color.parseColor("#059669"),
-        Color.parseColor("#7C3AED"),
-        Color.parseColor("#E11D48")
+        0xFF2563EB,
+        0xFF0D9488,
+        0xFF4F46E5,
+        0xFFDB2777,
+        0xFFD97706,
+        0xFF059669,
+        0xFF7C3AED,
+        0xFFE11D48
     };
 
     private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool();
