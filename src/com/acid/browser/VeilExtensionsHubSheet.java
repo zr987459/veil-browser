@@ -749,6 +749,7 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
             en ? "Store URL or 32-char Extension ID" : "商店详情链接或 32 位扩展 ID",
             "",
             "https://chromewebstore.google.com/detail/.../...",
+            android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI,
             en ? "Download" : "下载解析",
             en ? "Please paste a valid store URL or 32-char ID" : "请输入商店链接或 32 位扩展 ID",
             new AcidDialogs.InputSubmitListener() {
@@ -868,7 +869,7 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
 
         TextView tvName = new TextView(ctx);
         tvName.setText(m.name + " v" + m.version);
-        tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_TITLE);
+        tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_DIALOG_TITLE);
         tvName.setTypeface(Typeface.DEFAULT_BOLD);
         tvName.setTextColor(AcidTheme.text(mIsDarkMode));
         titleCol.addView(tvName);

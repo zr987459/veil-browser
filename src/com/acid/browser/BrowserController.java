@@ -2136,7 +2136,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         }
                         return interceptFaviconRequest(u);
                     }
-                    if (mExtensionRuntime != null && VeilExtensionRuntime.EXT_LOCAL_HOST.equalsIgnoreCase(u.getHost())) {
+                    if (mExtensionRuntime != null && VeilExtensionRuntime.EXT_HOST.equalsIgnoreCase(u.getHost())) {
                         return mExtensionRuntime.interceptExtensionRequest(u);
                     }
                     WebResourceResponse resp = AdBlockManager.getInstance(mContext).shouldIntercept(u);
@@ -2161,7 +2161,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         }
                         return interceptFaviconRequest(u);
                     }
-                    if (mExtensionRuntime != null && VeilExtensionRuntime.EXT_LOCAL_HOST.equalsIgnoreCase(u.getHost())) {
+                    if (mExtensionRuntime != null && VeilExtensionRuntime.EXT_HOST.equalsIgnoreCase(u.getHost())) {
                         return mExtensionRuntime.interceptExtensionRequest(u);
                     }
                     WebResourceResponse resp = AdBlockManager.getInstance(mContext).shouldIntercept(u);

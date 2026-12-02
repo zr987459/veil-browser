@@ -94,7 +94,7 @@ public final class VeilExtensionPopupDialog {
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(AcidTheme.surface(isDarkMode));
+        bg.setColor(AcidTheme.sheetBg(isDarkMode));
         float r = AcidTheme.dp(context, 18);
         bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
         root.setBackground(bg);
@@ -116,7 +116,7 @@ public final class VeilExtensionPopupDialog {
 
         TextView tvTitle = new TextView(context);
         tvTitle.setText(rec.name);
-        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_TITLE);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_DIALOG_TITLE);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
         tvTitle.setTextColor(AcidTheme.text(isDarkMode));
         tvTitle.setSingleLine(true);
@@ -290,7 +290,7 @@ public final class VeilExtensionPopupDialog {
 
         TextView tvName = new TextView(context);
         tvName.setText(rec.name + " v" + rec.version);
-        tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_TITLE);
+        tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_DIALOG_TITLE);
         tvName.setTypeface(Typeface.DEFAULT_BOLD);
         tvName.setTextColor(AcidTheme.text(isDarkMode));
         metaCol.addView(tvName);

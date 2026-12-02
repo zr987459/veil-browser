@@ -836,7 +836,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
                 @Override
                 public String getCurrentContainerId() {
-                    return mController.getActiveContainerId();
+                    VeilContainerManager.Container c = mController.getActiveContainer();
+                    return c != null ? c.id : VeilContainerManager.DEFAULT_CONTAINER_ID;
                 }
 
                 @Override
@@ -4005,7 +4006,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
     private void styleFindInPageBar() {
         if (mFindInPageBar == null) return;
-        mFindInPageBar.setBackgroundColor(AcidTheme.surface(mIsDarkMode));
+        mFindInPageBar.setBackgroundColor(AcidTheme.bar(mIsDarkMode));
         if (mFindInPageInput != null) {
             mFindInPageInput.setTextColor(AcidTheme.text(mIsDarkMode));
             mFindInPageInput.setHintTextColor(AcidTheme.muted(mIsDarkMode));
