@@ -48,6 +48,7 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
 
     private String mProbeProgressText = "";
     private boolean mProbeCancelledOrDone = false;
+    private boolean mFetchingSubscription = false;
 
     private LinearLayout mNodeListHost = null;
 
@@ -276,9 +277,12 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
 
                         LinearLayout subActions = new LinearLayout(ctx);
                         subActions.setOrientation(LinearLayout.HORIZONTAL);
+                        final int livePort = mController.getLiveLocalProxyPort();
                         if (!selSub.url.isEmpty()) {
                             TextView btnRefresh = buildActionBtn(
-                                ctx, dark, AcidLocale.tr("刷新订阅"), accentColor, false,
+                                ctx, dark,
+                                AcidLocale.tr(mFetchingSubscription ? "正在拉取..." : "刷新订阅"),
+                                accentColor, false,
                                 new View.OnClickListener() {
                                     @Override
                                     public void onClick(View v) {
@@ -286,14 +290,15 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                                     }
                                 }
                             );
+                            btnRefresh.setEnabled(!mFetchingSubscription);
                             subActions.addView(btnRefresh, new LinearLayout.LayoutParams(
                                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                             ));
-                            if (mController.getProxyManager() != null
-                                && !mController.getProxyManager().isDirect()
-                                && mController.getProxyManager().getActiveLocalPort() > 0) {
+                            if (livePort > 0) {
                                 TextView btnProxyRefresh = buildActionBtn(
-                                    ctx, dark, AcidLocale.tr("代理刷新"), accentColor, false,
+                                    ctx, dark,
+                                    AcidLocale.tr(mFetchingSubscription ? "正在拉取..." : "代理刷新"),
+                                    accentColor, false,
                                     new View.OnClickListener() {
                                         @Override
                                         public void onClick(View v) {
@@ -301,6 +306,7 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                                         }
                                     }
                                 );
+                                btnProxyRefresh.setEnabled(!mFetchingSubscription);
                                 LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
                                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                                 );
@@ -641,6 +647,16 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
             return;
         }
         if (mController == null) return;
+        if (!node.isDirectTunnelSupported()) {
+            if (node.clashYamlBlock == null || node.clashYamlBlock.trim().isEmpty()) {
+                AcidFeedback.error(ctx, AcidLocale.tr("节点配置不完整，无法启用"));
+                return;
+            }
+            if (mController.getMihomoEngine() == null || !mController.getMihomoEngine().isBinaryAvailable()) {
+                AcidFeedback.error(ctx, AcidLocale.tr("Mihomo 内核不可用，无法启用该协议节点"));
+                return;
+            }
+        }
         VeilContainerManager.Container activeC = mController.getActiveContainer();
         if (activeC == null) return;
         mController.updateContainerAndSync(
@@ -722,30 +738,45 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
         boolean viaActiveProxy
     ) {
         if (sub == null || mController == null || mController.getSubscriptionManager() == null) return;
-        int proxyPort = 0;
-        if (viaActiveProxy && mController.getProxyManager() != null && !mController.getProxyManager().isDirect()) {
-            proxyPort = mController.getProxyManager().getActiveLocalPort();
-        }
+        if (mFetchingSubscription) return;
+        int livePort = mController.getLiveLocalProxyPort();
+        int primaryPort = viaActiveProxy ? livePort : 0;
+        int fallbackPort = viaActiveProxy ? 0 : livePort;
+
+        mFetchingSubscription = true;
         mProbeCancelledOrDone = false;
         mProbeProgressText = AcidLocale.tr("正在拉取订阅: ") + sub.name + " ...";
         refreshActivePage();
-        mController.getSubscriptionManager().fetchSubscriptionAsync(
-            sub.id, sub.name, sub.url, proxyPort,
-            new VeilProxySubscriptionManager.FetchCallback() {
-                @Override
-                public void onComplete(VeilProxySubscriptionManager.FetchResult result) {
-                    mProbeCancelledOrDone = true;
-                    if (result.ok) {
-                        mProbeProgressText = AcidLocale.tr("订阅已更新: ") + result.nodeCount + AcidLocale.tr(" 个节点");
-                        AcidFeedback.info(getContext(), mProbeProgressText);
-                    } else {
-                        mProbeProgressText = result.error;
-                        AcidFeedback.error(getContext(), result.error);
+        try {
+            mController.getSubscriptionManager().fetchSubscriptionAsync(
+                sub.id, sub.name, sub.url, primaryPort, fallbackPort,
+                new VeilProxySubscriptionManager.FetchCallback() {
+                    @Override
+                    public void onComplete(VeilProxySubscriptionManager.FetchResult result) {
+                        try {
+                            mProbeCancelledOrDone = true;
+                            if (result != null && result.ok) {
+                                mProbeProgressText = AcidLocale.tr("订阅已更新: ")
+                                    + result.nodeCount + AcidLocale.tr(" 个节点");
+                                AcidFeedback.info(getContext(), mProbeProgressText);
+                            } else {
+                                mProbeProgressText = result != null ? result.error : AcidLocale.tr("订阅更新失败");
+                                AcidFeedback.error(getContext(), mProbeProgressText);
+                            }
+                        } finally {
+                            mFetchingSubscription = false;
+                            refreshActivePage();
+                        }
                     }
-                    refreshActivePage();
                 }
-            }
-        );
+            );
+        } catch (Throwable t) {
+            mFetchingSubscription = false;
+            mProbeCancelledOrDone = true;
+            mProbeProgressText = AcidLocale.tr("订阅更新失败: ") + t.getMessage();
+            AcidFeedback.error(getContext(), mProbeProgressText);
+            refreshActivePage();
+        }
     }
 
     private void confirmDeleteSubscription(final VeilProxySubscriptionManager.Subscription sub) {
@@ -835,10 +866,7 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                     ));
                     urlCard.addView(etUrl);
 
-                    boolean hasActiveProxy = mController != null
-                        && mController.getProxyManager() != null
-                        && !mController.getProxyManager().isDirect()
-                        && mController.getProxyManager().getActiveLocalPort() > 0;
+                    boolean hasActiveProxy = mController != null && mController.getLiveLocalProxyPort() > 0;
                     if (hasActiveProxy) {
                         LinearLayout swWrap = new LinearLayout(ctx);
                         swWrap.setOrientation(LinearLayout.VERTICAL);
@@ -848,8 +876,8 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                             dark,
                             AcidIcons.ICON_PROXY_SUB,
                             accentColor,
-                            "通过当前容器代理拉取订阅",
-                            "适用于被屏蔽或需代理访问的机场订阅链接",
+                            "优先通过活跃代理拉取订阅",
+                            "适用于被屏蔽或需代理访问的机场订阅链接（失败自动回退直连）",
                             useProxyFetch[0],
                             new AcidWidgets.OnToggleListener() {
                                 @Override
@@ -866,11 +894,17 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                     btnWrap.setOrientation(LinearLayout.HORIZONTAL);
                     btnWrap.setPadding(0, AcidTheme.dp(ctx, 8), 0, AcidTheme.dp(ctx, 6));
                     final TextView btnFetch = buildActionBtn(
-                        ctx, dark, AcidLocale.tr("拉取并解析节点"), accentColor, true, null
+                        ctx, dark,
+                        AcidLocale.tr(mFetchingSubscription ? "正在拉取订阅..." : "拉取并解析节点"),
+                        accentColor, true, null
                     );
+                    btnFetch.setEnabled(!mFetchingSubscription);
                     btnFetch.setOnClickListener(new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
+                            if (mFetchingSubscription || mController == null || mController.getSubscriptionManager() == null) {
+                                return;
+                            }
                             draftName[0] = etName.getText() != null ? etName.getText().toString().trim() : "";
                             draftUrl[0] = etUrl.getText() != null ? etUrl.getText().toString().trim() : "";
                             if (draftUrl[0].isEmpty()) {
@@ -878,27 +912,40 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                                 return;
                             }
                             AcidTheme.hideKeyboard(VeilProxySubscriptionSheet.this);
+                            mFetchingSubscription = true;
                             btnFetch.setEnabled(false);
                             btnFetch.setText(AcidLocale.tr("正在拉取订阅..."));
-                            int proxyPort = (useProxyFetch[0] && mController.getProxyManager() != null)
-                                ? mController.getProxyManager().getActiveLocalPort() : 0;
-                            mController.getSubscriptionManager().fetchSubscriptionAsync(
-                                null, draftName[0], draftUrl[0], proxyPort,
-                                new VeilProxySubscriptionManager.FetchCallback() {
-                                    @Override
-                                    public void onComplete(VeilProxySubscriptionManager.FetchResult result) {
-                                        btnFetch.setEnabled(true);
-                                        btnFetch.setText(AcidLocale.tr("拉取并解析节点"));
-                                        if (result.ok) {
-                                            mSelectedSubId = result.subscription != null ? result.subscription.id : "";
-                                            AcidFeedback.info(ctx, AcidLocale.tr("成功导入 ") + result.nodeCount + AcidLocale.tr(" 个节点"));
-                                            popPage();
-                                        } else {
-                                            AcidFeedback.error(ctx, result.error);
+                            int livePort = mController.getLiveLocalProxyPort();
+                            int primaryPort = useProxyFetch[0] ? livePort : 0;
+                            int fallbackPort = useProxyFetch[0] ? 0 : livePort;
+                            try {
+                                mController.getSubscriptionManager().fetchSubscriptionAsync(
+                                    null, draftName[0], draftUrl[0], primaryPort, fallbackPort,
+                                    new VeilProxySubscriptionManager.FetchCallback() {
+                                        @Override
+                                        public void onComplete(VeilProxySubscriptionManager.FetchResult result) {
+                                            try {
+                                                if (result != null && result.ok) {
+                                                    mSelectedSubId = result.subscription != null ? result.subscription.id : "";
+                                                    AcidFeedback.info(ctx, AcidLocale.tr("成功导入 ") + result.nodeCount + AcidLocale.tr(" 个节点"));
+                                                    popPage();
+                                                } else {
+                                                    AcidFeedback.error(ctx, result != null ? result.error : AcidLocale.tr("拉取订阅失败"));
+                                                }
+                                            } finally {
+                                                mFetchingSubscription = false;
+                                                btnFetch.setEnabled(true);
+                                                btnFetch.setText(AcidLocale.tr("拉取并解析节点"));
+                                            }
                                         }
                                     }
-                                }
-                            );
+                                );
+                            } catch (Throwable t) {
+                                mFetchingSubscription = false;
+                                btnFetch.setEnabled(true);
+                                btnFetch.setText(AcidLocale.tr("拉取并解析节点"));
+                                AcidFeedback.error(ctx, AcidLocale.tr("拉取订阅失败: ") + t.getMessage());
+                            }
                         }
                     });
                     btnWrap.addView(btnFetch, new LinearLayout.LayoutParams(

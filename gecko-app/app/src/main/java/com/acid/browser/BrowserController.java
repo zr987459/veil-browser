@@ -378,7 +378,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         mUserscriptManager.setProxyPortProvider(new UserscriptHttpHandler.ProxyPortProvider() {
             @Override
             public int getActiveLocalProxyPort() {
-                return (mProxyManager != null && !mProxyManager.isDirect()) ? mProxyManager.getActiveLocalPort() : 0;
+                return getLiveLocalProxyPort();
             }
         });
         mExtensionManager = new VeilExtensionManager(context);
@@ -700,13 +700,48 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return mGeckoView;
     }
 
+    public int getLiveLocalProxyPort() {
+        VeilContainerManager.Container activeC = getActiveContainer();
+        String activeCid = activeC != null ? activeC.id : null;
+        if (mGeckoRuntime != null) {
+            int p = mGeckoRuntime.getAnyResolvedLocalMixedPort(activeCid);
+            if (p > 0) return p;
+        }
+        if (mMihomoEngine != null) {
+            if (mMihomoEngine.isMultiContainerRunning()) {
+                java.util.Map<String, Integer> ports = mMihomoEngine.getMultiContainerPorts();
+                if (activeCid != null) {
+                    Integer p = ports.get(activeCid);
+                    if (p != null && p > 0) return p;
+                }
+                for (Integer p : ports.values()) {
+                    if (p != null && p > 0) return p;
+                }
+            }
+            if (mMihomoEngine.isActiveRunning() && mMihomoEngine.getActivePort() > 0) {
+                return mMihomoEngine.getActivePort();
+            }
+        }
+        return (mProxyManager != null && !mProxyManager.isDirect()) ? mProxyManager.getActiveLocalPort() : 0;
+    }
+
     public void syncGeckoProxyRoutesAsync() {
         syncGeckoProxyRoutesAsync(null);
     }
 
-    public void syncGeckoProxyRoutesAsync(Runnable onSynced) {
+    public void syncGeckoProxyRoutesAsync(final Runnable onSynced) {
         if (mGeckoRuntime != null) {
-            mGeckoRuntime.syncProxyRoutesAsync(mContainerManager, mSubscriptionManager, mMihomoEngine, onSynced);
+            mGeckoRuntime.syncProxyRoutesAsync(mContainerManager, mSubscriptionManager, mMihomoEngine, new Runnable() {
+                @Override
+                public void run() {
+                    if (mProxyManager != null && mProxyManager.isGeckoBypassMode()) {
+                        VeilContainerManager.Container activeC = getActiveContainer();
+                        int port = activeC != null ? mGeckoRuntime.getResolvedLocalMixedPort(activeC.id) : 0;
+                        mProxyManager.syncMetadataForGeckoContainer(activeC, mTabs, port);
+                    }
+                    if (onSynced != null) onSynced.run();
+                }
+            });
         } else if (onSynced != null) {
             onSynced.run();
         }
@@ -4337,8 +4372,25 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         };
 
         if (mGeckoRuntime != null) {
-            mGeckoRuntime.syncProxyRoutesAsync(mContainerManager, mSubscriptionManager, mMihomoEngine,
-                (activeMatches && active != null && active.usingGecko) ? afterProxy : null);
+            mGeckoRuntime.syncProxyRoutesAsync(mContainerManager, mSubscriptionManager, mMihomoEngine, new Runnable() {
+                @Override
+                public void run() {
+                    if (mProxyManager != null && mProxyManager.isGeckoBypassMode() && activeMatches && container != null) {
+                        mProxyManager.syncMetadataForGeckoContainer(
+                            container,
+                            mTabs,
+                            mGeckoRuntime.getResolvedLocalMixedPort(containerId)
+                        );
+                    }
+                    String routeErr = mGeckoRuntime.getContainerProxyError(containerId);
+                    if (routeErr != null && !routeErr.isEmpty() && activeMatches && mContext != null) {
+                        AcidFeedback.error(mContext, AcidLocale.tr("容器代理路由异常: ") + routeErr);
+                    }
+                    if (activeMatches && active != null && active.usingGecko) {
+                        afterProxy.run();
+                    }
+                }
+            });
         }
         if (activeMatches && mProxyManager != null && container != null) {
             mProxyManager.applyForContainer(

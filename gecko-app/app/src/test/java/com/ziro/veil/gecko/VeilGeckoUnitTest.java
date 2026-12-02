@@ -13,6 +13,7 @@ import com.acid.browser.VeilContainerManager;
 import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilKeepAliveManager;
 import com.acid.browser.VeilMihomoEngine;
+import com.acid.browser.VeilNodeProbeManager;
 import com.acid.browser.VeilProxySubscriptionManager;
 import com.acid.browser.VeilProxyTunnel;
 import com.acid.browser.VeilSitePrivacyManager;
@@ -298,6 +299,200 @@ public class VeilGeckoUnitTest {
     assertTrue(
         "VeilKeepAliveService must pass FOREGROUND_SERVICE_TYPE_DATA_SYNC on API 29+",
         svcSrc.contains("FOREGROUND_SERVICE_TYPE_DATA_SYNC"));
+  }
+
+  @Test
+  public void mihomoAndroidDnsAndControllerDelayConfigsAreValid() {
+    List<VeilProxySubscriptionManager.ProxyNode> nodes =
+        VeilProxySubscriptionManager.parseSubscriptionContent(
+            "sub_dns",
+            "vless://11111111-1111-1111-1111-111111111111@hk.example.com:443"
+                + "?security=reality&pbk=pubkey123&sid=ab12&fp=chrome&sni=cdn.example.com&flow=xtls-rprx-vision#HK-Reality\n"
+                + "trojan://secret@sg.example.com:443?sni=sg.example.com#SG-Trojan\n");
+    assertEquals(2, nodes.size());
+
+    String singleYaml = VeilMihomoEngine.buildSingleConfigYaml(nodes.get(0), 28101);
+    String batchYaml = VeilMihomoEngine.buildBatchConfigYaml(nodes, Arrays.asList(28101, 28102));
+    String delayYaml = VeilMihomoEngine.buildBatchDelayConfigYaml(nodes, 39123);
+
+    Map<String, VeilProxySubscriptionManager.ProxyNode> multiNodes = new LinkedHashMap<>();
+    multiNodes.put("c1", nodes.get(0));
+    multiNodes.put("c2", nodes.get(1));
+    Map<String, Integer> multiPorts = new LinkedHashMap<>();
+    multiPorts.put("c1", 28101);
+    multiPorts.put("c2", 28102);
+    String multiYaml = VeilMihomoEngine.buildMultiContainerConfigYaml(multiNodes, multiPorts);
+
+    for (String yaml : Arrays.asList(singleYaml, batchYaml, delayYaml, multiYaml)) {
+      assertFalse("DNS must never be disabled on Android", yaml.contains("enable: false"));
+      assertTrue(yaml.contains("ipv6: false"));
+      assertTrue(yaml.contains("unified-delay: true"));
+      assertTrue(yaml.contains("tcp-concurrent: true"));
+      assertTrue(yaml.contains("dns:\n  enable: true"));
+      assertTrue(yaml.contains("enhanced-mode: normal"));
+      assertTrue(yaml.contains("default-nameserver:"));
+      assertTrue(yaml.contains("proxy-server-nameserver:"));
+      assertTrue(yaml.contains("nameserver:"));
+      assertTrue(yaml.contains("223.5.5.5"));
+      assertTrue(yaml.contains("119.29.29.29"));
+      assertTrue(yaml.contains("180.76.76.76"));
+      assertTrue(yaml.contains("8.8.8.8"));
+      assertTrue(yaml.contains("1.1.1.1"));
+      String dnsSection = yaml.substring(yaml.indexOf("dns:\n"), yaml.indexOf("proxies:\n"));
+      assertFalse("DNS block must not configure listen: port", dnsSection.contains("listen:"));
+    }
+
+    assertTrue(delayYaml.contains("external-controller: 127.0.0.1:39123"));
+    assertFalse("Delay config must not allocate listeners", delayYaml.contains("listeners:"));
+    assertTrue(delayYaml.contains("\"veil_n_0\""));
+    assertTrue(delayYaml.contains("\"veil_n_1\""));
+    assertEquals(8, VeilNodeProbeManager.LATENCY_CONCURRENCY);
+    assertEquals(4_500, VeilNodeProbeManager.LATENCY_TIMEOUT_MS);
+    assertEquals("http://cp.cloudflare.com/generate_204", VeilNodeProbeManager.URL_DELAY_TEST_204);
+  }
+
+  @Test
+  public void clashYamlBlockAndFlowFidelityAndRewriteName() {
+    String blockYaml =
+        "---\r\n"
+            + "port: 7890\r\n"
+            + "proxies:\r\n"
+            + "  - type: vless\r\n"
+            + "    \"name\": \"🇭🇰 HK: 01, Fast\"\r\n"
+            + "    server: hk.example.com # edge node\r\n"
+            + "    port: 443\r\n"
+            + "    uuid: 11111111-1111-1111-1111-111111111111\r\n"
+            + "    udp: true\r\n"
+            + "    tls: true\r\n"
+            + "    alpn:\r\n"
+            + "      - h2\r\n"
+            + "      - http/1.1\r\n"
+            + "    reality-opts:\r\n"
+            + "      public-key: pub123\r\n"
+            + "      short-id: ab12\r\n"
+            + "    ws-opts:\r\n"
+            + "      path: /ws?ed=2048\r\n"
+            + "      headers:\r\n"
+            + "        Host: cdn.example.com\r\n"
+            + "        name: keep-nested-header\r\n"
+            + "    smux:\r\n"
+            + "      enabled: true\r\n"
+            + "  - {name: \"🇺🇸 US: 01, \\\"VIP\\\" 'Bob's' 🇭🇰\", type: ss, server: us.example.com, port: 8388, cipher: aes-256-gcm, password: \"pw,1:2\", plugin: obfs, plugin-opts: {mode: websocket, host: obfs.example.com}}\r\n"
+            + "  - {name: Bob's Node, type: trojan,\r\n"
+            + "     server: jp.example.com, # comment\r\n"
+            + "     port: 443, password: pass, grpc-opts: {grpc-service-name: mygrpc}}\r\n"
+            + "proxy-groups:\r\n"
+            + "  - name: PROXY\r\n"
+            + "    type: select\r\n";
+
+    List<VeilProxySubscriptionManager.ProxyNode> parsed =
+        VeilProxySubscriptionManager.parseSubscriptionContent("sub_yaml", blockYaml);
+    assertEquals(3, parsed.size());
+
+    VeilProxySubscriptionManager.ProxyNode n0 = parsed.get(0);
+    assertEquals("🇭🇰 HK: 01, Fast", n0.name);
+    assertEquals("vless", n0.type);
+    assertEquals("hk.example.com", n0.server);
+    assertEquals(443, n0.port);
+    String rewritten0 = VeilProxySubscriptionManager.rewriteClashYamlName(n0.clashYamlBlock, "veil_n_0");
+    assertTrue(rewritten0.startsWith("name: \"veil_n_0\"\n"));
+    assertFalse(rewritten0.contains("HK: 01, Fast"));
+    assertTrue(rewritten0.contains("reality-opts:\n  public-key: pub123\n  short-id: ab12"));
+    assertTrue(rewritten0.contains("ws-opts:\n  path: /ws?ed=2048"));
+    assertTrue(rewritten0.contains("    name: keep-nested-header"));
+    assertTrue(rewritten0.contains("smux:\n  enabled: true"));
+    assertTrue(rewritten0.contains("alpn:\n  - h2"));
+
+    VeilProxySubscriptionManager.ProxyNode n1 = parsed.get(1);
+    assertEquals("ss", n1.type);
+    assertEquals("us.example.com", n1.server);
+    String rewritten1 = VeilProxySubscriptionManager.rewriteClashYamlName(n1.clashYamlBlock, "veil_n_1");
+    assertTrue(rewritten1.startsWith("{name: \"veil_n_1\", "));
+    assertTrue(rewritten1.contains("type: ss"));
+    assertTrue(rewritten1.contains("password: \"pw,1:2\""));
+    assertTrue(rewritten1.contains("plugin-opts: {mode: websocket, host: obfs.example.com}"));
+
+    VeilProxySubscriptionManager.ProxyNode n2 = parsed.get(2);
+    assertEquals("Bob's Node", n2.name);
+    assertEquals("trojan", n2.type);
+    assertEquals("jp.example.com", n2.server);
+    String rewritten2 = VeilProxySubscriptionManager.rewriteClashYamlName(n2.clashYamlBlock, "veil_n_2");
+    assertTrue(rewritten2.startsWith("{name: \"veil_n_2\", "));
+    assertTrue(rewritten2.contains("grpc-opts: {grpc-service-name: mygrpc}"));
+  }
+
+  @Test
+  public void uriParsersAndPlaceholderNodeFiltering() {
+    String vmessJson =
+        "{\"v\":\"2\",\"ps\":\"VMess-WS\",\"add\":\"vm.example.com\",\"port\":\"443\","
+            + "\"id\":\"22222222-2222-2222-2222-222222222222\",\"aid\":\"0\",\"scy\":\"auto\","
+            + "\"net\":\"ws\",\"host\":\"cdn.vm.example.com\",\"path\":\"/vmws\",\"tls\":\"tls\","
+            + "\"sni\":\"sni.vm.example.com\",\"fp\":\"firefox\",\"allowInsecure\":1}";
+    String vmessB64 = Base64.getEncoder().encodeToString(vmessJson.getBytes(StandardCharsets.UTF_8));
+    String ssUserInfo =
+        Base64.getEncoder().encodeToString("aes-256-gcm:sspass".getBytes(StandardCharsets.UTF_8));
+
+    String content =
+        "vless://11111111-1111-1111-1111-111111111111@vless-r.example.com:443"
+            + "?security=reality&pbk=myPbk&sid=mySid&sni=www.microsoft.com&flow=xtls-rprx-vision"
+            + "&type=grpc&serviceName=grpcSvc#VLESS-Reality\n"
+            + "vmess://" + vmessB64 + "\n"
+            + "trojan://tpass@tr.example.com:443?sni=tr.example.com&type=ws&path=/tr&host=h.tr.com&allowInsecure=1#Trojan-WS\n"
+            + "ss://" + ssUserInfo + "@ss.example.com:8388?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Btls%3Bhost%3Dv2.example.com#SS-V2\n"
+            + "hy2://hypass@hy.example.com:8443?obfs=salamander&obfs-password=opass&sni=hy.example.com&insecure=1#HY2-Node\n"
+            + "tuic://33333333-3333-3333-3333-333333333333:tsecret@tuic.example.com:443?congestion_control=bbr&udp_relay_mode=native&alpn=h3&allow_insecure=1#TUIC-Node\n"
+            + "vless://11111111-1111-1111-1111-111111111111@127.0.0.1:443#Fake-Loopback\n"
+            + "trojan://fake@0.0.0.0:443#Fake-Zero\n"
+            + "socks5://localhost:1080#Fake-Localhost\n"
+            + "ss://" + ssUserInfo + "@[::1]:8388#Fake-V6\n";
+
+    List<VeilProxySubscriptionManager.ProxyNode> nodes =
+        VeilProxySubscriptionManager.parseSubscriptionContent("sub_uri", content);
+    assertEquals("Placeholder nodes must be filtered", 6, nodes.size());
+
+    VeilProxySubscriptionManager.ProxyNode vless = nodes.get(0);
+    assertTrue(vless.clashYamlBlock.contains("udp: true"));
+    assertTrue(vless.clashYamlBlock.contains("flow: \"xtls-rprx-vision\""));
+    assertTrue(vless.clashYamlBlock.contains("client-fingerprint: \"chrome\""));
+    assertTrue(vless.clashYamlBlock.contains("reality-opts:\n  public-key: \"myPbk\"\n  short-id: \"mySid\""));
+    assertTrue(vless.clashYamlBlock.contains("network: grpc\ngrpc-opts:\n  grpc-service-name: \"grpcSvc\""));
+
+    VeilProxySubscriptionManager.ProxyNode vmess = nodes.get(1);
+    assertTrue(vmess.clashYamlBlock.contains("udp: true"));
+    assertTrue(vmess.clashYamlBlock.contains("skip-cert-verify: true"));
+    assertTrue(vmess.clashYamlBlock.contains("network: ws"));
+    assertTrue(vmess.clashYamlBlock.contains("path: \"/vmws\""));
+
+    VeilProxySubscriptionManager.ProxyNode trojan = nodes.get(2);
+    assertTrue(trojan.clashYamlBlock.contains("udp: true"));
+    assertTrue(trojan.clashYamlBlock.contains("skip-cert-verify: true"));
+    assertTrue(trojan.clashYamlBlock.contains("Host: \"h.tr.com\""));
+
+    VeilProxySubscriptionManager.ProxyNode ss = nodes.get(3);
+    assertTrue(ss.clashYamlBlock.contains("udp: true"));
+    assertTrue(ss.clashYamlBlock.contains("plugin: \"v2ray-plugin\""));
+    assertTrue(ss.clashYamlBlock.contains("tls: true"));
+
+    VeilProxySubscriptionManager.ProxyNode hy2 = nodes.get(4);
+    assertEquals("hysteria2", hy2.type);
+    assertTrue(hy2.clashYamlBlock.contains("obfs: \"salamander\""));
+    assertTrue(hy2.clashYamlBlock.contains("skip-cert-verify: true"));
+
+    VeilProxySubscriptionManager.ProxyNode tuic = nodes.get(5);
+    assertEquals("tuic", tuic.type);
+    assertTrue(tuic.clashYamlBlock.contains("congestion-controller: \"bbr\""));
+    assertTrue(tuic.clashYamlBlock.contains("udp-relay-mode: \"native\""));
+    assertTrue(tuic.clashYamlBlock.contains("skip-cert-verify: true"));
+
+    String yamlWithFake =
+        "proxies:\n"
+            + "  - {name: 剩余流量100G, type: ss, server: 127.0.0.1, port: 80, cipher: aes-128-gcm, password: a}\n"
+            + "  - name: 过期时间\n    type: trojan\n    server: localhost\n    port: 443\n    password: b\n"
+            + "  - name: RealNode\n    type: trojan\n    server: real.example.com\n    port: 443\n    password: c\n";
+    List<VeilProxySubscriptionManager.ProxyNode> filteredYaml =
+        VeilProxySubscriptionManager.parseSubscriptionContent("sub_fake", yamlWithFake);
+    assertEquals(1, filteredYaml.size());
+    assertEquals("RealNode", filteredYaml.get(0).name);
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

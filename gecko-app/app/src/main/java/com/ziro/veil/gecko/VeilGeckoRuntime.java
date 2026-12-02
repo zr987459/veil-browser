@@ -156,6 +156,7 @@ public final class VeilGeckoRuntime {
     private final AtomicLong mSyncSeqCounter = new AtomicLong(0);
 
     private final ConcurrentHashMap<String, Integer> mContainerMihomoPorts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> mContainerProxyErrors = new ConcurrentHashMap<>();
     private final Set<String> mSyncedContainerIds = ConcurrentHashMap.newKeySet();
     private final Set<String> mMappedContexts = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, PendingCookieReq> mPendingCookieReqs = new ConcurrentHashMap<>();
@@ -324,6 +325,22 @@ public final class VeilGeckoRuntime {
         if (containerId == null) return 0;
         Integer p = mContainerMihomoPorts.get(containerId.trim());
         return p != null ? p : 0;
+    }
+
+    public int getAnyResolvedLocalMixedPort(@Nullable String preferredContainerId) {
+        int preferred = getResolvedLocalMixedPort(preferredContainerId);
+        if (preferred > 0) return preferred;
+        for (Integer p : mContainerMihomoPorts.values()) {
+            if (p != null && p > 0) return p;
+        }
+        return 0;
+    }
+
+    @NonNull
+    public String getContainerProxyError(@Nullable String containerId) {
+        if (containerId == null) return "";
+        String err = mContainerProxyErrors.get(containerId.trim());
+        return err != null ? err : "";
     }
 
     /**
@@ -688,6 +705,7 @@ public final class VeilGeckoRuntime {
 
                 Map<String, VeilProxySubscriptionManager.ProxyNode> mihomoNodes = new LinkedHashMap<>();
                 Map<String, JSONObject> directSpecs = new LinkedHashMap<>();
+                Map<String, String> nextErrors = new LinkedHashMap<>();
 
                 for (VeilContainerManager.Container c : containers) {
                     if (c == null || c.id == null) continue;
@@ -713,6 +731,7 @@ public final class VeilGeckoRuntime {
                             }
                         }
                         // Fail-closed: node missing/invalid on a proxied container must never fall back to direct
+                        nextErrors.put(c.id, node == null ? "订阅节点不存在" : "节点配置不完整");
                         directSpecs.put(c.id, buildFailClosedSpec());
                         continue;
                     }
@@ -720,23 +739,42 @@ public final class VeilGeckoRuntime {
                     if (ep != null) {
                         directSpecs.put(c.id, buildEndpointSpec(ep));
                     } else {
+                        nextErrors.put(c.id, "代理地址格式无效");
                         directSpecs.put(c.id, buildFailClosedSpec());
                     }
                 }
 
                 Map<String, Integer> portMap = Collections.emptyMap();
-                if (mihomoEngine != null) {
-                    if (!mihomoNodes.isEmpty()) {
-                        try {
-                            portMap = mihomoEngine.startMultiContainerRouting(mihomoNodes);
-                        } catch (Throwable t) {
-                            Log.w(TAG, "startMultiContainerRouting failed", t);
+                if (!mihomoNodes.isEmpty()) {
+                    if (mihomoEngine == null || !mihomoEngine.isBinaryAvailable()) {
+                        for (Map.Entry<String, VeilProxySubscriptionManager.ProxyNode> me : mihomoNodes.entrySet()) {
+                            nextErrors.put(me.getKey(), "Mihomo 内核不可用");
                         }
                     } else {
-                        mihomoEngine.stopMultiContainerRouting();
+                        try {
+                            portMap = mihomoEngine.startMultiContainerRouting(mihomoNodes);
+                            for (Map.Entry<String, VeilProxySubscriptionManager.ProxyNode> me : mihomoNodes.entrySet()) {
+                                Integer assigned = portMap != null ? portMap.get(me.getKey()) : null;
+                                if (assigned == null || assigned <= 0) {
+                                    nextErrors.put(me.getKey(), "节点配置异常，Mihomo 启动被跳过 (" + me.getValue().name + ")");
+                                }
+                            }
+                        } catch (Throwable t) {
+                            Log.w(TAG, "startMultiContainerRouting failed", t);
+                            String msg = t.getMessage() != null && !t.getMessage().trim().isEmpty()
+                                ? t.getMessage().trim()
+                                : t.getClass().getSimpleName();
+                            for (Map.Entry<String, VeilProxySubscriptionManager.ProxyNode> me : mihomoNodes.entrySet()) {
+                                nextErrors.put(me.getKey(), "Mihomo 启动失败: " + msg);
+                            }
+                        }
                     }
+                } else if (mihomoEngine != null) {
+                    mihomoEngine.stopMultiContainerRouting();
                 }
 
+                mContainerProxyErrors.clear();
+                mContainerProxyErrors.putAll(nextErrors);
                 mContainerMihomoPorts.clear();
                 if (portMap != null) {
                     mContainerMihomoPorts.putAll(portMap);

@@ -18,11 +18,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -43,12 +47,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class VeilNodeProbeManager {
 
     private static final String TAG = "VeilNodeProbe";
-    public static final int LATENCY_TIMEOUT_MS = 5_000;
+    public static final int LATENCY_TIMEOUT_MS = 4_500;
     public static final int PURITY_TIMEOUT_MS = 8_000;
-    public static final int LATENCY_CONCURRENCY = 4;
+    public static final int LATENCY_CONCURRENCY = 8;
     public static final int PURITY_CONCURRENCY = 2;
     private static final long PURITY_THROTTLE_MS = 250L;
+    private static final long DELAY_TASK_HARD_TIMEOUT_MS = LATENCY_TIMEOUT_MS + 3_500L;
+    private static final long DIRECT_LATENCY_TASK_HARD_TIMEOUT_MS = (LATENCY_TIMEOUT_MS * 2L) + 2_000L;
+    private static final long PURITY_TASK_HARD_TIMEOUT_MS = (PURITY_TIMEOUT_MS * 2L) + 4_000L;
 
+    public static final String URL_DELAY_TEST_204 = "http://cp.cloudflare.com/generate_204";
     public static final String URL_CF_204 = "https://cp.cloudflare.com/generate_204";
     public static final String URL_GSTATIC_204 = "https://www.gstatic.com/generate_204";
     public static final String URL_IPQUERY = "https://api.ipquery.io/?format=json";
@@ -108,6 +116,11 @@ public final class VeilNodeProbeManager {
     private final Handler mMainHandler;
     private final ExecutorService mBatchExecutor;
     private volatile AtomicBoolean mCurrentCancelFlag = null;
+    private volatile ExecutorService mCurrentWorkerPool = null;
+    private volatile VeilMihomoEngine.BatchDelaySession mActiveDelaySession = null;
+    private volatile VeilMihomoEngine.BatchProbeSession mActiveProbeSession = null;
+    private final Set<VeilProxyTunnel> mActiveDirectTunnels =
+        Collections.newSetFromMap(new ConcurrentHashMap<VeilProxyTunnel, Boolean>());
     private volatile boolean mShutDown = false;
 
     public VeilNodeProbeManager(
@@ -136,6 +149,22 @@ public final class VeilNodeProbeManager {
         AtomicBoolean flag = mCurrentCancelFlag;
         if (flag != null) {
             flag.set(true);
+        }
+        VeilMihomoEngine.BatchDelaySession delaySess = mActiveDelaySession;
+        if (delaySess != null) {
+            try { delaySess.close(); } catch (Throwable ignored) {}
+        }
+        VeilMihomoEngine.BatchProbeSession probeSess = mActiveProbeSession;
+        if (probeSess != null) {
+            try { probeSess.close(); } catch (Throwable ignored) {}
+        }
+        for (VeilProxyTunnel t : new ArrayList<VeilProxyTunnel>(mActiveDirectTunnels)) {
+            try { t.close(); } catch (Throwable ignored) {}
+        }
+        mActiveDirectTunnels.clear();
+        ExecutorService pool = mCurrentWorkerPool;
+        if (pool != null) {
+            try { pool.shutdownNow(); } catch (Throwable ignored) {}
         }
     }
 
@@ -318,7 +347,7 @@ public final class VeilNodeProbeManager {
     public static long measureLatencyThroughLocalPort(int localPort) {
         if (localPort <= 0) return VeilProxySubscriptionManager.LATENCY_FAILED;
         Proxy localProxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", localPort));
-        String[] urls = new String[] { URL_CF_204, URL_GSTATIC_204 };
+        String[] urls = new String[] { URL_DELAY_TEST_204, URL_GSTATIC_204 };
         for (String u : urls) {
             HttpURLConnection conn = null;
             long t0 = System.currentTimeMillis();
@@ -493,15 +522,17 @@ public final class VeilNodeProbeManager {
                 return t;
             }
         });
+        mCurrentWorkerPool = pool;
 
         try {
             // 1. Direct HTTP / SOCKS5 nodes (zero Mihomo overhead)
             if (!directNodes.isEmpty() && !cancelFlag.get()) {
-                List<Callable<Void>> tasks = new ArrayList<Callable<Void>>(directNodes.size());
+                List<SubmittedProbe> submitted = new ArrayList<SubmittedProbe>(directNodes.size());
                 for (int i = 0; i < directNodes.size(); i++) {
                     final VeilProxySubscriptionManager.ProxyNode node = directNodes.get(i);
                     final int idx = i;
-                    tasks.add(new Callable<Void>() {
+                    final AtomicBoolean finalized = new AtomicBoolean(false);
+                    Future<Void> f = pool.submit(new Callable<Void>() {
                         @Override
                         public Void call() {
                             if (cancelFlag.get()) return null;
@@ -514,10 +545,14 @@ public final class VeilNodeProbeManager {
                                 VeilProxyTunnel.ProxyEndpoint ep =
                                     VeilProxyTunnel.ProxyEndpoint.parse(node.rawProxyUrl);
                                 if (ep == null) {
-                                    node.latencyMs = VeilProxySubscriptionManager.LATENCY_FAILED;
+                                    if (includeLatency) {
+                                        node.latencyMs = VeilProxySubscriptionManager.LATENCY_FAILED;
+                                    }
                                     node.checkedAt = System.currentTimeMillis();
                                 } else {
                                     tunnel = new VeilProxyTunnel(ep);
+                                    mActiveDirectTunnels.add(tunnel);
+                                    if (cancelFlag.get()) return null;
                                     boolean ok = probePortAndUpdateNode(
                                         node, tunnel.getPort(), includeLatency, includePurity
                                     );
@@ -529,70 +564,54 @@ public final class VeilNodeProbeManager {
                                 }
                                 node.checkedAt = System.currentTimeMillis();
                             } finally {
-                                if (tunnel != null) tunnel.close();
+                                if (tunnel != null) {
+                                    mActiveDirectTunnels.remove(tunnel);
+                                    tunnel.close();
+                                }
                             }
-                            if (mSubManager != null) {
-                                mSubManager.updateSingleNodeProbeResult(node);
+                            if (finalized.compareAndSet(false, true)) {
+                                notifyProgress(listener, completed.incrementAndGet(), total, node);
                             }
-                            notifyProgress(listener, completed.incrementAndGet(), total, node);
                             return null;
                         }
                     });
+                    submitted.add(new SubmittedProbe(node, f, finalized));
                 }
-                invokeAllQuietly(pool, tasks);
+                long directTimeout = includePurity ? PURITY_TASK_HARD_TIMEOUT_MS : DIRECT_LATENCY_TASK_HARD_TIMEOUT_MS;
+                awaitFuturesWithTimeout(submitted, directTimeout, includeLatency, cancelFlag, completed, total, listener);
+                if (mSubManager != null) {
+                    mSubManager.updateNodesProbeResults(directNodes);
+                }
             }
 
-            // 2. Non-HTTP/SOCKS5 nodes via 1 temporary Mihomo batch process per <=24 nodes
-            for (int offset = 0; offset < mihomoNodes.size() && !cancelFlag.get(); offset += VeilMihomoEngine.MAX_BATCH_NODES) {
-                int end = Math.min(mihomoNodes.size(), offset + VeilMihomoEngine.MAX_BATCH_NODES);
-                final List<VeilProxySubscriptionManager.ProxyNode> chunk = mihomoNodes.subList(offset, end);
-
-                if (mMihomoEngine == null || !mMihomoEngine.isBinaryAvailable()) {
-                    for (VeilProxySubscriptionManager.ProxyNode n : chunk) {
-                        if (includeLatency) n.latencyMs = VeilProxySubscriptionManager.LATENCY_FAILED;
-                        n.checkedAt = System.currentTimeMillis();
-                        if (mSubManager != null) mSubManager.updateSingleNodeProbeResult(n);
-                        notifyProgress(listener, completed.incrementAndGet(), total, n);
+            // 2. Non-HTTP/SOCKS5 nodes via Mihomo
+            if (!mihomoNodes.isEmpty() && !cancelFlag.get()) {
+                if (!includePurity) {
+                    // Fast batch latency via native Mihomo external-controller (/proxies/<name>/delay)
+                    for (int offset = 0;
+                         offset < mihomoNodes.size() && !cancelFlag.get();
+                         offset += VeilMihomoEngine.MAX_DELAY_BATCH_NODES) {
+                        int end = Math.min(mihomoNodes.size(), offset + VeilMihomoEngine.MAX_DELAY_BATCH_NODES);
+                        List<VeilProxySubscriptionManager.ProxyNode> chunk =
+                            new ArrayList<VeilProxySubscriptionManager.ProxyNode>(mihomoNodes.subList(offset, end));
+                        probeDelayChunk(chunk, cancelFlag, pool, completed, total, okCount, listener);
                     }
-                    continue;
-                }
-
-                try (VeilMihomoEngine.BatchProbeSession session = mMihomoEngine.startBatchProbeSession(chunk)) {
-                    List<Callable<Void>> tasks = new ArrayList<Callable<Void>>(chunk.size());
-                    for (int i = 0; i < chunk.size(); i++) {
-                        final VeilProxySubscriptionManager.ProxyNode node = chunk.get(i);
-                        final int idx = i;
-                        final int localPort = session.getPortForNode(node.id);
-                        tasks.add(new Callable<Void>() {
-                            @Override
-                            public Void call() {
-                                if (cancelFlag.get()) return null;
-                                if (includePurity && idx > 0) {
-                                    sleepQuietly(PURITY_THROTTLE_MS);
-                                }
-                                if (cancelFlag.get()) return null;
-                                boolean ok = probePortAndUpdateNode(node, localPort, includeLatency, includePurity);
-                                if (ok) okCount.incrementAndGet();
-                                if (mSubManager != null) {
-                                    mSubManager.updateSingleNodeProbeResult(node);
-                                }
-                                notifyProgress(listener, completed.incrementAndGet(), total, node);
-                                return null;
-                            }
-                        });
-                    }
-                    invokeAllQuietly(pool, tasks);
-                } catch (Throwable t) {
-                    Log.w(TAG, "Batch Mihomo session failed", t);
-                    for (VeilProxySubscriptionManager.ProxyNode n : chunk) {
-                        if (includeLatency) n.latencyMs = VeilProxySubscriptionManager.LATENCY_FAILED;
-                        n.checkedAt = System.currentTimeMillis();
-                        if (mSubManager != null) mSubManager.updateSingleNodeProbeResult(n);
-                        notifyProgress(listener, completed.incrementAndGet(), total, n);
+                } else {
+                    // Single or batch purity probe via ephemeral multi-listener BatchProbeSession
+                    for (int offset = 0;
+                         offset < mihomoNodes.size() && !cancelFlag.get();
+                         offset += VeilMihomoEngine.MAX_BATCH_NODES) {
+                        int end = Math.min(mihomoNodes.size(), offset + VeilMihomoEngine.MAX_BATCH_NODES);
+                        List<VeilProxySubscriptionManager.ProxyNode> chunk =
+                            new ArrayList<VeilProxySubscriptionManager.ProxyNode>(mihomoNodes.subList(offset, end));
+                        probePurityChunk(chunk, includeLatency, true, cancelFlag, pool, completed, total, okCount, listener);
                     }
                 }
             }
         } finally {
+            if (mCurrentWorkerPool == pool) {
+                mCurrentWorkerPool = null;
+            }
             pool.shutdownNow();
         }
 
@@ -607,6 +626,263 @@ public final class VeilNodeProbeManager {
                     listener.onFinished(cancelled, msg);
                 }
             });
+        }
+    }
+
+    private void probeDelayChunk(
+        final List<VeilProxySubscriptionManager.ProxyNode> chunk,
+        final AtomicBoolean cancelFlag,
+        final ExecutorService pool,
+        final AtomicInteger completed,
+        final int total,
+        final AtomicInteger okCount,
+        final ProbeProgressListener listener
+    ) {
+        if (cancelFlag.get() || chunk == null || chunk.isEmpty()) return;
+
+        if (mMihomoEngine == null || !mMihomoEngine.isBinaryAvailable()) {
+            markChunkFailed(chunk, true, cancelFlag, completed, total, listener);
+            return;
+        }
+
+        VeilMihomoEngine.BatchDelaySession session = null;
+        try {
+            session = mMihomoEngine.startBatchDelaySession(chunk);
+            mActiveDelaySession = session;
+            if (cancelFlag.get()) {
+                session.close();
+                return;
+            }
+        } catch (Throwable t) {
+            if (cancelFlag.get()) return;
+            if (chunk.size() == 1) {
+                Log.w(TAG, "Broken node YAML isolated in batch delay: " + chunk.get(0).name, t);
+                markChunkFailed(chunk, true, cancelFlag, completed, total, listener);
+                return;
+            }
+            Log.w(TAG, "BatchDelaySession failed for " + chunk.size() + " nodes; binary-splitting", t);
+            int mid = chunk.size() / 2;
+            probeDelayChunk(
+                new ArrayList<VeilProxySubscriptionManager.ProxyNode>(chunk.subList(0, mid)),
+                cancelFlag, pool, completed, total, okCount, listener
+            );
+            probeDelayChunk(
+                new ArrayList<VeilProxySubscriptionManager.ProxyNode>(chunk.subList(mid, chunk.size())),
+                cancelFlag, pool, completed, total, okCount, listener
+            );
+            return;
+        }
+
+        final VeilMihomoEngine.BatchDelaySession activeSession = session;
+        try {
+            List<SubmittedProbe> submitted = new ArrayList<SubmittedProbe>(chunk.size());
+            for (final VeilProxySubscriptionManager.ProxyNode node : chunk) {
+                if (cancelFlag.get()) break;
+                final AtomicBoolean finalized = new AtomicBoolean(false);
+                Future<Void> f = pool.submit(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        if (cancelFlag.get()) return null;
+                        long delay = activeSession.queryDelayMs(node.id, URL_DELAY_TEST_204, LATENCY_TIMEOUT_MS);
+                        node.latencyMs = delay;
+                        node.checkedAt = System.currentTimeMillis();
+                        if (delay >= 0) {
+                            okCount.incrementAndGet();
+                        }
+                        if (finalized.compareAndSet(false, true)) {
+                            notifyProgress(listener, completed.incrementAndGet(), total, node);
+                        }
+                        return null;
+                    }
+                });
+                submitted.add(new SubmittedProbe(node, f, finalized));
+            }
+            awaitFuturesWithTimeout(
+                submitted, DELAY_TASK_HARD_TIMEOUT_MS, true, cancelFlag, completed, total, listener
+            );
+            if (mSubManager != null) {
+                mSubManager.updateNodesProbeResults(chunk);
+            }
+        } finally {
+            if (mActiveDelaySession == activeSession) {
+                mActiveDelaySession = null;
+            }
+            activeSession.close();
+        }
+    }
+
+    private void probePurityChunk(
+        final List<VeilProxySubscriptionManager.ProxyNode> chunk,
+        final boolean includeLatency,
+        final boolean includePurity,
+        final AtomicBoolean cancelFlag,
+        final ExecutorService pool,
+        final AtomicInteger completed,
+        final int total,
+        final AtomicInteger okCount,
+        final ProbeProgressListener listener
+    ) {
+        if (cancelFlag.get() || chunk == null || chunk.isEmpty()) return;
+
+        if (mMihomoEngine == null || !mMihomoEngine.isBinaryAvailable()) {
+            markChunkFailed(chunk, includeLatency, cancelFlag, completed, total, listener);
+            return;
+        }
+
+        VeilMihomoEngine.BatchProbeSession session = null;
+        try {
+            session = mMihomoEngine.startBatchProbeSession(chunk);
+            mActiveProbeSession = session;
+            if (cancelFlag.get()) {
+                session.close();
+                return;
+            }
+        } catch (Throwable t) {
+            if (cancelFlag.get()) return;
+            if (chunk.size() == 1) {
+                Log.w(TAG, "Broken node YAML isolated in purity probe: " + chunk.get(0).name, t);
+                markChunkFailed(chunk, includeLatency, cancelFlag, completed, total, listener);
+                return;
+            }
+            Log.w(TAG, "BatchProbeSession failed for " + chunk.size() + " nodes; binary-splitting", t);
+            int mid = chunk.size() / 2;
+            probePurityChunk(
+                new ArrayList<VeilProxySubscriptionManager.ProxyNode>(chunk.subList(0, mid)),
+                includeLatency, includePurity, cancelFlag, pool, completed, total, okCount, listener
+            );
+            probePurityChunk(
+                new ArrayList<VeilProxySubscriptionManager.ProxyNode>(chunk.subList(mid, chunk.size())),
+                includeLatency, includePurity, cancelFlag, pool, completed, total, okCount, listener
+            );
+            return;
+        }
+
+        final VeilMihomoEngine.BatchProbeSession activeSession = session;
+        try {
+            List<SubmittedProbe> submitted = new ArrayList<SubmittedProbe>(chunk.size());
+            for (int i = 0; i < chunk.size(); i++) {
+                if (cancelFlag.get()) break;
+                final VeilProxySubscriptionManager.ProxyNode node = chunk.get(i);
+                final int idx = i;
+                final int localPort = activeSession.getPortForNode(node.id);
+                final AtomicBoolean finalized = new AtomicBoolean(false);
+                Future<Void> f = pool.submit(new Callable<Void>() {
+                    @Override
+                    public Void call() {
+                        if (cancelFlag.get()) return null;
+                        if (includePurity && idx > 0) {
+                            sleepQuietly(PURITY_THROTTLE_MS);
+                        }
+                        if (cancelFlag.get()) return null;
+                        boolean ok = probePortAndUpdateNode(node, localPort, includeLatency, includePurity);
+                        if (ok) okCount.incrementAndGet();
+                        if (finalized.compareAndSet(false, true)) {
+                            notifyProgress(listener, completed.incrementAndGet(), total, node);
+                        }
+                        return null;
+                    }
+                });
+                submitted.add(new SubmittedProbe(node, f, finalized));
+            }
+            awaitFuturesWithTimeout(
+                submitted, PURITY_TASK_HARD_TIMEOUT_MS, includeLatency, cancelFlag, completed, total, listener
+            );
+            if (mSubManager != null) {
+                mSubManager.updateNodesProbeResults(chunk);
+            }
+        } finally {
+            if (mActiveProbeSession == activeSession) {
+                mActiveProbeSession = null;
+            }
+            activeSession.close();
+        }
+    }
+
+    private void markChunkFailed(
+        List<VeilProxySubscriptionManager.ProxyNode> chunk,
+        boolean markLatencyFailed,
+        AtomicBoolean cancelFlag,
+        AtomicInteger completed,
+        int total,
+        ProbeProgressListener listener
+    ) {
+        if (chunk == null || chunk.isEmpty()) return;
+        for (VeilProxySubscriptionManager.ProxyNode n : chunk) {
+            if (cancelFlag.get()) break;
+            if (markLatencyFailed) {
+                n.latencyMs = VeilProxySubscriptionManager.LATENCY_FAILED;
+            }
+            n.checkedAt = System.currentTimeMillis();
+            notifyProgress(listener, completed.incrementAndGet(), total, n);
+        }
+        if (mSubManager != null) {
+            mSubManager.updateNodesProbeResults(chunk);
+        }
+    }
+
+    private static final class SubmittedProbe {
+        final VeilProxySubscriptionManager.ProxyNode node;
+        final Future<Void> future;
+        final AtomicBoolean finalized;
+
+        SubmittedProbe(
+            VeilProxySubscriptionManager.ProxyNode node,
+            Future<Void> future,
+            AtomicBoolean finalized
+        ) {
+            this.node = node;
+            this.future = future;
+            this.finalized = finalized;
+        }
+    }
+
+    private void awaitFuturesWithTimeout(
+        List<SubmittedProbe> submitted,
+        long perTaskTimeoutMs,
+        boolean markLatencyFailedOnTimeout,
+        AtomicBoolean cancelFlag,
+        AtomicInteger completed,
+        int total,
+        ProbeProgressListener listener
+    ) {
+        for (SubmittedProbe sp : submitted) {
+            if (cancelFlag.get()) {
+                sp.future.cancel(true);
+                continue;
+            }
+            long deadline = System.currentTimeMillis() + perTaskTimeoutMs;
+            while (!cancelFlag.get()) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0L) {
+                    sp.future.cancel(true);
+                    if (sp.finalized.compareAndSet(false, true)) {
+                        if (markLatencyFailedOnTimeout) {
+                            sp.node.latencyMs = VeilProxySubscriptionManager.LATENCY_FAILED;
+                        }
+                        sp.node.checkedAt = System.currentTimeMillis();
+                        notifyProgress(listener, completed.incrementAndGet(), total, sp.node);
+                    }
+                    break;
+                }
+                try {
+                    sp.future.get(Math.min(remaining, 250L), TimeUnit.MILLISECONDS);
+                    break;
+                } catch (TimeoutException te) {
+                    // Re-check cancelFlag and remaining budget
+                } catch (Throwable t) {
+                    if (!cancelFlag.get() && sp.finalized.compareAndSet(false, true)) {
+                        if (markLatencyFailedOnTimeout) {
+                            sp.node.latencyMs = VeilProxySubscriptionManager.LATENCY_FAILED;
+                        }
+                        sp.node.checkedAt = System.currentTimeMillis();
+                        notifyProgress(listener, completed.incrementAndGet(), total, sp.node);
+                    }
+                    break;
+                }
+            }
+            if (cancelFlag.get() && !sp.future.isDone()) {
+                sp.future.cancel(true);
+            }
         }
     }
 
@@ -696,15 +972,6 @@ public final class VeilNodeProbeManager {
             long ms = System.currentTimeMillis() - t0;
             return new VeilProxyManager.TestResult(false, 0, ms, "", "", "", describeThrowable(t));
         }
-    }
-
-    private static void invokeAllQuietly(ExecutorService pool, List<Callable<Void>> tasks) {
-        try {
-            List<Future<Void>> futures = pool.invokeAll(tasks);
-            for (Future<Void> f : futures) {
-                try { f.get(); } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
     }
 
     private void notifyProgress(

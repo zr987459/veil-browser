@@ -62,9 +62,14 @@ public final class VeilProxySubscriptionManager {
     public static final int LATENCY_UNTESTED = -1;
     public static final int LATENCY_FAILED = -2;
 
-    private static final int FETCH_TIMEOUT_MS = 15_000;
+    private static final int FETCH_CONNECT_TIMEOUT_MS = 8_000;
+    private static final int FETCH_READ_TIMEOUT_MS = 12_000;
+    private static final int MAX_FETCH_REDIRECTS = 5;
     private static final int MAX_FETCH_BYTES = 8 * 1024 * 1024;
     private static final Pattern SAFE_HOST_SPLIT = Pattern.compile("^\\[(.+)]:(\\d+)$");
+    private static final Pattern CLASH_PROXIES_KEY_PATTERN = Pattern.compile("(?m)^\\s*proxies\\s*:");
+    private static final Pattern CLASH_FLOW_OR_BLOCK_ITEM_PATTERN =
+        Pattern.compile("(?m)^\\s*-\\s*(\\{.*(?:name|type)\\s*:|(?:name|type)\\s*:)");
 
     private static volatile VeilProxySubscriptionManager sDefaultInstance = null;
 
@@ -706,6 +711,17 @@ public final class VeilProxySubscriptionManager {
         final int localProxyPort,
         final FetchCallback callback
     ) {
+        fetchSubscriptionAsync(existingSubId, name, url, localProxyPort, 0, callback);
+    }
+
+    public void fetchSubscriptionAsync(
+        final String existingSubId,
+        final String name,
+        final String url,
+        final int primaryProxyPort,
+        final int fallbackProxyPort,
+        final FetchCallback callback
+    ) {
         if (mShutDown) {
             if (callback != null) {
                 postMain(new Runnable() {
@@ -717,20 +733,38 @@ public final class VeilProxySubscriptionManager {
             }
             return;
         }
-        mExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                final FetchResult res = fetchSubscriptionSync(existingSubId, name, url, localProxyPort);
-                if (callback != null) {
-                    postMain(new Runnable() {
-                        @Override
-                        public void run() {
-                            callback.onComplete(res);
-                        }
-                    });
+        try {
+            mExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    FetchResult res;
+                    try {
+                        res = fetchSubscriptionSync(existingSubId, name, url, primaryProxyPort, fallbackProxyPort);
+                    } catch (Throwable t) {
+                        res = new FetchResult(false, null, 0, "拉取异常: " + describeThrowable(t));
+                    }
+                    final FetchResult finalRes = res;
+                    if (callback != null) {
+                        postMain(new Runnable() {
+                            @Override
+                            public void run() {
+                                callback.onComplete(finalRes);
+                            }
+                        });
+                    }
                 }
+            });
+        } catch (Throwable t) {
+            if (callback != null) {
+                final FetchResult errRes = new FetchResult(false, null, 0, "拉取调度失败: " + describeThrowable(t));
+                postMain(new Runnable() {
+                    @Override
+                    public void run() {
+                        callback.onComplete(errRes);
+                    }
+                });
             }
-        });
+        }
     }
 
     public FetchResult fetchSubscriptionSync(
@@ -738,6 +772,16 @@ public final class VeilProxySubscriptionManager {
         String name,
         String urlStr,
         int localProxyPort
+    ) {
+        return fetchSubscriptionSync(existingSubId, name, urlStr, localProxyPort, 0);
+    }
+
+    public FetchResult fetchSubscriptionSync(
+        String existingSubId,
+        String name,
+        String urlStr,
+        int primaryProxyPort,
+        int fallbackProxyPort
     ) {
         String cleanUrl = urlStr == null ? "" : urlStr.trim();
         if (cleanUrl.isEmpty() || (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://"))) {
@@ -749,77 +793,67 @@ public final class VeilProxySubscriptionManager {
             : null;
         String subId = existing != null ? existing.id : UUID.randomUUID().toString();
 
-        Proxy proxy = localProxyPort > 0
-            ? new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", localProxyPort))
-            : Proxy.NO_PROXY;
+        // Dual-path fallback:
+        // - If primaryProxyPort > 0: try proxy first, then fast-fallback to direct (0).
+        // - Else: try direct (0) first, and if fallbackProxyPort > 0, fallback to proxy.
+        int[] portAttempts = primaryProxyPort > 0
+            ? new int[] { primaryProxyPort, 0 }
+            : (fallbackProxyPort > 0 ? new int[] { 0, fallbackProxyPort } : new int[] { 0 });
 
-        String body = null;
-        String userinfoHeader = null;
-        String contentDisp = null;
-        String profileTitle = null;
-        String currentUrl = cleanUrl;
-
-        try {
-            for (int hop = 0; hop < 5; hop++) {
-                HttpURLConnection conn = null;
-                try {
-                    URL u = new URL(currentUrl);
-                    conn = (HttpURLConnection) u.openConnection(proxy);
-                    conn.setInstanceFollowRedirects(false);
-                    conn.setConnectTimeout(FETCH_TIMEOUT_MS);
-                    conn.setReadTimeout(FETCH_TIMEOUT_MS);
-                    conn.setRequestMethod("GET");
-                    conn.setRequestProperty("User-Agent", MIHOMO_USER_AGENT);
-                    conn.setRequestProperty("Accept", "*/*");
-
-                    int code = conn.getResponseCode();
-                    if (code >= 300 && code < 400) {
-                        String loc = conn.getHeaderField("Location");
-                        if (loc == null || loc.trim().isEmpty()) {
-                            throw new IOException("HTTP " + code + " redirect without Location");
-                        }
-                        currentUrl = new URL(u, loc.trim()).toString();
-                        continue;
-                    }
-                    if (code < 200 || code >= 300) {
-                        throw new IOException("HTTP " + code);
-                    }
-                    userinfoHeader = findHeaderIgnoreCase(conn, "Subscription-Userinfo");
-                    contentDisp = findHeaderIgnoreCase(conn, "Content-Disposition");
-                    profileTitle = findHeaderIgnoreCase(conn, "profile-title");
-                    body = readBodyUtf8(conn.getInputStream(), MAX_FETCH_BYTES);
-                    break;
-                } finally {
-                    if (conn != null) {
-                        try { conn.disconnect(); } catch (Throwable ignored) {}
-                    }
+        FetchedHttpPayload payload = null;
+        String firstError = null;
+        String lastError = null;
+        for (int attemptIdx = 0; attemptIdx < portAttempts.length; attemptIdx++) {
+            int port = portAttempts[attemptIdx];
+            Proxy proxy = port > 0
+                ? new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", port))
+                : Proxy.NO_PROXY;
+            try {
+                FetchedHttpPayload candidate = executeSubscriptionHttpGet(cleanUrl, proxy);
+                if (candidate.body == null || candidate.body.trim().isEmpty()) {
+                    throw new IOException("订阅返回内容为空");
                 }
+                List<ProxyNode> probeNodes = parseSubscriptionContent(subId, candidate.body);
+                if (probeNodes.isEmpty()) {
+                    throw new IOException("未在订阅响应中解析到有效节点");
+                }
+                payload = candidate;
+                break;
+            } catch (Throwable t) {
+                String msg = describeThrowable(t);
+                if (firstError == null) firstError = msg;
+                lastError = msg;
             }
-        } catch (Throwable t) {
-            String err = describeThrowable(t);
+        }
+
+        if (payload == null) {
+            String errSummary = (firstError != null && lastError != null && !firstError.equals(lastError))
+                ? (firstError + " / 回退失败: " + lastError)
+                : (lastError != null ? lastError : "未知网络错误");
             if (existing != null) {
                 synchronized (mLock) {
-                    existing.lastError = err;
+                    existing.lastError = errSummary;
                 }
                 saveSync();
                 notifyChanged();
             }
-            return new FetchResult(false, existing, 0, "拉取失败: " + err);
+            return new FetchResult(false, existing, 0, "拉取失败: " + errSummary);
         }
 
-        if (body == null || body.trim().isEmpty()) {
-            return new FetchResult(false, existing, 0, "订阅返回内容为空");
-        }
-
-        List<ProxyNode> parsed = parseSubscriptionContent(subId, body);
+        List<ProxyNode> parsed = parseSubscriptionContent(subId, payload.body);
         if (parsed.isEmpty()) {
             return new FetchResult(false, existing, 0, "未在订阅响应中解析到有效节点");
         }
 
-        long[] info = parseSubscriptionUserinfo(userinfoHeader);
+        long[] info = parseSubscriptionUserinfo(payload.userinfoHeader);
         String resolvedName = (name != null && !name.trim().isEmpty())
             ? name.trim()
-            : deriveSubscriptionName(existing != null ? existing.name : "", profileTitle, contentDisp, cleanUrl);
+            : deriveSubscriptionName(
+                existing != null ? existing.name : "",
+                payload.profileTitle,
+                payload.contentDisp,
+                cleanUrl
+            );
 
         Subscription savedSub;
         synchronized (mLock) {
@@ -872,6 +906,65 @@ public final class VeilProxySubscriptionManager {
         saveSync();
         notifyChanged();
         return new FetchResult(true, savedSub, parsed.size(), "");
+    }
+
+    private static final class FetchedHttpPayload {
+        final String body;
+        final String userinfoHeader;
+        final String contentDisp;
+        final String profileTitle;
+
+        FetchedHttpPayload(String body, String userinfoHeader, String contentDisp, String profileTitle) {
+            this.body = body;
+            this.userinfoHeader = userinfoHeader;
+            this.contentDisp = contentDisp;
+            this.profileTitle = profileTitle;
+        }
+    }
+
+    private static FetchedHttpPayload executeSubscriptionHttpGet(String initialUrl, Proxy proxy) throws IOException {
+        String currentUrl = initialUrl;
+        for (int hop = 0; hop <= MAX_FETCH_REDIRECTS; hop++) {
+            HttpURLConnection conn = null;
+            try {
+                URL u = new URL(currentUrl);
+                conn = (HttpURLConnection) u.openConnection(proxy);
+                conn.setInstanceFollowRedirects(false);
+                conn.setUseCaches(false);
+                conn.setConnectTimeout(FETCH_CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(FETCH_READ_TIMEOUT_MS);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent", MIHOMO_USER_AGENT);
+                conn.setRequestProperty("Accept", "*/*");
+                conn.setRequestProperty("Connection", "close");
+
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    if (hop >= MAX_FETCH_REDIRECTS) {
+                        throw new IOException("重定向次数超过 " + MAX_FETCH_REDIRECTS + " 次");
+                    }
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.trim().isEmpty()) {
+                        throw new IOException("HTTP " + code + " redirect without Location");
+                    }
+                    currentUrl = new URL(u, loc.trim()).toString();
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    throw new IOException("HTTP " + code);
+                }
+                String userinfo = findHeaderIgnoreCase(conn, "Subscription-Userinfo");
+                String contentDisp = findHeaderIgnoreCase(conn, "Content-Disposition");
+                String profileTitle = findHeaderIgnoreCase(conn, "profile-title");
+                String body = readBodyUtf8(conn.getInputStream(), MAX_FETCH_BYTES);
+                return new FetchedHttpPayload(body, userinfo, contentDisp, profileTitle);
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+        throw new IOException("重定向次数过多");
     }
 
     private static String findHeaderIgnoreCase(HttpURLConnection conn, String targetName) {
@@ -1040,8 +1133,25 @@ public final class VeilProxySubscriptionManager {
 
     private static boolean looksLikeClashYaml(String s) {
         if (s == null || s.isEmpty()) return false;
-        return s.contains("\nproxies:") || s.startsWith("proxies:")
-            || Pattern.compile("(?m)^\\s*-\\s*(\\{.*name\\s*:|name\\s*:)").matcher(s).find();
+        return CLASH_PROXIES_KEY_PATTERN.matcher(s).find()
+            || CLASH_FLOW_OR_BLOCK_ITEM_PATTERN.matcher(s).find();
+    }
+
+    private static boolean isYamlListLine(String trimmed) {
+        if (trimmed == null || trimmed.isEmpty()) return false;
+        if ("---".equals(trimmed) || "...".equals(trimmed)) return false;
+        if ("-".equals(trimmed)) return true;
+        if (trimmed.charAt(0) != '-') return false;
+        char c1 = trimmed.charAt(1);
+        return c1 == ' ' || c1 == '\t' || c1 == '{';
+    }
+
+    private static boolean isProxiesKeyLine(String trimmed) {
+        if (trimmed == null) return false;
+        return "proxies:".equals(trimmed)
+            || trimmed.startsWith("proxies: ")
+            || trimmed.startsWith("proxies:\t")
+            || trimmed.startsWith("proxies:#");
     }
 
     // ------------------------------------------------------------------ Clash / Mihomo YAML Parser
@@ -1056,8 +1166,8 @@ public final class VeilProxySubscriptionManager {
         // If file starts directly with `- name:` or `- {`, treat whole file as proxy list
         for (String l : lines) {
             String t = l.trim();
-            if (t.isEmpty() || t.startsWith("#")) continue;
-            if (t.startsWith("-")) {
+            if (t.isEmpty() || t.startsWith("#") || "---".equals(t) || "...".equals(t)) continue;
+            if (isYamlListLine(t)) {
                 inProxies = true;
             }
             break;
@@ -1066,14 +1176,14 @@ public final class VeilProxySubscriptionManager {
         while (i < lines.length) {
             String line = lines[i];
             String trimmed = line.trim();
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+            if (trimmed.isEmpty() || trimmed.startsWith("#") || "---".equals(trimmed) || "...".equals(trimmed)) {
                 i++;
                 continue;
             }
             int indent = countLeadingSpaces(line);
 
             if (!inProxies) {
-                if (trimmed.equals("proxies:") || trimmed.startsWith("proxies:")) {
+                if (isProxiesKeyLine(trimmed)) {
                     inProxies = true;
                     proxiesKeyIndent = indent;
                 }
@@ -1082,18 +1192,21 @@ public final class VeilProxySubscriptionManager {
             }
 
             // Exit proxies section if a top-level non-list key appears
-            if (!trimmed.startsWith("-") && indent <= Math.max(0, proxiesKeyIndent) && trimmed.contains(":")) {
+            if (!isYamlListLine(trimmed) && indent <= Math.max(0, proxiesKeyIndent) && trimmed.contains(":")) {
                 break;
             }
 
-            if (trimmed.startsWith("-")) {
+            if (isYamlListLine(trimmed)) {
                 String afterDash = trimmed.substring(1).trim();
                 if (afterDash.startsWith("{")) {
                     // Flow-style YAML item (possibly spanning multiple lines until balanced '}')
-                    StringBuilder flowBuf = new StringBuilder(afterDash);
+                    StringBuilder flowBuf = new StringBuilder(stripInlineYamlComment(afterDash).trim());
                     int j = i + 1;
                     while (!isFlowBraceBalanced(flowBuf.toString()) && j < lines.length) {
-                        flowBuf.append(' ').append(lines[j].trim());
+                        String nextSeg = stripInlineYamlComment(lines[j]).trim();
+                        if (!nextSeg.isEmpty()) {
+                            flowBuf.append(' ').append(nextSeg);
+                        }
                         j++;
                     }
                     ProxyNode node = buildNodeFromYamlFlow(subscriptionId, flowBuf.toString().trim());
@@ -1127,7 +1240,12 @@ public final class VeilProxySubscriptionManager {
                         blockLines.add(nextLine.substring(cut));
                         j++;
                     }
-                    ProxyNode node = buildNodeFromYamlBlockLines(subscriptionId, blockLines);
+                    ProxyNode node;
+                    if (blockLines.size() == 1 && blockLines.get(0).trim().startsWith("{")) {
+                        node = buildNodeFromYamlFlow(subscriptionId, blockLines.get(0).trim());
+                    } else {
+                        node = buildNodeFromYamlBlockLines(subscriptionId, blockLines);
+                    }
                     if (node != null) out.add(node);
                     i = j;
                     continue;
@@ -1136,6 +1254,12 @@ public final class VeilProxySubscriptionManager {
             i++;
         }
         return out;
+    }
+
+    private static boolean canStartFlowQuote(String s, int i) {
+        if (i <= 0) return true;
+        char prev = s.charAt(i - 1);
+        return Character.isWhitespace(prev) || prev == ':' || prev == ',' || prev == '[' || prev == '{';
     }
 
     private static boolean isFlowBraceBalanced(String s) {
@@ -1153,8 +1277,8 @@ public final class VeilProxySubscriptionManager {
                 if (c == '\\') i++;
                 else if (c == '"') inDouble = false;
             } else {
-                if (c == '\'') inSingle = true;
-                else if (c == '"') inDouble = true;
+                if (c == '\'' && canStartFlowQuote(s, i)) inSingle = true;
+                else if (c == '"' && canStartFlowQuote(s, i)) inDouble = true;
                 else if (c == '{') depth++;
                 else if (c == '}') depth--;
             }
@@ -1168,7 +1292,7 @@ public final class VeilProxySubscriptionManager {
         String type = normalizeProtocolType(unquoteYaml(top.get("type")));
         String server = unquoteYaml(top.get("server"));
         int port = parseValidPort(unquoteYaml(top.get("port")));
-        if (type.isEmpty() || server.isEmpty() || port < 1) return null;
+        if (type.isEmpty() || isPlaceholderServer(server) || port < 1) return null;
 
         String rawProxyUrl = synthesizeRawProxyUrlIfSupported(
             type,
@@ -1202,7 +1326,7 @@ public final class VeilProxySubscriptionManager {
             if (!line.startsWith(" ") && !line.startsWith("\t") && !line.startsWith("-")) {
                 int colon = line.indexOf(':');
                 if (colon > 0) {
-                    String k = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                    String k = unquoteYaml(line.substring(0, colon).trim()).toLowerCase(Locale.ROOT);
                     String v = stripInlineYamlComment(line.substring(colon + 1)).trim();
                     v = unquoteYaml(v);
                     if ("name".equals(k)) name = v;
@@ -1215,7 +1339,7 @@ public final class VeilProxySubscriptionManager {
                 }
             }
         }
-        if (type.isEmpty() || server.isEmpty() || port < 1) return null;
+        if (type.isEmpty() || isPlaceholderServer(server) || port < 1) return null;
 
         String rawProxyUrl = synthesizeRawProxyUrlIfSupported(type, server, port, username, password, tls);
         String id = computeDeterministicNodeId(subscriptionId, type, server, port, name);
@@ -1283,8 +1407,8 @@ public final class VeilProxySubscriptionManager {
                     inDouble = false;
                 }
             } else {
-                if (c == '\'') inSingle = true;
-                else if (c == '"') inDouble = true;
+                if (c == '\'' && canStartFlowQuote(s, i)) inSingle = true;
+                else if (c == '"' && canStartFlowQuote(s, i)) inDouble = true;
                 else if (c == '{') brace++;
                 else if (c == '}') brace = Math.max(0, brace - 1);
                 else if (c == '[') bracket++;
@@ -1315,15 +1439,14 @@ public final class VeilProxySubscriptionManager {
                 if (c == '\\') i++;
                 else if (c == '"') inDouble = false;
             } else {
-                if (c == '\'') inSingle = true;
-                else if (c == '"') inDouble = true;
+                if (c == '\'' && canStartFlowQuote(s, i)) inSingle = true;
+                else if (c == '"' && canStartFlowQuote(s, i)) inDouble = true;
                 else if (c == ':' && (i + 1 >= s.length() || s.charAt(i + 1) == ' ' || s.charAt(i + 1) == '\t')) {
                     return i;
                 }
             }
         }
-        int idx = s.indexOf(':');
-        return idx;
+        return s.indexOf(':');
     }
 
     /**
@@ -1354,12 +1477,27 @@ public final class VeilProxySubscriptionManager {
         String[] lines = trimmed.split("\\r?\\n");
         StringBuilder sb = new StringBuilder();
         sb.append("name: ").append(safeName);
+        boolean skippingTopNameContinuation = false;
         for (String line : lines) {
-            if (!line.startsWith(" ") && !line.startsWith("\t")) {
+            if (line.trim().isEmpty()) {
+                continue;
+            }
+            boolean isTopLevel = !line.startsWith(" ") && !line.startsWith("\t") && !line.startsWith("-");
+            if (isTopLevel) {
+                skippingTopNameContinuation = false;
                 int colon = line.indexOf(':');
-                if (colon > 0 && "name".equalsIgnoreCase(line.substring(0, colon).trim())) {
-                    continue;
+                if (colon > 0) {
+                    String k = unquoteYaml(line.substring(0, colon).trim());
+                    if ("name".equalsIgnoreCase(k)) {
+                        String valPart = stripInlineYamlComment(line.substring(colon + 1)).trim();
+                        if (valPart.isEmpty() || valPart.startsWith("|") || valPart.startsWith(">")) {
+                            skippingTopNameContinuation = true;
+                        }
+                        continue;
+                    }
                 }
+            } else if (skippingTopNameContinuation) {
+                continue;
             }
             sb.append('\n').append(line);
         }
@@ -1428,7 +1566,7 @@ public final class VeilProxySubscriptionManager {
         if (hp == null) return null;
         String server = hp[0];
         int port = parseValidPort(hp[1]);
-        if (port < 1) return null;
+        if (isPlaceholderServer(server) || port < 1) return null;
 
         String normType = isHttpsProxy ? "http" : ("http".equals(scheme) ? "http" : "socks5");
         if (name.isEmpty()) name = server + ":" + port;
@@ -1488,7 +1626,8 @@ public final class VeilProxySubscriptionManager {
 
             String decodedUi = userInfo.contains(":") ? userInfo : decodeBase64Utf8(userInfo);
             if (!decodedUi.contains(":")) {
-                decodedUi = decodeBase64Utf8(userInfo);
+                String urlDec = urlDecodeUtf8(userInfo);
+                decodedUi = urlDec.contains(":") ? urlDec : decodeBase64Utf8(urlDec);
             }
             int colon = decodedUi.indexOf(':');
             if (colon <= 0) return null;
@@ -1511,7 +1650,7 @@ public final class VeilProxySubscriptionManager {
             port = parseValidPort(hp[1]);
         }
 
-        if (server.isEmpty() || port < 1 || method.isEmpty()) return null;
+        if (isPlaceholderServer(server) || port < 1 || method.isEmpty()) return null;
         if (name.isEmpty()) name = server + ":" + port;
 
         StringBuilder yaml = new StringBuilder();
@@ -1535,13 +1674,21 @@ public final class VeilProxySubscriptionManager {
                 if (pluginParts.length > 1) {
                     yaml.append('\n').append("plugin-opts:");
                     for (int k = 1; k < pluginParts.length; k++) {
-                        int eq = pluginParts[k].indexOf('=');
+                        String part = pluginParts[k].trim();
+                        if (part.isEmpty()) continue;
+                        int eq = part.indexOf('=');
                         if (eq > 0) {
-                            String pk = pluginParts[k].substring(0, eq).trim();
-                            String pv = pluginParts[k].substring(eq + 1).trim();
+                            String pk = part.substring(0, eq).trim();
+                            String pv = part.substring(eq + 1).trim();
                             if ("obfs".equals(pk)) pk = "mode";
                             if ("obfs-host".equals(pk)) pk = "host";
-                            yaml.append("\n  ").append(pk).append(": ").append(yamlQuote(pv));
+                            if ("tls".equalsIgnoreCase(pk) || "mux".equalsIgnoreCase(pk)) {
+                                yaml.append("\n  ").append(pk.toLowerCase(Locale.ROOT)).append(": ").append(isTruthy(pv));
+                            } else {
+                                yaml.append("\n  ").append(pk).append(": ").append(yamlQuote(pv));
+                            }
+                        } else if ("tls".equalsIgnoreCase(part) || "mux".equalsIgnoreCase(part)) {
+                            yaml.append("\n  ").append(part.toLowerCase(Locale.ROOT)).append(": true");
                         }
                     }
                 }
@@ -1560,13 +1707,18 @@ public final class VeilProxySubscriptionManager {
         int hash = b64.indexOf('#');
         if (hash >= 0) b64 = b64.substring(0, hash);
         String jsonStr = decodeBase64Utf8(b64);
-        if (jsonStr.isEmpty()) return null;
+        if (jsonStr.isEmpty() || !jsonStr.trim().startsWith("{")) {
+            if (line.contains("@")) {
+                return parseVmessAuthorityUri(subscriptionId, line);
+            }
+            return null;
+        }
         try {
             JSONObject obj = new JSONObject(jsonStr);
             String server = obj.optString("add", "").trim();
             int port = parseValidPort(String.valueOf(obj.opt("port")));
             String uuid = obj.optString("id", "").trim();
-            if (server.isEmpty() || port < 1 || uuid.isEmpty()) return null;
+            if (isPlaceholderServer(server) || port < 1 || uuid.isEmpty()) return null;
 
             String name = obj.optString("ps", "").trim();
             if (name.isEmpty()) name = server + ":" + port;
@@ -1583,7 +1735,9 @@ public final class VeilProxySubscriptionManager {
             String sni = obj.optString("sni", "").trim();
             String fp = obj.optString("fp", "").trim();
             String alpn = obj.optString("alpn", "").trim();
-            boolean allowInsecure = isTruthy(String.valueOf(obj.opt("allowInsecure")));
+            boolean allowInsecure = isTruthy(String.valueOf(obj.opt("allowInsecure")))
+                || isTruthy(String.valueOf(obj.opt("insecure")))
+                || isTruthy(String.valueOf(obj.opt("skip-cert-verify")));
 
             boolean useTls = "tls".equals(tls) || "1".equals(tls) || "true".equals(tls);
             String servername = !sni.isEmpty() ? sni : host;
@@ -1622,6 +1776,46 @@ public final class VeilProxySubscriptionManager {
         }
     }
 
+    private static ProxyNode parseVmessAuthorityUri(String subscriptionId, String line) {
+        UriParts p = parseAuthorityUri("vmess://", line);
+        if (p == null || p.userInfo.isEmpty()) return null;
+        String security = p.query.getOrDefault("security", "").toLowerCase(Locale.ROOT);
+        String encryption = p.query.getOrDefault("encryption", "auto");
+        if (encryption.isEmpty()) encryption = "auto";
+        String sni = p.query.getOrDefault("sni", "");
+        String fp = p.query.getOrDefault("fp", "");
+        String net = p.query.getOrDefault("type", "tcp").toLowerCase(Locale.ROOT);
+        String path = p.query.getOrDefault("path", "");
+        String host = p.query.getOrDefault("host", "");
+        String serviceName = p.query.getOrDefault("serviceName", "");
+        String alpn = p.query.getOrDefault("alpn", "");
+        boolean insecure = isQueryInsecure(p.query);
+
+        StringBuilder yaml = new StringBuilder();
+        yaml.append("name: ").append(yamlQuote(p.name)).append('\n');
+        yaml.append("type: vmess\n");
+        yaml.append("server: ").append(yamlQuote(p.server)).append('\n');
+        yaml.append("port: ").append(p.port).append('\n');
+        yaml.append("uuid: ").append(yamlQuote(p.userInfo)).append('\n');
+        yaml.append("alterId: 0\n");
+        yaml.append("cipher: ").append(yamlQuote(encryption)).append('\n');
+        yaml.append("udp: true");
+        if ("tls".equals(security)) {
+            yaml.append("\ntls: true");
+            if (!sni.isEmpty()) yaml.append("\nservername: ").append(yamlQuote(sni));
+            if (insecure) yaml.append("\nskip-cert-verify: true");
+        }
+        if (!fp.isEmpty()) yaml.append("\nclient-fingerprint: ").append(yamlQuote(fp));
+        appendAlpnYaml(yaml, alpn);
+        appendTransportYaml(yaml, net, path, host, serviceName);
+
+        String id = computeDeterministicNodeId(subscriptionId, "vmess", p.server, p.port, p.name);
+        return new ProxyNode(
+            id, subscriptionId, p.name, "vmess", p.server, p.port, "", yaml.toString(),
+            LATENCY_UNTESTED, -1, "", "", "", "", "", "", "", 0L
+        );
+    }
+
     private static ProxyNode parseVlessNode(String subscriptionId, String line) {
         UriParts p = parseAuthorityUri("vless://", line);
         if (p == null || p.userInfo.isEmpty()) return null;
@@ -1638,11 +1832,13 @@ public final class VeilProxySubscriptionManager {
         String host = p.query.getOrDefault("host", "");
         String serviceName = p.query.getOrDefault("serviceName", "");
         String alpn = p.query.getOrDefault("alpn", "");
-        boolean insecure = isTruthy(p.query.get("allowInsecure"))
-            || isTruthy(p.query.get("insecure"))
-            || isTruthy(p.query.get("skip-cert-verify"));
+        boolean insecure = isQueryInsecure(p.query);
 
-        boolean useTls = "tls".equals(security) || "reality".equals(security);
+        boolean isReality = "reality".equals(security) || !pbk.isEmpty();
+        boolean useTls = "tls".equals(security) || isReality;
+        if (isReality && fp.isEmpty()) {
+            fp = "chrome";
+        }
 
         StringBuilder yaml = new StringBuilder();
         yaml.append("name: ").append(yamlQuote(p.name)).append('\n');
@@ -1666,7 +1862,7 @@ public final class VeilProxySubscriptionManager {
         if (insecure) {
             yaml.append("\nskip-cert-verify: true");
         }
-        if ("reality".equals(security) || !pbk.isEmpty()) {
+        if (isReality) {
             yaml.append("\nreality-opts:");
             yaml.append("\n  public-key: ").append(yamlQuote(pbk));
             if (!sid.isEmpty()) {
@@ -1687,16 +1883,14 @@ public final class VeilProxySubscriptionManager {
         UriParts p = parseAuthorityUri("trojan://", line);
         if (p == null || p.userInfo.isEmpty()) return null;
 
-        String sni = p.query.getOrDefault("sni", "");
+        String sni = p.query.getOrDefault("sni", p.query.getOrDefault("peer", ""));
         String fp = p.query.getOrDefault("fp", "");
         String net = p.query.getOrDefault("type", "tcp").toLowerCase(Locale.ROOT);
         String path = p.query.getOrDefault("path", "");
         String host = p.query.getOrDefault("host", "");
         String serviceName = p.query.getOrDefault("serviceName", "");
         String alpn = p.query.getOrDefault("alpn", "");
-        boolean insecure = isTruthy(p.query.get("allowInsecure"))
-            || isTruthy(p.query.get("insecure"))
-            || isTruthy(p.query.get("skip-cert-verify"));
+        boolean insecure = isQueryInsecure(p.query);
 
         StringBuilder yaml = new StringBuilder();
         yaml.append("name: ").append(yamlQuote(p.name)).append('\n');
@@ -1734,16 +1928,16 @@ public final class VeilProxySubscriptionManager {
         String obfsPass = p.query.getOrDefault("obfs-password", "");
         String alpn = p.query.getOrDefault("alpn", "");
         String mport = p.query.getOrDefault("mport", p.query.getOrDefault("ports", ""));
-        boolean insecure = isTruthy(p.query.get("insecure"))
-            || isTruthy(p.query.get("allowInsecure"))
-            || isTruthy(p.query.get("skip-cert-verify"));
+        String pinSha256 = p.query.getOrDefault("pinSHA256", "");
+        boolean insecure = isQueryInsecure(p.query);
 
         StringBuilder yaml = new StringBuilder();
         yaml.append("name: ").append(yamlQuote(p.name)).append('\n');
         yaml.append("type: hysteria2\n");
         yaml.append("server: ").append(yamlQuote(p.server)).append('\n');
         yaml.append("port: ").append(p.port).append('\n');
-        yaml.append("password: ").append(yamlQuote(p.userInfo));
+        yaml.append("password: ").append(yamlQuote(p.userInfo)).append('\n');
+        yaml.append("udp: true");
         if (!sni.isEmpty()) {
             yaml.append("\nsni: ").append(yamlQuote(sni));
         }
@@ -1755,6 +1949,9 @@ public final class VeilProxySubscriptionManager {
         }
         if (!mport.isEmpty()) {
             yaml.append("\nports: ").append(yamlQuote(mport));
+        }
+        if (!pinSha256.isEmpty()) {
+            yaml.append("\nfingerprint: ").append(yamlQuote(pinSha256));
         }
         if (insecure) {
             yaml.append("\nskip-cert-verify: true");
@@ -1784,16 +1981,15 @@ public final class VeilProxySubscriptionManager {
         String udpRelay = p.query.getOrDefault("udp_relay_mode", p.query.getOrDefault("udp-relay-mode", ""));
         String alpn = p.query.getOrDefault("alpn", "");
         boolean disableSni = isTruthy(p.query.get("disable_sni")) || isTruthy(p.query.get("disable-sni"));
-        boolean insecure = isTruthy(p.query.get("allow_insecure"))
-            || isTruthy(p.query.get("allowInsecure"))
-            || isTruthy(p.query.get("insecure"));
+        boolean insecure = isQueryInsecure(p.query);
 
         StringBuilder yaml = new StringBuilder();
         yaml.append("name: ").append(yamlQuote(p.name)).append('\n');
         yaml.append("type: tuic\n");
         yaml.append("server: ").append(yamlQuote(p.server)).append('\n');
         yaml.append("port: ").append(p.port).append('\n');
-        yaml.append("uuid: ").append(yamlQuote(uuid));
+        yaml.append("uuid: ").append(yamlQuote(uuid)).append('\n');
+        yaml.append("udp: true");
         if (!password.isEmpty()) {
             yaml.append("\npassword: ").append(yamlQuote(password));
         }
@@ -1819,6 +2015,14 @@ public final class VeilProxySubscriptionManager {
             id, subscriptionId, p.name, "tuic", p.server, p.port, "", yaml.toString(),
             LATENCY_UNTESTED, -1, "", "", "", "", "", "", "", 0L
         );
+    }
+
+    private static boolean isQueryInsecure(Map<String, String> query) {
+        if (query == null || query.isEmpty()) return false;
+        return isTruthy(query.get("allowInsecure"))
+            || isTruthy(query.get("allow_insecure"))
+            || isTruthy(query.get("insecure"))
+            || isTruthy(query.get("skip-cert-verify"));
     }
 
     private static void appendAlpnYaml(StringBuilder yaml, String alpn) {
@@ -1874,6 +2078,20 @@ public final class VeilProxySubscriptionManager {
                     yaml.append("\n    - ").append(yamlQuote(host));
                 }
             }
+        } else if ("http".equals(net)) {
+            yaml.append("\nnetwork: http");
+            if (!path.isEmpty() || !host.isEmpty()) {
+                yaml.append("\nhttp-opts:");
+                if (!path.isEmpty()) {
+                    yaml.append("\n  path:");
+                    yaml.append("\n    - ").append(yamlQuote(path));
+                }
+                if (!host.isEmpty()) {
+                    yaml.append("\n  headers:");
+                    yaml.append("\n    Host:");
+                    yaml.append("\n      - ").append(yamlQuote(host));
+                }
+            }
         }
     }
 
@@ -1917,7 +2135,7 @@ public final class VeilProxySubscriptionManager {
         if (hp == null) return null;
         String server = hp[0];
         int port = parseValidPort(hp[1]);
-        if (server.isEmpty() || port < 1) return null;
+        if (isPlaceholderServer(server) || port < 1) return null;
         if (name.isEmpty()) name = server + ":" + port;
         return new UriParts(userInfo, server, port, query, name);
     }
@@ -1940,6 +2158,26 @@ public final class VeilProxySubscriptionManager {
     }
 
     // ------------------------------------------------------------------ Helpers
+
+    public static boolean isPlaceholderServer(String server) {
+        if (server == null) return true;
+        String s = server.trim().toLowerCase(Locale.ROOT);
+        if (s.startsWith("[") && s.endsWith("]") && s.length() > 2) {
+            s = s.substring(1, s.length() - 1).trim();
+        }
+        if (s.isEmpty()) return true;
+        if ("127.0.0.1".equals(s)
+            || "0.0.0.0".equals(s)
+            || "localhost".equals(s)
+            || "localhost.localdomain".equals(s)
+            || "::1".equals(s)
+            || "::".equals(s)
+            || "0:0:0:0:0:0:0:1".equals(s)
+            || "0:0:0:0:0:0:0:0".equals(s)) {
+            return true;
+        }
+        return s.startsWith("127.");
+    }
 
     public static String normalizeProtocolType(String raw) {
         if (raw == null) return "";
@@ -2098,8 +2336,7 @@ public final class VeilProxySubscriptionManager {
             int n;
             while ((n = in.read(buf)) != -1) {
                 if (total + n > maxBytes) {
-                    out.write(buf, 0, maxBytes - total);
-                    break;
+                    throw new IOException("订阅响应超过 " + (maxBytes / (1024 * 1024)) + "MB 安全限制");
                 }
                 out.write(buf, 0, n);
                 total += n;
