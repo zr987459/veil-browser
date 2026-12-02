@@ -211,6 +211,14 @@ public class WebAutomationDriver {
         }
     }
 
+    private static long nowMs() {
+        try {
+            long t = SystemClock.uptimeMillis();
+            if (t > 0L) return t;
+        } catch (Throwable ignored) {}
+        return System.nanoTime() / 1_000_000L;
+    }
+
     private String unescapeEvaluateResult(String raw) {
         if (raw == null || "null".equals(raw)) return "";
         String trimmed = raw.trim();
@@ -334,7 +342,7 @@ public class WebAutomationDriver {
         }
         if (preTab != null && preTab.id > 0 && mRenderGate.isTabCongested(preTab.id)) {
             RendererSingleFlightGate.ProbeTicket probe =
-                mRenderGate.tryBeginRecoveryProbe(preTab.id, SystemClock.uptimeMillis());
+                mRenderGate.tryBeginRecoveryProbe(preTab.id, nowMs());
             if (probe == null || !probeCongestedTabRecoverySync(preTab.id, probe)) {
                 return "{\"ok\":false,\"error\":\"RENDERER_BUSY\"}";
             }
@@ -405,14 +413,14 @@ public class WebAutomationDriver {
                 callerTimedOut.set(true);
                 RendererSingleFlightGate.Ticket ticket = ticketRef.get();
                 if (ticket != null) {
-                    mRenderGate.onTimedOut(ticket, SystemClock.uptimeMillis());
+                    mRenderGate.onTimedOut(ticket, nowMs());
                 }
             }
         } catch (InterruptedException e) {
             callerTimedOut.set(true);
             RendererSingleFlightGate.Ticket ticket = ticketRef.get();
             if (ticket != null) {
-                mRenderGate.onTimedOut(ticket, SystemClock.uptimeMillis());
+                mRenderGate.onTimedOut(ticket, nowMs());
             }
             Thread.currentThread().interrupt();   // preserve the interrupt for the caller
             Log.w(TAG, "Interrupted while waiting for a JS evaluation result", e);
@@ -553,13 +561,13 @@ public class WebAutomationDriver {
      */
     public String evaluateJsAsync(final String userCode, long timeoutMs) {
         long effTimeout = Math.max(200, timeoutMs);
-        long deadline = SystemClock.uptimeMillis() + effTimeout;
+        long deadline = nowMs() + effTimeout;
         List<JsEvalShaper.Candidate> candidates = JsEvalShaper.candidates(userCode);
         StringBuilder triedModes = new StringBuilder();
 
         for (JsEvalShaper.Candidate cand : candidates) {
             final String callId = "eval_" + System.nanoTime() + "_" + (int) (Math.random() * 100000);
-            long remaining = deadline - SystemClock.uptimeMillis();
+            long remaining = deadline - nowMs();
             if (remaining <= 0) {
                 return evalError("ASYNC_TIMEOUT", "eval timed out before code could be injected", effTimeout);
             }
@@ -612,7 +620,7 @@ public class WebAutomationDriver {
         String q = JSONObject.quote(callId);
         String expr = "(function(){var m=window.__acidEvalResults; if(!m||!(" + q + " in m)) return null;" +
             " var p=m[" + q + "]; delete m[" + q + "]; return p;})()";
-        while (SystemClock.uptimeMillis() < deadline) {
+        while (nowMs() < deadline) {
             String r = evaluateJsSync(expr, 1000);
             if (r != null && r.contains("\"RENDERER_BUSY\"")) {
                 return evalError("RENDERER_BUSY", "renderer main thread became busy while waiting for eval result", effTimeout);
@@ -1001,7 +1009,7 @@ public class WebAutomationDriver {
         ensureBridgeInjectedSync();
         long effectiveQuietMs = Math.max(50, quietMs > 0 ? quietMs : 300);
         long effectiveTimeout = Math.max(effectiveQuietMs, Math.min(30000, timeoutMs > 0 ? timeoutMs : 5000));
-        long startTime = SystemClock.uptimeMillis();
+        long startTime = nowMs();
         long deadline = startTime + effectiveTimeout;
 
         String cond = (condition != null && !condition.trim().isEmpty()) ? condition.toLowerCase().trim() : "stable";
@@ -1095,7 +1103,7 @@ public class WebAutomationDriver {
                         }
                     }
                 }
-                if (SystemClock.uptimeMillis() >= deadline) break;
+                if (nowMs() >= deadline) break;
                 try {
                     Thread.sleep((raw != null && raw.contains("RENDERER_BUSY")) ? 250 : 150);
                 } catch (InterruptedException e) {
@@ -1103,7 +1111,7 @@ public class WebAutomationDriver {
                     Log.w(TAG, "Wait-condition poll loop interrupted; returning current result", e);
                     break;
                 }
-                if (SystemClock.uptimeMillis() >= deadline) break;
+                if (nowMs() >= deadline) break;
             }
             if (!satisfied && errorCode == null) {
                 if ((lastCheck == null && isTargetTabCongested())
@@ -1121,7 +1129,7 @@ public class WebAutomationDriver {
             }
         }
 
-        long elapsed = SystemClock.uptimeMillis() - startTime;
+        long elapsed = nowMs() - startTime;
         JSONObject snapshot = includeSnapshot ? observeSync(mHost.isSomEnabled(), true, false) : null;
         JSONObject out = new JSONObject();
         try {
@@ -1217,9 +1225,9 @@ public class WebAutomationDriver {
 
         if (!isMainLooper() && mMainHandler != null) {
             try {
-                long deadline = SystemClock.uptimeMillis() + Math.max(1200, waitSettleMs);
+                long deadline = nowMs() + Math.max(1200, waitSettleMs);
                 Thread.sleep(350);
-                while (SystemClock.uptimeMillis() < deadline) {
+                while (nowMs() < deadline) {
                     final AtomicReference<Boolean> readyRef = new AtomicReference<Boolean>(false);
                     final AtomicReference<Boolean> geckoRef = new AtomicReference<Boolean>(false);
                     final CountDownLatch stepLatch = new CountDownLatch(1);
@@ -1625,7 +1633,7 @@ public class WebAutomationDriver {
     }
 
     private void dispatchHardwareMotionTap(final View targetView, final float x, final float y) {
-        final long downTime = SystemClock.uptimeMillis();
+        final long downTime = nowMs();
         MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
         targetView.dispatchTouchEvent(down);
         down.recycle();
@@ -1633,7 +1641,7 @@ public class WebAutomationDriver {
         mMainHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                long upTime = SystemClock.uptimeMillis();
+                long upTime = nowMs();
                 MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0);
                 targetView.dispatchTouchEvent(up);
                 up.recycle();
@@ -1697,7 +1705,7 @@ public class WebAutomationDriver {
 
         final int steps = Math.max(8, (int) (effDuration / 16L));
         final long stepDelay = Math.max(10L, effDuration / steps);
-        final long downTime = SystemClock.uptimeMillis();
+        final long downTime = nowMs();
         final CountDownLatch downLatch = new CountDownLatch(1);
         mMainHandler.post(new Runnable() {
             @Override
@@ -1727,7 +1735,7 @@ public class WebAutomationDriver {
                     @Override
                     public void run() {
                         try {
-                            long now = SystemClock.uptimeMillis();
+                            long now = nowMs();
                             MotionEvent move = MotionEvent.obtain(downTime, now, MotionEvent.ACTION_MOVE, cx, cy, 0);
                             view.dispatchTouchEvent(move);
                             move.recycle();
@@ -1743,7 +1751,7 @@ public class WebAutomationDriver {
                 @Override
                 public void run() {
                     try {
-                        long now = SystemClock.uptimeMillis();
+                        long now = nowMs();
                         MotionEvent up = MotionEvent.obtain(downTime, now, MotionEvent.ACTION_UP, toViewX, toViewY, 0);
                         view.dispatchTouchEvent(up);
                         up.recycle();

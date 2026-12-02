@@ -524,8 +524,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20011, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.10", BuildInfo.VERSION_NAME);
+    assertEquals(20012, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.11", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();

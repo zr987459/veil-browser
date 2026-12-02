@@ -68,6 +68,7 @@ android {
     testOptions {
         unitTests {
             includeAndroidResources = false
+            returnDefaultValues = true
         }
     }
 }
