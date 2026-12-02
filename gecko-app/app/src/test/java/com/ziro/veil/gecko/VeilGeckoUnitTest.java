@@ -338,7 +338,13 @@ public class VeilGeckoUnitTest {
       assertTrue(yaml.contains("180.76.76.76"));
       assertTrue(yaml.contains("8.8.8.8"));
       assertTrue(yaml.contains("1.1.1.1"));
-      String dnsSection = yaml.substring(yaml.indexOf("dns:\n"), yaml.indexOf("proxies:\n"));
+      int dnsStart = yaml.indexOf("dns:\n");
+      int dnsEnd = yaml.indexOf("proxies:\n");
+      int listenersIdx = yaml.indexOf("listeners:\n");
+      if (listenersIdx > dnsStart && listenersIdx < dnsEnd) dnsEnd = listenersIdx;
+      int ctrlIdx = yaml.indexOf("external-controller:");
+      if (ctrlIdx > dnsStart && ctrlIdx < dnsEnd) dnsEnd = ctrlIdx;
+      String dnsSection = yaml.substring(dnsStart, dnsEnd);
       assertFalse("DNS block must not configure listen: port", dnsSection.contains("listen:"));
     }
 
