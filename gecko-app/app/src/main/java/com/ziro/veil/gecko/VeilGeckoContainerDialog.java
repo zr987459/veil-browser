@@ -347,10 +347,11 @@ public final class VeilGeckoContainerDialog {
             }
         });
 
+        final Dialog[] shownRef = new Dialog[1];
         clearDataBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                dialog.dismiss();
+                if (shownRef[0] != null) shownRef[0].dismiss();
                 callback.onClearContainerData(container);
             }
         });
@@ -358,12 +359,12 @@ public final class VeilGeckoContainerDialog {
             deleteBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    dialog.dismiss();
+                    if (shownRef[0] != null) shownRef[0].dismiss();
                     callback.onDeleteContainer(container);
                 }
             });
         }
-        dialog.show();
+        shownRef[0] = dialog.show();
     }
 
     private static EditText styledInput(Activity activity, boolean dark, String hint, String value) {

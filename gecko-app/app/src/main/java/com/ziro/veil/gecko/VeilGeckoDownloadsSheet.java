@@ -1,6 +1,8 @@
 package com.ziro.veil.gecko;
 
 import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
@@ -354,7 +356,10 @@ public class VeilGeckoDownloadsSheet extends AcidBottomSheetView {
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_FILE, "复制链接", new Runnable() {
             @Override
             public void run() {
-                AcidTheme.copyToClipboard(ctx, item.url);
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("url", item.url != null ? item.url : ""));
+                }
                 AcidFeedback.info(ctx, AcidLocale.tr("已复制下载链接"));
             }
         }));

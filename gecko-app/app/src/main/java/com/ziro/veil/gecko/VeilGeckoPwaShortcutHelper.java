@@ -57,7 +57,7 @@ public final class VeilGeckoPwaShortcutHelper {
     ) {
         if (ctx == null || TextUtils.isEmpty(pageUrl)) return;
         final String cid = container != null ? container.id : VeilGeckoContainer.DEFAULT_ID;
-        final String cLabel = container != null ? container.label : "默认环境";
+        final String cLabel = container != null ? container.name : "默认环境";
         final int cColor = container != null ? container.color : AcidTheme.accent(dark);
 
         String initialTitle = !TextUtils.isEmpty(pageTitle) ? pageTitle.trim() : VeilGeckoUrlUtils.extractDisplayHost(pageUrl);

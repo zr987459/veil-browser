@@ -365,7 +365,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
             if (t == activeTab) activeIdx = i;
             String u = isLocalHomeUrl(t.url) ? TabSessionRepository.HOME_URL : t.url;
             entries.add(new TabSessionRepository.SavedTabEntry(
-                u, t.title, t.containerId, "", false
+                u, t.title, t.isDesktopMode, t.containerId
             ));
         }
         dataStore.saveTabSession(entries, activeIdx);
@@ -806,7 +806,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
 
     private void applyThemeColors() {
         mDark = dataStore.isDarkMode();
-        int bg = AcidTheme.surface(mDark);
+        int bg = AcidTheme.bg(mDark);
         int text = AcidTheme.text(mDark);
         int muted = AcidTheme.muted(mDark);
         int accent = AcidTheme.accent(mDark);
