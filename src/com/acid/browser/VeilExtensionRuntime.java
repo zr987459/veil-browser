@@ -136,10 +136,8 @@ public final class VeilExtensionRuntime {
     // 1. Standard Chrome Match Pattern Matcher (Pure Static Testable)
     // =========================================================================
 
-    /**
-     * Evaluates whether {@code url} matches a standard Chrome extension match pattern
-     * ({@code <all_urls>}, {@code *://*/*}, {@code https://*.example.com/*}, {@code http://host/path*}).
-     */
+    // Evaluates whether url matches a standard Chrome extension match pattern
+    // (<all_urls>, *://*/*, https://*.example.com/*, http://host/path*).
     public static boolean matchesPattern(String pattern, String url) {
         if (pattern == null || url == null) return false;
         String p = pattern.trim();
