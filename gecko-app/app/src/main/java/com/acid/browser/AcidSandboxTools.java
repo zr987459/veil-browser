@@ -1673,7 +1673,8 @@ public class AcidSandboxTools {
         if (tab == null) return "unknown";
         if (tab.usingGecko) return "gecko";
         String u = tab.url != null ? tab.url.trim() : "";
-        if (u.isEmpty() || "about:blank".equalsIgnoreCase(u) || BrowserController.isHomeUrl(u)) {
+        if (u.isEmpty() || "about:blank".equalsIgnoreCase(u)
+            || BrowserController.isHomeUrl(u, BrowserController.HOME_URL)) {
             return "internal-home";
         }
         if (tab.pendingLazyLoad && (u.startsWith("http://") || u.startsWith("https://"))) {
