@@ -47,6 +47,14 @@ public final class VeilPinchZoom {
         void onZoomChanged(int percent, boolean committed);
     }
 
+    public interface UrlProvider {
+        String getCurrentUrl();
+    }
+
+    public interface GeckoZoomApplier {
+        void applyViewportSpec(String url, ViewportSpec spec, boolean desktopMode, boolean committed);
+    }
+
     public interface Store {
         int get(String url);
         void set(String url, int pct);
@@ -121,9 +129,12 @@ public final class VeilPinchZoom {
         "window.__veilZoomFix();" +
         "}catch(e){}})();";
 
+    private final View mTargetView;
     private final WebView mWebView;
     private final Listener mListener;
     private final Store mStore;
+    private final UrlProvider mUrlProvider;
+    private final GeckoZoomApplier mGeckoApplier;
     private final View.OnTouchListener mDelegateTouchListener;
     private final ScaleGestureDetector mDetector;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
@@ -161,18 +172,24 @@ public final class VeilPinchZoom {
     };
 
     private VeilPinchZoom(
+        View targetView,
         WebView webView,
         Listener listener,
         Store store,
+        UrlProvider urlProvider,
+        GeckoZoomApplier geckoApplier,
         View.OnTouchListener delegateTouchListener
     ) {
+        mTargetView = targetView;
         mWebView = webView;
         mListener = listener;
         mStore = store;
+        mUrlProvider = urlProvider;
+        mGeckoApplier = geckoApplier;
         mDelegateTouchListener = delegateTouchListener;
-        mLiveZoom = cur();
+        mLiveZoom = cur(currentUrl());
         mDetector = new ScaleGestureDetector(
-            webView.getContext(),
+            targetView.getContext(),
             new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override
                 public boolean onScale(ScaleGestureDetector d) {
@@ -200,7 +217,9 @@ public final class VeilPinchZoom {
     ) {
         if (webView == null) return null;
         configure(webView);
-        final VeilPinchZoom z = new VeilPinchZoom(webView, listener, store, delegateTouchListener);
+        final VeilPinchZoom z = new VeilPinchZoom(
+            webView, webView, listener, store, null, null, delegateTouchListener
+        );
         webView.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
@@ -211,8 +230,50 @@ public final class VeilPinchZoom {
             @Override
             public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 if (z.mDetached) return;
-                if ((r - l) != (or - ol) && (r - l) > 0 && z.handles(webView.getUrl()) && z.cur() != 100) {
-                    applyPercent(webView, z.cur(), z.isDesktop(webView.getUrl()));
+                String url = z.currentUrl();
+                if ((r - l) != (or - ol) && (r - l) > 0 && z.isTargetEligible(url) && z.cur(url) != 100) {
+                    applyPercent(webView, z.cur(url), z.isDesktop(url));
+                }
+            }
+        });
+        return z;
+    }
+
+    public static VeilPinchZoom attachToGeckoView(
+        View geckoView,
+        Listener listener,
+        Store store,
+        UrlProvider urlProvider,
+        GeckoZoomApplier applier
+    ) {
+        return attachToGeckoView(geckoView, listener, store, urlProvider, applier, null);
+    }
+
+    public static VeilPinchZoom attachToGeckoView(
+        View geckoView,
+        Listener listener,
+        Store store,
+        UrlProvider urlProvider,
+        GeckoZoomApplier applier,
+        View.OnTouchListener delegateTouchListener
+    ) {
+        if (geckoView == null) return null;
+        final VeilPinchZoom z = new VeilPinchZoom(
+            geckoView, null, listener, store, urlProvider, applier, delegateTouchListener
+        );
+        geckoView.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                return z.onTouch(v, event);
+            }
+        });
+        geckoView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (z.mDetached) return;
+                String url = z.currentUrl();
+                if ((r - l) != (or - ol) && (r - l) > 0 && z.isTargetEligible(url) && z.cur(url) != 100) {
+                    z.applyForCurrentTarget(z.cur(url), z.isDesktop(url), true);
                 }
             }
         });
@@ -264,6 +325,17 @@ public final class VeilPinchZoom {
         return true;
     }
 
+    public static String buildOverflowCss(int percent) {
+        if (percent > 100) {
+            return "html,body{overflow-x:hidden!important;overflow-x:clip!important;max-width:100%!important;}"
+                + "body,p,li,a,blockquote,td,th{overflow-wrap:anywhere!important;word-break:break-word!important;}"
+                + "pre,code,kbd,samp{max-width:100%!important;white-space:pre-wrap!important;overflow-wrap:anywhere!important;word-break:break-word!important;box-sizing:border-box!important;}"
+                + "img,video,svg,table{max-width:100%!important;height:auto;}"
+                + "canvas{max-width:100%!important;}";
+        }
+        return "html,body{overflow-x:hidden!important;overflow-x:clip!important;max-width:100%!important;}";
+    }
+
     public static ViewportSpec computeViewportSpec(
         int percent,
         int viewWidthPx,
@@ -282,9 +354,7 @@ public final class VeilPinchZoom {
         String s = String.format(Locale.US, "%.4f", scale);
         String vp = "width=" + layoutW + ",initial-scale=" + s + ",minimum-scale=" + s
             + ",maximum-scale=" + s + ",user-scalable=no";
-        String overflowCss = (rounded > 100)
-            ? "html,body{overflow-x:hidden!important;overflow-x:clip!important;max-width:100%!important;}img,video,svg,canvas{max-width:100%!important;}"
-            : "html,body{overflow-x:hidden!important;overflow-x:clip!important;max-width:100%!important;}";
+        String overflowCss = buildOverflowCss(rounded);
         return new ViewportSpec(rounded, layoutW, scale, vp, overflowCss);
     }
 
@@ -349,61 +419,85 @@ public final class VeilPinchZoom {
         float density = webView.getResources().getDisplayMetrics().density;
         int px = webView.getWidth();
         if (px <= 0) px = webView.getResources().getDisplayMetrics().widthPixels;
-        float effectiveDensity = density > 0f ? density : 1.0f;
-        float cssW = px > 0 ? (px / effectiveDensity) : 360f;
-        float baseCssW = desktopMode ? (float) DesktopViewportManager.DESKTOP_WIDTH : cssW;
-        int layoutW = Math.max(1, Math.round(baseCssW * 100f / pct));
-        float scale = cssW / layoutW;
-        String s = String.format(Locale.US, "%.4f", scale);
-        String vp = "width=" + layoutW + ",initial-scale=" + s + ",minimum-scale=" + s
-            + ",maximum-scale=" + s + ",user-scalable=no";
-        String overflowCss = (rounded > 100)
-            ? "html,body{overflow-x:hidden!important;overflow-x:clip!important;max-width:100%!important;}img,video,svg,canvas{max-width:100%!important;}"
-            : "html,body{overflow-x:hidden!important;overflow-x:clip!important;max-width:100%!important;}";
+        ViewportSpec spec = computeViewportSpec(rounded, px, density, desktopMode);
+        if (spec.viewportContent == null) return;
 
         webView.evaluateJavascript(
-            "window.__veilZoomVp=" + JSONObject.quote(vp)
-                + ";window.__veilZoomStyle=" + JSONObject.quote(overflowCss) + ";" + FIX_JS,
+            "window.__veilZoomVp=" + JSONObject.quote(spec.viewportContent)
+                + ";window.__veilZoomStyle=" + JSONObject.quote(spec.overflowCss) + ";" + FIX_JS,
             null
         );
+    }
+
+    private String currentUrl() {
+        if (mUrlProvider != null) {
+            String u = mUrlProvider.getCurrentUrl();
+            return u != null ? u : "";
+        }
+        if (mWebView != null) {
+            String u = mWebView.getUrl();
+            return u != null ? u : "";
+        }
+        return "";
     }
 
     private boolean handles(String url) {
         return isEligibleZoomUrl(url);
     }
 
-    private int cur() {
-        return mStore != null ? clamp(mStore.get(mWebView.getUrl())) : 100;
+    private boolean isTargetEligible(String url) {
+        if (mTargetView == null || mDetached) return false;
+        if (mWebView == null && mTargetView.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        return handles(url);
+    }
+
+    private int cur(String url) {
+        return mStore != null ? clamp(mStore.get(url)) : 100;
     }
 
     private boolean isDesktop(String url) {
         return mStore != null && mStore.isDesktop(url);
     }
 
+    private void applyForCurrentTarget(int pct, boolean desktopMode, boolean committed) {
+        String url = currentUrl();
+        if (mWebView != null) {
+            applyPct(mWebView, pct, desktopMode);
+        } else if (mGeckoApplier != null && mTargetView != null && handles(url)) {
+            float density = mTargetView.getResources().getDisplayMetrics().density;
+            int px = mTargetView.getWidth();
+            if (px <= 0) px = mTargetView.getResources().getDisplayMetrics().widthPixels;
+            ViewportSpec spec = computeViewportSpec(pct, px, density, desktopMode);
+            mGeckoApplier.applyViewportSpec(url, spec, desktopMode, committed);
+        }
+    }
+
     public void syncCurrentZoom() {
         if (mDetached) return;
-        String url = mWebView.getUrl();
+        String url = currentUrl();
         if (!handles(url)) return;
-        int z = cur();
+        int z = cur(url);
         mLiveZoom = z;
         mLastAppliedPct = z;
-        applyPct(mWebView, z, isDesktop(url));
+        applyForCurrentTarget(z, isDesktop(url), true);
     }
 
     public void resetToDefault() {
         if (mDetached) return;
-        String url = mWebView.getUrl();
+        String url = currentUrl();
         mLiveZoom = 100f;
         mLastAppliedPct = 100;
         if (mStore != null) {
             mStore.set(url, 100);
         }
-        applyPct(mWebView, 100, isDesktop(url));
+        applyForCurrentTarget(100, isDesktop(url), true);
         if (mListener != null) {
             mListener.onZoomChanged(100, true);
         }
         if (mIndicator != null && mIndicator.getVisibility() == View.VISIBLE) {
-            mIndicator.setText("100%");
+            mIndicator.setText("100% (默认)");
             mHandler.removeCallbacks(mHideIndicatorRunnable);
             mHandler.postDelayed(mHideIndicatorRunnable, INDICATOR_HIDE_DELAY_MS);
         }
@@ -433,6 +527,7 @@ public final class VeilPinchZoom {
     private boolean onTouch(View v, MotionEvent e) {
         if (mDetached || e == null) return false;
         int a = e.getActionMasked();
+        String url = currentUrl();
         if (a == MotionEvent.ACTION_DOWN) {
             if (mPinching) {
                 mPinching = false;
@@ -441,7 +536,7 @@ public final class VeilPinchZoom {
             if (mDelegateTouchListener != null) {
                 mDelegateTouchListener.onTouch(v, e);
             }
-            if (handles(mWebView.getUrl())) {
+            if (isTargetEligible(url)) {
                 mDetector.onTouchEvent(e);
             }
             return false;
@@ -450,17 +545,17 @@ public final class VeilPinchZoom {
             if (mDelegateTouchListener != null) {
                 mDelegateTouchListener.onTouch(v, e);
             }
-            if (!handles(mWebView.getUrl())) return false;
+            if (!isTargetEligible(url)) return false;
             mDetector.onTouchEvent(e);
             if (a == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() >= 2) {
                 mPinching = true;
-                mLiveZoom = cur();
+                mLiveZoom = cur(url);
                 mLastAppliedPct = Math.round(mLiveZoom);
                 MotionEvent cancel = MotionEvent.obtain(
                     e.getDownTime(), e.getEventTime(),
                     MotionEvent.ACTION_CANCEL, e.getX(0), e.getY(0), 0
                 );
-                mWebView.onTouchEvent(cancel);
+                mTargetView.onTouchEvent(cancel);
                 cancel.recycle();
                 showIndicator(Math.round(mLiveZoom));
                 return true;
@@ -498,7 +593,8 @@ public final class VeilPinchZoom {
         mLastApplyAt = System.currentTimeMillis();
         if (pct == mLastAppliedPct) return;
         mLastAppliedPct = pct;
-        applyPct(mWebView, pct, isDesktop(mWebView.getUrl()));
+        String url = currentUrl();
+        applyForCurrentTarget(pct, isDesktop(url), false);
     }
 
     private void commit() {
@@ -506,12 +602,12 @@ public final class VeilPinchZoom {
         mApplyPending = false;
         int pct = snapPercent(mLiveZoom);
         mLiveZoom = pct;
-        String url = mWebView.getUrl();
+        String url = currentUrl();
         if (mStore != null) {
             mStore.set(url, pct);
         }
         mLastAppliedPct = pct;
-        applyPct(mWebView, pct, isDesktop(url));
+        applyForCurrentTarget(pct, isDesktop(url), true);
         showIndicator(pct);
         if (mListener != null) {
             mListener.onZoomChanged(pct, true);
@@ -531,8 +627,8 @@ public final class VeilPinchZoom {
     }
 
     private void showIndicator(int pct) {
-        if (mDetached) return;
-        Activity hostActivity = resolveActivity(mWebView.getContext());
+        if (mDetached || mTargetView == null) return;
+        Activity hostActivity = resolveActivity(mTargetView.getContext());
         if (hostActivity == null || hostActivity.isFinishing()) return;
         if (Build.VERSION.SDK_INT >= 17 && hostActivity.isDestroyed()) return;
 
@@ -543,7 +639,7 @@ public final class VeilPinchZoom {
             mIndicator = null;
         }
 
-        boolean dark = (mWebView.getContext().getResources().getConfiguration().uiMode
+        boolean dark = (mTargetView.getContext().getResources().getConfiguration().uiMode
             & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
             == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         // Prefer matching WebView background brightness if AcidTheme set it
@@ -591,6 +687,6 @@ public final class VeilPinchZoom {
         mIndicator.setAlpha(1f);
         mIndicator.setVisibility(View.VISIBLE);
         mIndicator.bringToFront();
-        mIndicator.setText(pct == 100 ? "100%" : (pct + "% · ↺"));
+        mIndicator.setText(pct == 100 ? "100% (默认)" : (pct + "% · ↺"));
     }
 }

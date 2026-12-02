@@ -15,9 +15,12 @@ const code = fs.readFileSync(bgPath, 'utf8');
 
 function createHarness(options) {
   const opts = options || {};
-  const storageData = {};
+  const storageData = Object.assign({}, opts.initialStorage || {});
   const portMessages = [];
+  const sentTabMessages = [];
+  const mockTabs = Array.isArray(opts.tabs) ? opts.tabs : [];
   let onMessageListener = null;
+  let onRuntimeMessageListener = null;
   let onTabCreatedListener = null;
   let onTabRemovedListener = null;
   let onProxyRequestListener = null;
@@ -72,10 +75,19 @@ function createHarness(options) {
         connectNative() {
           return port;
         },
+        onMessage: {
+          addListener(fn) {
+            onRuntimeMessageListener = fn;
+          },
+        },
       },
       tabs: {
         async query() {
-          return [];
+          return mockTabs.slice();
+        },
+        async sendMessage(tabId, msg) {
+          sentTabMessages.push({ tabId, msg });
+          return { ok: true };
         },
         onCreated: {
           addListener(fn) {
@@ -131,7 +143,9 @@ function createHarness(options) {
     hooks: sandbox.__VEIL_TEST_HOOKS__,
     storageData,
     portMessages,
+    sentTabMessages,
     emitPortMessage: (msg) => onMessageListener(msg),
+    emitRuntimeMessage: (msg) => onRuntimeMessageListener(msg),
     emitTabCreated: (tab) => onTabCreatedListener(tab),
     emitTabRemoved: (tabId) => onTabRemovedListener(tabId),
     emitProxyRequest: (details) => onProxyRequestListener(details),
@@ -223,6 +237,9 @@ async function main() {
 
   // 10. GeckoView 161 "Invalid cookie store id: firefox-container-veil_c2" full dual-channel test suite
   await runGeckoView161CustomContainerCookieSuite();
+
+  // 11. Reflow pinch-zoom persistence, tab broadcast & veil_get_zoom first-paint query suite
+  await runReflowZoomSuite();
 
   console.log('ALL_PROXY_ROUTER_TESTS_PASSED');
 }
@@ -404,6 +421,101 @@ async function runGeckoView161CustomContainerCookieSuite() {
     ),
     'Expected Max-Age=0 deletion Set-Cookie header'
   );
+}
+
+async function runReflowZoomSuite() {
+  const z = createHarness({
+    tabs: [
+      { id: 1, url: 'https://pi.ziro.eu.cc/chat/1', active: true },
+      { id: 2, url: 'https://pi.ziro.eu.cc/docs', active: false },
+      { id: 3, url: 'https://example.com/article', active: false },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const vp160 = 'width=225,initial-scale=1.6000,minimum-scale=1.6000,maximum-scale=1.6000,user-scalable=no';
+  const css160 = 'html,body{overflow-x:hidden!important;}pre,code{white-space:pre-wrap!important;}';
+
+  // 11.1 setPageZoom with activeOnly=true sends only to active matching tab
+  await z.emitPortMessage({
+    type: 'setPageZoom',
+    host: 'PI.ZIRO.EU.CC',
+    percent: 155,
+    viewportContent: vp160,
+    overflowCss: css160,
+    activeOnly: true,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.strictEqual(z.sentTabMessages.length, 1);
+  assert.strictEqual(z.sentTabMessages[0].tabId, 1);
+  assert.strictEqual(z.sentTabMessages[0].msg.type, 'veil_apply_zoom');
+  assert.strictEqual(z.sentTabMessages[0].msg.percent, 155);
+
+  // 11.2 setPageZoom with activeOnly=false broadcasts to all matching host tabs and persists to storage
+  z.sentTabMessages.length = 0;
+  await z.emitPortMessage({
+    type: 'setPageZoom',
+    host: 'pi.ziro.eu.cc',
+    percent: 160,
+    viewportContent: vp160,
+    overflowCss: css160,
+    activeOnly: false,
+  });
+  await new Promise((r) => setTimeout(r, 300));
+
+  assert.strictEqual(z.sentTabMessages.length, 2, 'Expected broadcast to both pi.ziro.eu.cc tabs');
+  assert.deepStrictEqual(
+    z.sentTabMessages.map((m) => m.tabId).sort(),
+    [1, 2]
+  );
+  assert.strictEqual(z.sentTabMessages[0].msg.viewportContent, vp160);
+  assert.strictEqual(z.sentTabMessages[1].msg.overflowCss, css160);
+
+  const persisted = z.storageData['veil_zoom_by_host_v1'];
+  assert.ok(persisted && persisted['pi.ziro.eu.cc'], 'Expected zoom persisted under veil_zoom_by_host_v1');
+  assert.strictEqual(persisted['pi.ziro.eu.cc'].percent, 160);
+
+  // 11.3 veil_get_zoom first-paint query returns saved spec for pi.ziro.eu.cc and 100 for others
+  const qHit = await z.emitRuntimeMessage({ type: 'veil_get_zoom', host: 'pi.ziro.eu.cc' });
+  assert.strictEqual(qHit.percent, 160);
+  assert.strictEqual(qHit.viewportContent, vp160);
+  assert.strictEqual(qHit.overflowCss, css160);
+
+  const qMiss = await z.emitRuntimeMessage({ type: 'veil_get_zoom', host: 'example.com' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(qMiss)), { percent: 100 });
+
+  // 11.4 Fresh harness loads persisted veil_zoom_by_host_v1 on boot
+  const zReloaded = createHarness({
+    initialStorage: {
+      veil_zoom_by_host_v1: JSON.parse(JSON.stringify(persisted)),
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const qReloaded = await zReloaded.emitRuntimeMessage({ type: 'veil_get_zoom', host: 'pi.ziro.eu.cc' });
+  assert.strictEqual(qReloaded.percent, 160);
+  assert.strictEqual(qReloaded.viewportContent, vp160);
+
+  // 11.5 Restoring percent=100 deletes host entry, updates storage, and notifies matching tabs
+  z.sentTabMessages.length = 0;
+  await z.emitPortMessage({
+    type: 'setPageZoom',
+    host: 'pi.ziro.eu.cc',
+    percent: 100,
+    viewportContent: '',
+    overflowCss: '',
+    activeOnly: false,
+  });
+  await new Promise((r) => setTimeout(r, 300));
+
+  const stateAfterReset = z.hooks.exports.getState();
+  assert.strictEqual(stateAfterReset.zoomByHost['pi.ziro.eu.cc'], undefined);
+  assert.strictEqual(z.storageData['veil_zoom_by_host_v1']['pi.ziro.eu.cc'], undefined);
+  assert.strictEqual(z.sentTabMessages.length, 2);
+  assert.strictEqual(z.sentTabMessages[0].msg.percent, 100);
+  assert.strictEqual(z.sentTabMessages[0].msg.viewportContent, '');
+
+  const qAfterReset = await z.emitRuntimeMessage({ type: 'veil_get_zoom', host: 'pi.ziro.eu.cc' });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(qAfterReset)), { percent: 100 });
 }
 
 main().catch((err) => {

@@ -11,6 +11,7 @@ import androidx.annotation.Nullable;
 import com.acid.browser.VeilContainerManager;
 import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilMihomoEngine;
+import com.acid.browser.VeilPinchZoom;
 import com.acid.browser.VeilProxySubscriptionManager;
 import com.acid.browser.VeilProxyTunnel;
 
@@ -176,6 +177,7 @@ public final class VeilGeckoRuntime {
 
     private final List<Runnable> mPendingReadyCallbacks = new ArrayList<>();
     private final List<PendingExpectation> mPendingQueueToFlush = new ArrayList<>();
+    private final Map<String, JSONObject> mPendingZoomMessages = new LinkedHashMap<>();
 
     private VeilGeckoRuntime(@NonNull Context context) {
         mAppContext = context.getApplicationContext();
@@ -519,6 +521,7 @@ public final class VeilGeckoRuntime {
                             }
                         });
                         flushQueuedExpectationsOnPort(port);
+                        flushPendingZoomMessagesOnPort(port);
                         JSONObject cached = mLastSyncPayload;
                         if (cached != null) {
                             try {
@@ -551,6 +554,60 @@ public final class VeilGeckoRuntime {
                 msg.put("seq", exp.seq);
                 port.postMessage(msg);
             } catch (Throwable ignored) {}
+        }
+    }
+
+    private void flushPendingZoomMessagesOnPort(@NonNull WebExtension.Port port) {
+        List<JSONObject> toFlush;
+        synchronized (this) {
+            if (mPendingZoomMessages.isEmpty()) return;
+            toFlush = new ArrayList<>(mPendingZoomMessages.values());
+            mPendingZoomMessages.clear();
+        }
+        for (JSONObject msg : toFlush) {
+            try {
+                port.postMessage(msg);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public void applyPageReflowZoom(
+        @Nullable String hostOrUrl,
+        @NonNull VeilPinchZoom.ViewportSpec spec,
+        boolean activeOnly
+    ) {
+        String host = VeilCookieManager.extractRawHost(hostOrUrl);
+        if (host.isEmpty()) return;
+        final JSONObject msg = new JSONObject();
+        try {
+            msg.put("type", "setPageZoom");
+            msg.put("host", host);
+            msg.put("percent", spec.percent);
+            msg.put("viewportContent", spec.viewportContent != null ? spec.viewportContent : "");
+            msg.put("overflowCss", spec.overflowCss != null ? spec.overflowCss : "");
+            msg.put("activeOnly", activeOnly);
+        } catch (Throwable t) {
+            return;
+        }
+        Runnable sendTask = () -> {
+            WebExtension.Port port = mRouterPort;
+            if (port != null) {
+                try {
+                    port.postMessage(msg);
+                    return;
+                } catch (Throwable ignored) {}
+            }
+            if (!activeOnly) {
+                synchronized (VeilGeckoRuntime.this) {
+                    mPendingZoomMessages.put(host, msg);
+                }
+                ensureRouterInstalled(null);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            sendTask.run();
+        } else {
+            mMainHandler.post(sendTask);
         }
     }
 

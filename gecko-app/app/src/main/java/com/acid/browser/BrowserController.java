@@ -242,6 +242,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private boolean mFileChooserAllowMultiple = false;
     private int mFileChooserTabId = -1;
     private GeckoView mGeckoView = null;
+    private VeilPinchZoom mGeckoPinchZoom = null;
     private VeilGeckoRuntime mGeckoRuntime = null;
     private VeilGeckoExtensionManager mGeckoExtManager = null;
     private VeilGeckoPromptHelper mGeckoPromptHelper = null;
@@ -480,6 +481,48 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 mWebViewContainer.addView(mGeckoView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                 ));
+                mGeckoPinchZoom = VeilPinchZoom.attachToGeckoView(
+                    mGeckoView,
+                    null,
+                    new VeilPinchZoom.Store() {
+                        @Override
+                        public int get(String url) {
+                            return getPageZoomPercentForTab(mActiveTab, url);
+                        }
+
+                        @Override
+                        public void set(String url, int pct) {
+                            setPageZoomPercentForTab(mActiveTab, url, pct);
+                        }
+
+                        @Override
+                        public boolean isDesktop(String url) {
+                            TabSession active = mActiveTab;
+                            return active != null && active.isDesktopMode && DesktopViewportManager.isEligibleUrl(url);
+                        }
+                    },
+                    new VeilPinchZoom.UrlProvider() {
+                        @Override
+                        public String getCurrentUrl() {
+                            TabSession active = mActiveTab;
+                            if (active == null || !active.usingGecko) return "";
+                            return active.url != null ? active.url : "";
+                        }
+                    },
+                    new VeilPinchZoom.GeckoZoomApplier() {
+                        @Override
+                        public void applyViewportSpec(
+                            String url,
+                            VeilPinchZoom.ViewportSpec spec,
+                            boolean desktopMode,
+                            boolean committed
+                        ) {
+                            if (mGeckoRuntime != null && spec != null && VeilPinchZoom.isEligibleZoomUrl(url)) {
+                                mGeckoRuntime.applyPageReflowZoom(url, spec, !committed);
+                            }
+                        }
+                    }
+                );
             }
             if (mContext instanceof Activity) {
                 final Activity act = (Activity) mContext;
@@ -1082,6 +1125,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     tab.url = url;
                 }
                 tab.progress = 10;
+                syncGeckoPageZoomForTab(tab);
                 if (tab == mActiveTab && mListener != null) {
                     mListener.onProgressChanged(10, true);
                     mListener.onUrlChanged(tab.url, tab.title);
@@ -1092,6 +1136,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             public void onPageStop(GeckoSession s, boolean success) {
                 tab.isLoading = false;
                 tab.progress = 100;
+                if (success) {
+                    syncGeckoPageZoomForTab(tab);
+                }
                 if (success && isRealWebPageUrl(tab.url)) {
                     if (!mIncognitoMode && mDataStore != null) {
                         mDataStore.recordHistory(tab.url, tab.title, false, tab.containerId);
@@ -1145,6 +1192,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 if (url != null && !url.isEmpty()) {
                     tab.url = url;
                 }
+                syncGeckoPageZoomForTab(tab);
                 if (tab == mActiveTab && mListener != null) {
                     mListener.onUrlChanged(tab.url, tab.title);
                 }
@@ -2353,6 +2401,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             if (mActiveTab.pinchZoom != null) {
                 mActiveTab.pinchZoom.hideIndicatorNow();
             }
+            if (mGeckoPinchZoom != null) {
+                mGeckoPinchZoom.hideIndicatorNow();
+            }
         }
 
         captureActiveTabSnapshot();
@@ -2391,7 +2442,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             if (onProxyReady != null) onProxyReady.run();
         }
 
-        if (target.pinchZoom != null && target.zoomPercent != 100
+        if (target.usingGecko) {
+            syncGeckoPageZoomForTab(target);
+        } else if (target.pinchZoom != null && getPageZoomPercentForTab(target, target.url) != 100
             && VeilPinchZoom.isEligibleZoomUrl(target.url)) {
             target.pinchZoom.syncCurrentZoom();
         }
@@ -3150,12 +3203,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             new VeilPinchZoom.Store() {
                 @Override
                 public int get(String url) {
-                    return tab.zoomPercent;
+                    return getPageZoomPercentForTab(tab, url);
                 }
 
                 @Override
                 public void set(String url, int pct) {
-                    tab.zoomPercent = VeilPinchZoom.clamp(pct);
+                    setPageZoomPercentForTab(tab, url, pct);
                 }
 
                 @Override
@@ -3477,7 +3530,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 if (tab.isDesktopMode && DesktopViewportManager.isEligibleUrl(url)) {
                     DesktopViewportManager.applyDesktopViewport(view, true);
                 }
-                if (tab.pinchZoom != null && tab.zoomPercent != 100
+                if (tab.pinchZoom != null && getPageZoomPercentForTab(tab, url) != 100
                     && VeilPinchZoom.isEligibleZoomUrl(url)) {
                     tab.pinchZoom.syncCurrentZoom();
                 }
@@ -5173,6 +5226,53 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
     }
 
+    private int getPageZoomPercentForTab(TabSession tab, String url) {
+        String targetUrl = (url != null && !url.isEmpty()) ? url : (tab != null ? tab.url : "");
+        if (!VeilPinchZoom.isEligibleZoomUrl(targetUrl)) {
+            return 100;
+        }
+        if (mDataStore != null) {
+            String host = VeilCookieManager.extractRawHost(targetUrl);
+            if (!host.isEmpty()) {
+                int saved = mDataStore.getPageZoomForHost(host);
+                if (tab != null) {
+                    tab.zoomPercent = saved;
+                }
+                return saved;
+            }
+        }
+        return tab != null ? VeilPinchZoom.clamp(tab.zoomPercent) : 100;
+    }
+
+    private void setPageZoomPercentForTab(TabSession tab, String url, int pct) {
+        int clamped = VeilPinchZoom.clamp(pct);
+        if (tab != null) {
+            tab.zoomPercent = clamped;
+        }
+        String targetUrl = (url != null && !url.isEmpty()) ? url : (tab != null ? tab.url : "");
+        if (mDataStore != null && VeilPinchZoom.isEligibleZoomUrl(targetUrl)) {
+            String host = VeilCookieManager.extractRawHost(targetUrl);
+            if (!host.isEmpty()) {
+                mDataStore.setPageZoomForHost(host, clamped);
+            }
+        }
+    }
+
+    private void syncGeckoPageZoomForTab(TabSession tab) {
+        if (tab == null || !tab.usingGecko || mGeckoRuntime == null || mGeckoView == null) return;
+        String url = tab.url;
+        if (!VeilPinchZoom.isEligibleZoomUrl(url)) return;
+        int pct = getPageZoomPercentForTab(tab, url);
+        boolean desktop = tab.isDesktopMode && DesktopViewportManager.isEligibleUrl(url);
+        int widthPx = mGeckoView.getWidth();
+        if (widthPx <= 0 && mContext != null) {
+            widthPx = mContext.getResources().getDisplayMetrics().widthPixels;
+        }
+        float density = mContext != null ? mContext.getResources().getDisplayMetrics().density : 1.0f;
+        VeilPinchZoom.ViewportSpec spec = VeilPinchZoom.computeViewportSpec(pct, widthPx, density, desktop);
+        mGeckoRuntime.applyPageReflowZoom(url, spec, false);
+    }
+
     public void setWebTextZoom(int zoom) {
         int clamped = AcidSettings.WEB_TEXT_ZOOM.sanitize(Integer.valueOf(zoom)).intValue();
         if (mGeckoRuntime != null) {
@@ -5180,6 +5280,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         for (TabSession t : mTabs) {
             applyTextZoomToSettings(t.webView, clamped);
+        }
+        if (mActiveTab != null && mActiveTab.usingGecko) {
+            syncGeckoPageZoomForTab(mActiveTab);
         }
     }
 
@@ -5292,13 +5395,17 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     ? GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                     : GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
             } catch (Throwable ignored) {}
+            if (tab.usingGecko && !tab.pendingLazyLoad) {
+                syncGeckoPageZoomForTab(tab);
+            }
         }
         if (tab.webView == null) return;
         applyIdentityToSettings(tab, desktop);
         installVeilDocumentStartScript(tab, false);
         if (!tab.pendingLazyLoad && DesktopViewportManager.isEligibleUrl(tab.url)) {
             DesktopViewportManager.applyDesktopViewport(tab.webView, desktop);
-            if (tab.pinchZoom != null && tab.zoomPercent != 100 && VeilPinchZoom.isEligibleZoomUrl(tab.url)) {
+            if (!tab.usingGecko && tab.pinchZoom != null && getPageZoomPercentForTab(tab, tab.url) != 100
+                && VeilPinchZoom.isEligibleZoomUrl(tab.url)) {
                 tab.pinchZoom.syncCurrentZoom();
             }
         }
@@ -6213,6 +6320,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         List<TabSession> tabsCopy = new ArrayList<TabSession>(mTabs);
         mTabs.clear();
         mActiveTab = null;
+        if (mGeckoPinchZoom != null) {
+            try { mGeckoPinchZoom.detach(); } catch (Exception ignored) {}
+            mGeckoPinchZoom = null;
+        }
         if (mGeckoView != null) {
             try { mGeckoView.releaseSession(); } catch (Throwable ignored) {}
         }

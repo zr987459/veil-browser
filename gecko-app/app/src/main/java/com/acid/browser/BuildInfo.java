@@ -3,7 +3,7 @@ package com.acid.browser;
 /** Build metadata for Veil Gecko. */
 public final class BuildInfo {
     public static final String APPLICATION_ID = "com.ziro.veil.gecko";
-    public static final int VERSION_CODE = 20009;
-    public static final String VERSION_NAME = "0.2.0-beta.8";
+    public static final int VERSION_CODE = 20010;
+    public static final String VERSION_NAME = "0.2.0-beta.9";
     private BuildInfo() {}
 }

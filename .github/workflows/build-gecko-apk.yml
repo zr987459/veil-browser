@@ -35,6 +35,7 @@ jobs:
       - name: Validate built-in WebExtension JS syntax & router tests
         run: |
           node --check gecko-app/app/src/main/assets/extensions/veil-proxy-router/background.js
+          node --check gecko-app/app/src/main/assets/extensions/veil-proxy-router/reflow_zoom.js
           node scripts/test-proxy-router.js
 
       - name: Set up Gradle

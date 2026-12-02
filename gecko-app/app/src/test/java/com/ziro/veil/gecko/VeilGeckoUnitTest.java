@@ -17,6 +17,7 @@ import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilKeepAliveManager;
 import com.acid.browser.VeilMihomoEngine;
 import com.acid.browser.VeilNodeProbeManager;
+import com.acid.browser.VeilPinchZoom;
 import com.acid.browser.VeilProxyManager;
 import com.acid.browser.VeilProxySubscriptionManager;
 import com.acid.browser.VeilProxyTunnel;
@@ -37,6 +38,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -517,8 +519,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20009, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.8", BuildInfo.VERSION_NAME);
+    assertEquals(20010, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.9", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -831,6 +833,90 @@ public class VeilGeckoUnitTest {
     assertEquals("hark.com", parsedNetscape.get(0).domain);
     assertTrue(parsedNetscape.get(1).secure);
     assertEquals("/api", parsedNetscape.get(1).path);
+  }
+
+  @Test
+  public void reflowZoomViewportSpecAndGeckoExtensionAssets() throws Exception {
+    File extDir = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/manifest.json")
+        .getParentFile();
+    File manifestFile = new File(extDir, "manifest.json");
+    File reflowScriptFile = new File(extDir, "reflow_zoom.js");
+    assertTrue("manifest.json must exist", manifestFile.isFile());
+    assertTrue("reflow_zoom.js must exist", reflowScriptFile.isFile());
+
+    String manifestStr = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
+    JSONObject manifestJson = new JSONObject(manifestStr);
+    JSONArray contentScripts = manifestJson.optJSONArray("content_scripts");
+    assertNotNull("manifest.json must declare content_scripts", contentScripts);
+    assertTrue("content_scripts must have at least one entry", contentScripts.length() >= 1);
+    JSONObject firstCs = contentScripts.getJSONObject(0);
+    assertEquals("document_start", firstCs.optString("run_at"));
+    assertFalse("all_frames must be false", firstCs.optBoolean("all_frames", true));
+    assertTrue(firstCs.getJSONArray("js").toString().contains("reflow_zoom.js"));
+
+    String reflowJs = new String(Files.readAllBytes(reflowScriptFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(reflowJs.contains("veil_get_zoom"));
+    assertTrue(reflowJs.contains("veil_apply_zoom"));
+    assertTrue(reflowJs.contains("MutationObserver"));
+    assertTrue(reflowJs.contains("__veil_vp"));
+    assertTrue(reflowJs.contains("__veil_zoom_css"));
+
+    // Zoom in: 160% on 1080px @ 3.0x density (360dp) -> layoutWidth = 225, scale = 1.6
+    VeilPinchZoom.ViewportSpec zoomIn = VeilPinchZoom.computeViewportSpec(160, 1080, 3.0f, false);
+    assertEquals(160, zoomIn.percent);
+    assertEquals(225, zoomIn.layoutWidth);
+    assertEquals(1.6f, zoomIn.scale, 0.001f);
+    assertNotNull(zoomIn.viewportContent);
+    assertTrue(zoomIn.viewportContent.contains("width=225"));
+    assertTrue(zoomIn.viewportContent.contains("initial-scale=1.6000"));
+    assertTrue(zoomIn.viewportContent.contains("minimum-scale=1.6000"));
+    assertTrue(zoomIn.viewportContent.contains("maximum-scale=1.6000"));
+    assertTrue(zoomIn.viewportContent.contains("user-scalable=no"));
+    assertTrue(zoomIn.overflowCss.contains("overflow-x:hidden!important"));
+    assertTrue(zoomIn.overflowCss.contains("overflow-wrap:anywhere!important"));
+    assertTrue(zoomIn.overflowCss.contains("pre,code,kbd,samp"));
+    assertTrue(zoomIn.overflowCss.contains("img,video,svg,table"));
+
+    // Zoom out: 75% on 1080px @ 3.0x density -> layoutWidth = 480, scale = 0.75
+    VeilPinchZoom.ViewportSpec zoomOut = VeilPinchZoom.computeViewportSpec(75, 1080, 3.0f, false);
+    assertEquals(75, zoomOut.percent);
+    assertEquals(480, zoomOut.layoutWidth);
+    assertEquals(0.75f, zoomOut.scale, 0.001f);
+    assertNotNull(zoomOut.viewportContent);
+    assertTrue(zoomOut.viewportContent.contains("width=480"));
+    assertTrue(zoomOut.viewportContent.contains("initial-scale=0.7500"));
+    assertTrue(zoomOut.overflowCss.contains("overflow-x:hidden!important"));
+
+    // Default 100% reset spec
+    VeilPinchZoom.ViewportSpec resetSpec = VeilPinchZoom.computeViewportSpec(100, 1080, 3.0f, false);
+    assertEquals(100, resetSpec.percent);
+    assertEquals(0, resetSpec.layoutWidth);
+    assertEquals(1.0f, resetSpec.scale, 0.001f);
+    assertNull(resetSpec.viewportContent);
+    assertEquals("", resetSpec.overflowCss);
+
+    // Desktop mode 150% -> layoutWidth = round(1280 * 100 / 150) = 853
+    VeilPinchZoom.ViewportSpec deskSpec = VeilPinchZoom.computeViewportSpec(150, 1080, 3.0f, true);
+    assertEquals(853, deskSpec.layoutWidth);
+    assertEquals(360f / 853f, deskSpec.scale, 0.001f);
+
+    // Magnetic snap & URL eligibility
+    assertEquals(100, VeilPinchZoom.snapPercent(97f));
+    assertEquals(100, VeilPinchZoom.snapPercent(104f));
+    assertEquals(160, VeilPinchZoom.snapPercent(162f));
+    assertTrue(VeilPinchZoom.isEligibleZoomUrl("https://pi.ziro.eu.cc/chat"));
+    assertFalse(VeilPinchZoom.isEligibleZoomUrl("acid://home"));
+    assertFalse(VeilPinchZoom.isEligibleZoomUrl("about:blank"));
+
+    // Verify GeckoView pinch-zoom wiring in BrowserController & VeilGeckoRuntime
+    File ctrlFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
+    String ctrlSrc = new String(Files.readAllBytes(ctrlFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(ctrlSrc.contains("VeilPinchZoom.attachToGeckoView("));
+    assertTrue(ctrlSrc.contains("applyPageReflowZoom("));
+
+    File runtimeFile = resolveGeckoAppFile("src/main/java/com/ziro/veil/gecko/VeilGeckoRuntime.java");
+    String runtimeSrc = new String(Files.readAllBytes(runtimeFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(runtimeSrc.contains("public void applyPageReflowZoom("));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

@@ -3,6 +3,7 @@
 const NATIVE_APP = "veilProxyRouter";
 const STORAGE_KEY = "veil_cookie_store_map_v1";
 const OBSERVED_COOKIES_STORAGE_KEY = "veil_observed_cookies_v1";
+const ZOOM_STORAGE_KEY = "veil_zoom_by_host_v1";
 const MAX_OBSERVED_COOKIES_PER_CONTEXT = 500;
 const PENDING_COMMIT_GRACE_MS = 1500;
 const PENDING_UNCOMMITTED_TTL_MS = 30 * 60 * 1000;
@@ -23,12 +24,15 @@ const observedCookiesByContext = Object.create(null);
 // contextId -> Array<PendingInjection>
 const pendingInjections = Object.create(null);
 let persistObservedTimer = null;
+let zoomByHost = Object.create(null);
+let persistZoomTimer = null;
 
 bindContextCookieStoreInMemory("veil_default", "firefox-default");
 
 let storageLoadedPromise = Promise.all([
   loadPersistedStoreMappings(),
-  loadPersistedObservedCookies()
+  loadPersistedObservedCookies(),
+  loadPersistedZoomByHost()
 ]);
 
 async function loadPersistedStoreMappings() {
@@ -1360,7 +1364,135 @@ function handleMessage(msg) {
     handleCookiesImport(msg).then(replyOnPort);
   } else if (msg.type === "cookies_clear") {
     handleCookiesClear(msg).then(replyOnPort);
+  } else if (msg.type === "setPageZoom") {
+    handleSetPageZoom(msg);
   }
+}
+
+async function loadPersistedZoomByHost() {
+  try {
+    if (!browser.storage || !browser.storage.local || !browser.storage.local.get) {
+      return;
+    }
+    const data = await browser.storage.local.get(ZOOM_STORAGE_KEY);
+    const saved = data && data[ZOOM_STORAGE_KEY];
+    if (saved && typeof saved === "object") {
+      for (const rawHost of Object.keys(saved)) {
+        const host = cleanDomainName(rawHost);
+        const entry = saved[rawHost];
+        if (!host || !entry || typeof entry !== "object") continue;
+        const pct = Number(entry.percent);
+        if (!Number.isFinite(pct) || pct === 100 || !entry.viewportContent) continue;
+        zoomByHost[host] = {
+          percent: Math.round(pct),
+          viewportContent: String(entry.viewportContent),
+          overflowCss: entry.overflowCss ? String(entry.overflowCss) : ""
+        };
+      }
+    }
+  } catch (e) {}
+}
+
+function persistZoomByHostImmediate() {
+  if (persistZoomTimer) {
+    clearTimeout(persistZoomTimer);
+    persistZoomTimer = null;
+  }
+  try {
+    if (!browser.storage || !browser.storage.local || !browser.storage.local.set) {
+      return;
+    }
+    const payload = Object.assign({}, zoomByHost);
+    Promise.resolve(browser.storage.local.set({ [ZOOM_STORAGE_KEY]: payload })).catch(() => {});
+  } catch (e) {}
+}
+
+function schedulePersistZoomByHost() {
+  if (persistZoomTimer) {
+    clearTimeout(persistZoomTimer);
+  }
+  persistZoomTimer = setTimeout(() => {
+    persistZoomTimer = null;
+    persistZoomByHostImmediate();
+  }, 250);
+}
+
+async function handleSetPageZoom(msg) {
+  try {
+    await storageLoadedPromise;
+    const host = cleanDomainName(msg && msg.host ? msg.host : "");
+    if (!host) return;
+    const rawPct = Number(msg.percent);
+    const percent = Number.isFinite(rawPct) ? Math.round(rawPct) : 100;
+    const viewportContent = msg.viewportContent ? String(msg.viewportContent) : "";
+    const overflowCss = msg.overflowCss ? String(msg.overflowCss) : "";
+    const activeOnly = !!msg.activeOnly;
+
+    const hadEntry = !!zoomByHost[host];
+    if (percent === 100 || !viewportContent) {
+      if (hadEntry) {
+        delete zoomByHost[host];
+        schedulePersistZoomByHost();
+      }
+    } else {
+      zoomByHost[host] = {
+        percent,
+        viewportContent,
+        overflowCss
+      };
+      schedulePersistZoomByHost();
+    }
+
+    if ((percent === 100 || !viewportContent) && !hadEntry && !msg.force) {
+      return;
+    }
+
+    if (browser.tabs && browser.tabs.query && browser.tabs.sendMessage) {
+      const tabs = await browser.tabs.query({});
+      if (!Array.isArray(tabs) || tabs.length === 0) return;
+      const matching = [];
+      for (const tab of tabs) {
+        if (!tab || typeof tab.id !== "number" || !tab.url) continue;
+        const info = extractUrlInfo(tab.url);
+        if (info && info.host === host) {
+          matching.push(tab);
+        }
+      }
+      if (matching.length === 0) return;
+      let targets = matching;
+      if (activeOnly) {
+        const activeMatching = matching.filter((t) => !!t.active);
+        if (activeMatching.length > 0) {
+          targets = activeMatching;
+        }
+      }
+      const payload =
+        percent === 100 || !viewportContent
+          ? { type: "veil_apply_zoom", host, percent: 100, viewportContent: "", overflowCss: "" }
+          : { type: "veil_apply_zoom", host, percent, viewportContent, overflowCss };
+      for (const tab of targets) {
+        Promise.resolve(browser.tabs.sendMessage(tab.id, payload)).catch(() => {});
+      }
+    }
+  } catch (e) {}
+}
+
+async function handleContentMessage(msg) {
+  if (!msg || typeof msg !== "object") return undefined;
+  if (msg.type === "veil_get_zoom") {
+    await storageLoadedPromise;
+    const host = cleanDomainName(msg.host || "");
+    const entry = host ? zoomByHost[host] : null;
+    if (entry && entry.percent && entry.percent !== 100 && entry.viewportContent) {
+      return {
+        percent: entry.percent,
+        viewportContent: entry.viewportContent,
+        overflowCss: entry.overflowCss || ""
+      };
+    }
+    return { percent: 100 };
+  }
+  return undefined;
 }
 
 function handleTabCreated(tab) {
@@ -1510,6 +1642,15 @@ if (browser.webRequest && browser.webRequest.onHeadersReceived) {
   );
 }
 
+if (browser.runtime && browser.runtime.onMessage && browser.runtime.onMessage.addListener) {
+  browser.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === "veil_get_zoom") {
+      return handleContentMessage(msg);
+    }
+    return undefined;
+  });
+}
+
 connectNativePort();
 
 if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
@@ -1523,6 +1664,8 @@ if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
     handleCookiesClear,
     handleBeforeSendHeaders,
     handleHeadersReceived,
+    handleSetPageZoom,
+    handleContentMessage,
     normalizeCookieItem,
     buildSetCookieHeader,
     getState: () => ({
@@ -1533,7 +1676,8 @@ if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
       pendingContexts,
       routesSynced,
       observedCookiesByContext,
-      pendingInjections
+      pendingInjections,
+      zoomByHost
     })
   };
 }

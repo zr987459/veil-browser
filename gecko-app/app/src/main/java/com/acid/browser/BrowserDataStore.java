@@ -37,6 +37,7 @@ public class BrowserDataStore {
     public static final String PREF_HISTORY = HistoryRepository.PREF_HISTORY;
     public static final String PREF_DOWNLOADS = "downloads";
     public static final String PREF_SAVED_TABS = TabSessionRepository.PREF_SAVED_TABS;
+    public static final String PREF_PAGE_ZOOM_HOSTS = "page_zoom_hosts";
     private static final String PREF_SETTINGS_PENDING_SYNC = "settings_pending_json_sync";
     private static final String LEGACY_PREF_ACTIVITY = "acid_browser_prefs";
 
@@ -773,6 +774,63 @@ public class BrowserDataStore {
 
     public int getWebTextZoom() { return get(AcidSettings.WEB_TEXT_ZOOM).intValue(); }
     public void setWebTextZoom(int zoom) { set(AcidSettings.WEB_TEXT_ZOOM, Integer.valueOf(zoom)); }
+
+    public int getPageZoomForHost(String urlOrHost) {
+        String host = VeilCookieManager.extractRawHost(urlOrHost);
+        if (host.isEmpty()) return 100;
+        synchronized (mSettingsStateLock) {
+            try {
+                String raw = prefs().getString(PREF_PAGE_ZOOM_HOSTS, "");
+                if (raw == null || raw.isEmpty()) return 100;
+                JSONObject obj = new JSONObject(raw);
+                if (!obj.has(host)) return 100;
+                return VeilPinchZoom.clamp(obj.optInt(host, 100));
+            } catch (Exception e) {
+                return 100;
+            }
+        }
+    }
+
+    public void setPageZoomForHost(String urlOrHost, int percent) {
+        String host = VeilCookieManager.extractRawHost(urlOrHost);
+        if (host.isEmpty()) return;
+        int clamped = VeilPinchZoom.clamp(percent);
+        synchronized (mSettingsStateLock) {
+            try {
+                String raw = prefs().getString(PREF_PAGE_ZOOM_HOSTS, "");
+                JSONObject obj = (raw != null && !raw.isEmpty()) ? new JSONObject(raw) : new JSONObject();
+                if (clamped == 100) {
+                    obj.remove(host);
+                } else {
+                    obj.put(host, clamped);
+                }
+                prefs().edit().putString(PREF_PAGE_ZOOM_HOSTS, obj.toString()).apply();
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to persist page zoom for " + host, e);
+            }
+        }
+    }
+
+    public Map<String, Integer> getAllPageZoomHosts() {
+        Map<String, Integer> result = new java.util.LinkedHashMap<String, Integer>();
+        synchronized (mSettingsStateLock) {
+            try {
+                String raw = prefs().getString(PREF_PAGE_ZOOM_HOSTS, "");
+                if (raw == null || raw.isEmpty()) return result;
+                JSONObject obj = new JSONObject(raw);
+                java.util.Iterator<String> keys = obj.keys();
+                while (keys != null && keys.hasNext()) {
+                    String k = keys.next();
+                    if (k == null || k.trim().isEmpty()) continue;
+                    int v = VeilPinchZoom.clamp(obj.optInt(k, 100));
+                    if (v != 100) {
+                        result.put(k.trim().toLowerCase(java.util.Locale.ROOT), v);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return result;
+    }
 
     public String getCustomHomeUrl() { return get(AcidSettings.HOME_CUSTOM_URL); }
     public void setCustomHomeUrl(String url) { set(AcidSettings.HOME_CUSTOM_URL, url); }
