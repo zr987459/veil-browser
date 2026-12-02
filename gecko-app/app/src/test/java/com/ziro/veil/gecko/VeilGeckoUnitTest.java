@@ -87,8 +87,12 @@ public class VeilGeckoUnitTest {
     assertEquals(1893456000.0, sid.expirationDate, 0.5);
 
     String serialized = VeilCookieManager.formatCookieEditorJson(parsedJson, "google.com", true);
-    assertTrue(serialized.contains("\"httpOnly\":true"));
-    assertTrue(serialized.contains("\"sameSite\":\"lax\""));
+    List<VeilCookieManager.CookieEntry> roundTrip =
+        VeilCookieManager.parseImportedCookies(serialized, "google.com");
+    assertEquals(1, roundTrip.size());
+    assertTrue(roundTrip.get(0).httpOnly);
+    assertEquals("lax", roundTrip.get(0).sameSite);
+    assertEquals(1893456000.0, roundTrip.get(0).expirationDate, 0.5);
 
     String netscapeInput =
         "# Netscape HTTP Cookie File\n"
