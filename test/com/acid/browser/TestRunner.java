@@ -7918,7 +7918,7 @@ public final class TestRunner {
             extMgr.discardPreparedInstall(prepAlt);
 
             // Toggle & reload persistence
-            extMgr.setAllowInStealth(installed.id, false);
+            extMgr.setExtensionAllowInStealth(installed.id, false);
             VeilExtensionManager extReload = new VeilExtensionManager(p3a6Dir);
             VeilExtensionManager.ExtensionRecord reloaded = extReload.getExtension(installed.id);
             assertTrue(reloaded != null && !reloaded.allowInStealth, "allowInStealth=false persisted across reload");
