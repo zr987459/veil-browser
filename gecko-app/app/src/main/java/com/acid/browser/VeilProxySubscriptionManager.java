@@ -31,7 +31,10 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -361,6 +364,11 @@ public final class VeilProxySubscriptionManager {
     private final List<ProxyNode> mNodes = new ArrayList<ProxyNode>();
     private final List<OnSubscriptionsChangedListener> mListeners = new CopyOnWriteArrayList<OnSubscriptionsChangedListener>();
     private final ExecutorService mExecutor;
+    private final ScheduledExecutorService mSaveScheduler;
+    private final Object mSaveDebounceLock = new Object();
+    private ScheduledFuture<?> mPendingSaveTask = null;
+    private volatile boolean mDirty = false;
+    private static final long SAVE_DEBOUNCE_MS = 600L;
     private volatile boolean mShutDown = false;
 
     public VeilProxySubscriptionManager(Context context) {
@@ -383,6 +391,14 @@ public final class VeilProxySubscriptionManager {
             @Override
             public Thread newThread(Runnable r) {
                 Thread t = new Thread(r, "veil-sub-mgr");
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        mSaveScheduler = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "veil-sub-save");
                 t.setDaemon(true);
                 return t;
             }
@@ -698,8 +714,87 @@ public final class VeilProxySubscriptionManager {
     }
 
     public void updateSingleNodeProbeResult(ProxyNode updated) {
+        updateSingleNodeProbeResultDeferred(updated);
+    }
+
+    /**
+     * Updates a single node's probe fields in memory immediately and schedules a 600ms debounced
+     * background disk save without firing {@link #notifyChanged()} on every node.
+     */
+    public void updateSingleNodeProbeResultDeferred(ProxyNode updated) {
         if (updated == null) return;
-        updateNodesProbeResults(Collections.singletonList(updated));
+        synchronized (mLock) {
+            for (ProxyNode n : mNodes) {
+                if (updated.id.equals(n.id)) {
+                    if (n != updated) {
+                        n.copyProbeDataFrom(updated);
+                    }
+                    break;
+                }
+            }
+        }
+        mDirty = true;
+        scheduleDebouncedSave();
+    }
+
+    private void scheduleDebouncedSave() {
+        if (mShutDown || mStorageFile == null) return;
+        synchronized (mSaveDebounceLock) {
+            if (mPendingSaveTask != null) {
+                mPendingSaveTask.cancel(false);
+            }
+            try {
+                mPendingSaveTask = mSaveScheduler.schedule(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mShutDown) return;
+                        if (mDirty) {
+                            mDirty = false;
+                            saveSync();
+                        }
+                    }
+                }, SAVE_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /**
+     * Cancels any pending debounced save and immediately persists once in the background,
+     * followed by a single {@link #notifyChanged()} broadcast.
+     */
+    public void flushPendingSaveAsync() {
+        if (mShutDown) return;
+        synchronized (mSaveDebounceLock) {
+            if (mPendingSaveTask != null) {
+                mPendingSaveTask.cancel(false);
+                mPendingSaveTask = null;
+            }
+        }
+        try {
+            mSaveScheduler.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (mShutDown) return;
+                    mDirty = false;
+                    saveSync();
+                    notifyChanged();
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    /** Synchronous flush helper (useful in teardown &amp; unit tests). */
+    public boolean flushPendingSaveSync() {
+        synchronized (mSaveDebounceLock) {
+            if (mPendingSaveTask != null) {
+                mPendingSaveTask.cancel(false);
+                mPendingSaveTask = null;
+            }
+        }
+        mDirty = false;
+        boolean ok = saveSync();
+        notifyChanged();
+        return ok;
     }
 
     // ------------------------------------------------------------------ Subscription HTTP Fetching
@@ -2366,6 +2461,17 @@ public final class VeilProxySubscriptionManager {
 
     public void shutdown() {
         mShutDown = true;
+        synchronized (mSaveDebounceLock) {
+            if (mPendingSaveTask != null) {
+                mPendingSaveTask.cancel(false);
+                mPendingSaveTask = null;
+            }
+        }
+        if (mDirty) {
+            mDirty = false;
+            saveSync();
+        }
+        try { mSaveScheduler.shutdownNow(); } catch (Throwable ignored) {}
         try { mExecutor.shutdownNow(); } catch (Throwable ignored) {}
     }
 }

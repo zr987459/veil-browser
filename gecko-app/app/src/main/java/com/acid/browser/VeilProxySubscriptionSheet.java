@@ -46,17 +46,29 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
     private String mPickerCurrentProxyUri = "";
     private OnNodeSelectedListener mPickerListener = null;
 
+    private static final long PROGRESS_UI_THROTTLE_MS = 280L;
+
     private String mProbeProgressText = "";
     private boolean mProbeCancelledOrDone = false;
     private boolean mFetchingSubscription = false;
 
     private LinearLayout mNodeListHost = null;
+    private TextView mProbeProgressView = null;
+    private long mLastNodeListUiRefreshMs = 0L;
 
     private final VeilProxySubscriptionManager.OnSubscriptionsChangedListener mSubListener =
         new VeilProxySubscriptionManager.OnSubscriptionsChangedListener() {
             @Override
             public void onSubscriptionsChanged() {
                 if (isShowing() && getPageDepth() == 0) {
+                    VeilNodeProbeManager probeMgr = mController != null ? mController.getNodeProbeManager() : null;
+                    if (probeMgr != null && probeMgr.isProbing()) {
+                        long now = System.currentTimeMillis();
+                        if (now - mLastNodeListUiRefreshMs < PROGRESS_UI_THROTTLE_MS) {
+                            return;
+                        }
+                        mLastNodeListUiRefreshMs = now;
+                    }
                     refreshNodeListInPlaceOrFull();
                 }
             }
@@ -196,14 +208,14 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                     hero.addView(tvWarn);
                 }
 
-                if (!mProbeProgressText.isEmpty()) {
-                    TextView tvProg = new TextView(ctx);
-                    tvProg.setText(mProbeProgressText);
-                    tvProg.setTextColor(mProbeCancelledOrDone ? accentColor : AcidTheme.COLOR_AMBER);
-                    tvProg.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
-                    tvProg.setPadding(0, AcidTheme.dp(ctx, 5), 0, 0);
-                    hero.addView(tvProg);
-                }
+                TextView tvProg = new TextView(ctx);
+                tvProg.setText(mProbeProgressText);
+                tvProg.setTextColor(mProbeCancelledOrDone ? accentColor : AcidTheme.COLOR_AMBER);
+                tvProg.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+                tvProg.setPadding(0, AcidTheme.dp(ctx, 5), 0, 0);
+                tvProg.setVisibility(mProbeProgressText.isEmpty() ? View.GONE : View.VISIBLE);
+                mProbeProgressView = tvProg;
+                hero.addView(tvProg);
                 container.addView(hero);
 
                 // 2. Subscriptions Capsule Strip + Selected Subscription Info
@@ -720,6 +732,7 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
             return;
         }
         mProbeCancelledOrDone = false;
+        mLastNodeListUiRefreshMs = 0L;
         mProbeProgressText = AcidLocale.tr(includePurity ? "正在批量检测 IP 纯净度: 0/" : "正在批量测速: 0/") + targets.size();
         refreshActivePage();
 
@@ -728,7 +741,16 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
             public void onProgress(int completed, int total, VeilProxySubscriptionManager.ProxyNode latestNode) {
                 mProbeProgressText = AcidLocale.tr("探测进度: ") + completed + "/" + total
                     + (latestNode != null ? (" · " + latestNode.name) : "");
-                if (isShowing() && getPageDepth() == 0) {
+                if (!isShowing() || getPageDepth() != 0) return;
+                if (mProbeProgressView != null && mProbeProgressView.isAttachedToWindow()) {
+                    mProbeProgressView.setText(mProbeProgressText);
+                    if (mProbeProgressView.getVisibility() != View.VISIBLE) {
+                        mProbeProgressView.setVisibility(View.VISIBLE);
+                    }
+                }
+                long now = System.currentTimeMillis();
+                if (now - mLastNodeListUiRefreshMs >= PROGRESS_UI_THROTTLE_MS) {
+                    mLastNodeListUiRefreshMs = now;
                     refreshNodeListInPlaceOrFull();
                 }
             }
@@ -737,6 +759,7 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
             public void onFinished(boolean cancelled, String summaryMessage) {
                 mProbeCancelledOrDone = true;
                 mProbeProgressText = summaryMessage;
+                mLastNodeListUiRefreshMs = 0L;
                 if (isShowing() && getPageDepth() == 0) {
                     refreshActivePage();
                 }

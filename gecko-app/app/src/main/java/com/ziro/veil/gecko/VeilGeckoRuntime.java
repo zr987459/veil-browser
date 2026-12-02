@@ -151,6 +151,14 @@ public final class VeilGeckoRuntime {
     private volatile VeilProxySubscriptionManager mLastSubManager;
     private volatile VeilMihomoEngine mLastMihomoEngine;
     private final AtomicBoolean mResyncInFlight = new AtomicBoolean(false);
+    private final Object mRouteSyncLock = new Object();
+    private boolean mRouteSyncRunning = false;
+    private boolean mRouteSyncPending = false;
+    private VeilContainerManager mPendingRouteCm;
+    private VeilProxySubscriptionManager mPendingRouteSm;
+    private VeilMihomoEngine mPendingRouteEngine;
+    private final List<Runnable> mPendingRouteWaiters = new ArrayList<>();
+    private volatile String mLastMihomoSig = "";
 
     private final AtomicLong mExpectSeqCounter = new AtomicLong(0);
     private final AtomicLong mSyncSeqCounter = new AtomicLong(0);
@@ -685,6 +693,9 @@ public final class VeilGeckoRuntime {
      * Resolves all container proxy routes (Mihomo multi-port listeners for subscription nodes
      * and direct {@code http://}/{@code socks5://} endpoints) and pushes the full map into
      * {@code veil-proxy-router} so every container runs in parallel without global proxy conflicts.
+     *
+     * <p>Concurrent/burst calls are coalesced so only the latest state is synced once per round,
+     * and Mihomo is restarted only when the bound node signature changes or the process died.
      */
     public void syncProxyRoutesAsync(
         @Nullable VeilContainerManager containerManager,
@@ -697,62 +708,138 @@ public final class VeilGeckoRuntime {
         if (mihomoEngine != null) mLastMihomoEngine = mihomoEngine;
 
         ensureRouterInstalled(null);
+        synchronized (mRouteSyncLock) {
+            mPendingRouteCm = containerManager != null ? containerManager : mLastContainerManager;
+            mPendingRouteSm = subManager != null ? subManager : mLastSubManager;
+            mPendingRouteEngine = mihomoEngine != null ? mihomoEngine : mLastMihomoEngine;
+            if (onSynced != null) {
+                mPendingRouteWaiters.add(onSynced);
+            }
+            mRouteSyncPending = true;
+            if (mRouteSyncRunning) {
+                return;
+            }
+            mRouteSyncRunning = true;
+        }
+
         mRouteExecutor.execute(() -> {
-            try {
-                List<VeilContainerManager.Container> containers = containerManager != null
-                    ? containerManager.listContainers()
-                    : Collections.emptyList();
-
-                Map<String, VeilProxySubscriptionManager.ProxyNode> mihomoNodes = new LinkedHashMap<>();
-                Map<String, JSONObject> directSpecs = new LinkedHashMap<>();
-                Map<String, String> nextErrors = new LinkedHashMap<>();
-
-                for (VeilContainerManager.Container c : containers) {
-                    if (c == null || c.id == null) continue;
-                    String rawProxy = c.proxyUrl != null ? c.proxyUrl.trim() : "";
-                    if (rawProxy.isEmpty() || "direct".equalsIgnoreCase(rawProxy)) {
-                        directSpecs.put(c.id, buildDirectSpec());
-                        continue;
+            while (true) {
+                final VeilContainerManager cm;
+                final VeilProxySubscriptionManager sm;
+                final VeilMihomoEngine eng;
+                final List<Runnable> waiters;
+                synchronized (mRouteSyncLock) {
+                    if (!mRouteSyncPending) {
+                        mRouteSyncRunning = false;
+                        break;
                     }
-                    if (VeilProxyTunnel.ProxyEndpoint.isVeilNodeUri(rawProxy)) {
-                        String nodeId = rawProxy.substring(VeilProxyTunnel.ProxyEndpoint.NODE_URI_PREFIX.length()).trim();
-                        VeilProxySubscriptionManager.ProxyNode node = subManager != null ? subManager.getNode(nodeId) : null;
-                        if (node != null) {
-                            if (node.isDirectTunnelSupported()) {
-                                VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(node.rawProxyUrl);
-                                if (ep != null) {
-                                    directSpecs.put(c.id, buildEndpointSpec(ep));
-                                    continue;
-                                }
-                            }
-                            if (node.clashYamlBlock != null && !node.clashYamlBlock.trim().isEmpty()) {
-                                mihomoNodes.put(c.id, node);
+                    mRouteSyncPending = false;
+                    cm = mPendingRouteCm;
+                    sm = mPendingRouteSm;
+                    eng = mPendingRouteEngine;
+                    waiters = mPendingRouteWaiters.isEmpty()
+                        ? Collections.<Runnable>emptyList()
+                        : new ArrayList<>(mPendingRouteWaiters);
+                    mPendingRouteWaiters.clear();
+                }
+                runSingleRouteSyncPass(cm, sm, eng, waiters);
+            }
+        });
+    }
+
+    private void runSingleRouteSyncPass(
+        @Nullable VeilContainerManager containerManager,
+        @Nullable VeilProxySubscriptionManager subManager,
+        @Nullable VeilMihomoEngine mihomoEngine,
+        @NonNull List<Runnable> waiters
+    ) {
+        final Runnable combinedOnSynced = waiters.isEmpty() ? null : () -> {
+            for (Runnable w : waiters) {
+                if (w != null) {
+                    try {
+                        w.run();
+                    } catch (Throwable ignored) {}
+                }
+            }
+        };
+        try {
+            List<VeilContainerManager.Container> containers = containerManager != null
+                ? containerManager.listContainers()
+                : Collections.emptyList();
+
+            Map<String, VeilProxySubscriptionManager.ProxyNode> mihomoNodes = new LinkedHashMap<>();
+            Map<String, JSONObject> directSpecs = new LinkedHashMap<>();
+            Map<String, String> nextErrors = new LinkedHashMap<>();
+
+            for (VeilContainerManager.Container c : containers) {
+                if (c == null || c.id == null) continue;
+                String rawProxy = c.proxyUrl != null ? c.proxyUrl.trim() : "";
+                if (rawProxy.isEmpty() || "direct".equalsIgnoreCase(rawProxy)) {
+                    directSpecs.put(c.id, buildDirectSpec());
+                    continue;
+                }
+                if (VeilProxyTunnel.ProxyEndpoint.isVeilNodeUri(rawProxy)) {
+                    String nodeId = rawProxy.substring(VeilProxyTunnel.ProxyEndpoint.NODE_URI_PREFIX.length()).trim();
+                    VeilProxySubscriptionManager.ProxyNode node = subManager != null ? subManager.getNode(nodeId) : null;
+                    if (node != null) {
+                        if (node.isDirectTunnelSupported()) {
+                            VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(node.rawProxyUrl);
+                            if (ep != null) {
+                                directSpecs.put(c.id, buildEndpointSpec(ep));
                                 continue;
                             }
                         }
-                        // Fail-closed: node missing/invalid on a proxied container must never fall back to direct
-                        nextErrors.put(c.id, node == null ? "订阅节点不存在" : "节点配置不完整");
-                        directSpecs.put(c.id, buildFailClosedSpec());
-                        continue;
-                    }
-                    VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(rawProxy);
-                    if (ep != null) {
-                        directSpecs.put(c.id, buildEndpointSpec(ep));
-                    } else {
-                        nextErrors.put(c.id, "代理地址格式无效");
-                        directSpecs.put(c.id, buildFailClosedSpec());
-                    }
-                }
-
-                Map<String, Integer> portMap = Collections.emptyMap();
-                if (!mihomoNodes.isEmpty()) {
-                    if (mihomoEngine == null || !mihomoEngine.isBinaryAvailable()) {
-                        for (Map.Entry<String, VeilProxySubscriptionManager.ProxyNode> me : mihomoNodes.entrySet()) {
-                            nextErrors.put(me.getKey(), "Mihomo 内核不可用");
+                        if (node.clashYamlBlock != null && !node.clashYamlBlock.trim().isEmpty()) {
+                            mihomoNodes.put(c.id, node);
+                            continue;
                         }
-                    } else {
+                    }
+                    // Fail-closed: node missing/invalid on a proxied container must never fall back to direct
+                    nextErrors.put(c.id, node == null ? "订阅节点不存在" : "节点配置不完整");
+                    directSpecs.put(c.id, buildFailClosedSpec());
+                    continue;
+                }
+                VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(rawProxy);
+                if (ep != null) {
+                    directSpecs.put(c.id, buildEndpointSpec(ep));
+                } else {
+                    nextErrors.put(c.id, "代理地址格式无效");
+                    directSpecs.put(c.id, buildFailClosedSpec());
+                }
+            }
+
+            Map<String, Integer> portMap = Collections.emptyMap();
+            if (!mihomoNodes.isEmpty()) {
+                StringBuilder sigSb = new StringBuilder();
+                for (Map.Entry<String, VeilProxySubscriptionManager.ProxyNode> me : mihomoNodes.entrySet()) {
+                    VeilProxySubscriptionManager.ProxyNode n = me.getValue();
+                    sigSb.append(me.getKey()).append('=')
+                        .append(n.id).append(':')
+                        .append(n.clashYamlBlock != null ? n.clashYamlBlock.hashCode() : 0)
+                        .append(';');
+                }
+                String mihomoSig = sigSb.toString();
+
+                if (mihomoEngine == null || !mihomoEngine.isBinaryAvailable()) {
+                    mLastMihomoSig = "";
+                    for (Map.Entry<String, VeilProxySubscriptionManager.ProxyNode> me : mihomoNodes.entrySet()) {
+                        nextErrors.put(me.getKey(), "Mihomo 内核不可用");
+                    }
+                } else {
+                    boolean reused = false;
+                    if (mihomoSig.equals(mLastMihomoSig) && mihomoEngine.isMultiContainerAlive()) {
+                        Map<String, Integer> existingPorts = mihomoEngine.getMultiContainerPorts();
+                        if (existingPorts != null && !existingPorts.isEmpty()) {
+                            portMap = existingPorts;
+                            reused = true;
+                        }
+                    }
+                    if (!reused) {
                         try {
                             portMap = mihomoEngine.startMultiContainerRouting(mihomoNodes);
+                            mLastMihomoSig = (portMap != null && portMap.size() == mihomoNodes.size())
+                                ? mihomoSig
+                                : "";
                             for (Map.Entry<String, VeilProxySubscriptionManager.ProxyNode> me : mihomoNodes.entrySet()) {
                                 Integer assigned = portMap != null ? portMap.get(me.getKey()) : null;
                                 if (assigned == null || assigned <= 0) {
@@ -760,6 +847,7 @@ public final class VeilGeckoRuntime {
                                 }
                             }
                         } catch (Throwable t) {
+                            mLastMihomoSig = "";
                             Log.w(TAG, "startMultiContainerRouting failed", t);
                             String msg = t.getMessage() != null && !t.getMessage().trim().isEmpty()
                                 ? t.getMessage().trim()
@@ -769,90 +857,93 @@ public final class VeilGeckoRuntime {
                             }
                         }
                     }
-                } else if (mihomoEngine != null) {
+                }
+            } else {
+                mLastMihomoSig = "";
+                if (mihomoEngine != null) {
                     mihomoEngine.stopMultiContainerRouting();
                 }
+            }
 
-                mContainerProxyErrors.clear();
-                mContainerProxyErrors.putAll(nextErrors);
-                mContainerMihomoPorts.clear();
-                if (portMap != null) {
-                    mContainerMihomoPorts.putAll(portMap);
-                }
+            mContainerProxyErrors.clear();
+            mContainerProxyErrors.putAll(nextErrors);
+            mContainerMihomoPorts.clear();
+            if (portMap != null) {
+                mContainerMihomoPorts.putAll(portMap);
+            }
 
-                JSONObject containerProxies = new JSONObject();
-                JSONObject contextAliases = new JSONObject();
-                Set<String> syncedIds = new HashSet<>();
+            JSONObject containerProxies = new JSONObject();
+            JSONObject contextAliases = new JSONObject();
+            Set<String> syncedIds = new HashSet<>();
 
-                for (VeilContainerManager.Container c : containers) {
-                    if (c == null || c.id == null) continue;
-                    syncedIds.add(c.id);
-                    String ctxKey = VeilContainerManager.DEFAULT_CONTAINER_ID.equals(c.id)
-                        ? "veil_default"
-                        : ("veil_" + c.id);
-                    contextAliases.put("veil_" + c.id, ctxKey);
+            for (VeilContainerManager.Container c : containers) {
+                if (c == null || c.id == null) continue;
+                syncedIds.add(c.id);
+                String ctxKey = VeilContainerManager.DEFAULT_CONTAINER_ID.equals(c.id)
+                    ? "veil_default"
+                    : ("veil_" + c.id);
+                contextAliases.put("veil_" + c.id, ctxKey);
 
-                    Integer mihomoPort = portMap != null ? portMap.get(c.id) : null;
-                    if (mihomoPort != null && mihomoPort > 0) {
-                        JSONObject spec = new JSONObject();
-                        spec.put("type", "socks");
-                        spec.put("host", "127.0.0.1");
-                        spec.put("port", mihomoPort.intValue());
-                        spec.put("proxyDNS", true);
-                        containerProxies.put(ctxKey, spec);
-                    } else if (directSpecs.containsKey(c.id)) {
-                        containerProxies.put(ctxKey, directSpecs.get(c.id));
-                    } else if (c.hasProxy()) {
-                        containerProxies.put(ctxKey, buildFailClosedSpec());
-                    } else {
-                        containerProxies.put(ctxKey, buildDirectSpec());
-                    }
-                }
-
-                final long syncSeq = mSyncSeqCounter.incrementAndGet();
-                JSONObject payload = new JSONObject();
-                payload.put("type", "syncRoutes");
-                payload.put("syncSeq", syncSeq);
-                payload.put("containerProxies", containerProxies);
-                payload.put("contextAliases", contextAliases);
-
-                mSyncedContainerIds.clear();
-                mSyncedContainerIds.addAll(syncedIds);
-                mLastSyncPayload = payload;
-
-                mMainHandler.post(() -> {
-                    WebExtension.Port port = mRouterPort;
-                    if (port != null) {
-                        if (onSynced != null) {
-                            Runnable timeout = () -> {
-                                PendingSyncCallback removed = mPendingSyncCallbacks.remove(syncSeq);
-                                if (removed != null) {
-                                    removed.callback.run();
-                                }
-                            };
-                            mPendingSyncCallbacks.put(syncSeq, new PendingSyncCallback(onSynced, timeout));
-                            mMainHandler.postDelayed(timeout, SYNC_ACK_TIMEOUT_MS);
-                        }
-                        try {
-                            port.postMessage(payload);
-                        } catch (Throwable t) {
-                            PendingSyncCallback removed = mPendingSyncCallbacks.remove(syncSeq);
-                            if (removed != null) {
-                                mMainHandler.removeCallbacks(removed.timeoutTask);
-                                removed.callback.run();
-                            }
-                        }
-                    } else if (onSynced != null) {
-                        whenRouterReady(onSynced);
-                    }
-                });
-            } catch (Throwable t) {
-                Log.w(TAG, "syncProxyRoutesAsync failed", t);
-                if (onSynced != null) {
-                    mMainHandler.post(onSynced);
+                Integer mihomoPort = portMap != null ? portMap.get(c.id) : null;
+                if (mihomoPort != null && mihomoPort > 0) {
+                    JSONObject spec = new JSONObject();
+                    spec.put("type", "socks");
+                    spec.put("host", "127.0.0.1");
+                    spec.put("port", mihomoPort.intValue());
+                    spec.put("proxyDNS", true);
+                    containerProxies.put(ctxKey, spec);
+                } else if (directSpecs.containsKey(c.id)) {
+                    containerProxies.put(ctxKey, directSpecs.get(c.id));
+                } else if (c.hasProxy()) {
+                    containerProxies.put(ctxKey, buildFailClosedSpec());
+                } else {
+                    containerProxies.put(ctxKey, buildDirectSpec());
                 }
             }
-        });
+
+            final long syncSeq = mSyncSeqCounter.incrementAndGet();
+            JSONObject payload = new JSONObject();
+            payload.put("type", "syncRoutes");
+            payload.put("syncSeq", syncSeq);
+            payload.put("containerProxies", containerProxies);
+            payload.put("contextAliases", contextAliases);
+
+            mSyncedContainerIds.clear();
+            mSyncedContainerIds.addAll(syncedIds);
+            mLastSyncPayload = payload;
+
+            mMainHandler.post(() -> {
+                WebExtension.Port port = mRouterPort;
+                if (port != null) {
+                    if (combinedOnSynced != null) {
+                        Runnable timeout = () -> {
+                            PendingSyncCallback removed = mPendingSyncCallbacks.remove(syncSeq);
+                            if (removed != null) {
+                                removed.callback.run();
+                            }
+                        };
+                        mPendingSyncCallbacks.put(syncSeq, new PendingSyncCallback(combinedOnSynced, timeout));
+                        mMainHandler.postDelayed(timeout, SYNC_ACK_TIMEOUT_MS);
+                    }
+                    try {
+                        port.postMessage(payload);
+                    } catch (Throwable t) {
+                        PendingSyncCallback removed = mPendingSyncCallbacks.remove(syncSeq);
+                        if (removed != null) {
+                            mMainHandler.removeCallbacks(removed.timeoutTask);
+                            removed.callback.run();
+                        }
+                    }
+                } else if (combinedOnSynced != null) {
+                    whenRouterReady(combinedOnSynced);
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "syncProxyRoutesAsync failed", t);
+            if (combinedOnSynced != null) {
+                mMainHandler.post(combinedOnSynced);
+            }
+        }
     }
 
     public static JSONObject buildDirectSpec() {

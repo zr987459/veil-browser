@@ -36,12 +36,15 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <ul>
  *   <li>Zero overhead for {@code direct} / plain {@code http://} / {@code socks5://} containers
  *       (Mihomo is never started unless a non-HTTP/SOCKS5 protocol node is active or probed);</li>
- *   <li>Writes minimal {@code config.yaml} ({@code log-level: silent}, {@code geodata-mode: false},
- *       {@code dns: {enable: false}}, {@code find-process-mode: off}) using {@code listeners:}
+ *   <li>Writes minimal {@code config.yaml} ({@code log-level: warning}, {@code mode: rule},
+ *       {@code profile: {store-selected: false, store-fake-ip: false}}, {@code geodata-mode: false},
+ *       pure-IP {@code dns: {enable: true}}, {@code find-process-mode: off}) using {@code listeners:}
  *       bound strictly to {@code 127.0.0.1};</li>
- *   <li>Supports both a single resident active-node instance and ephemeral multi-port
- *       {@link BatchProbeSession} instances (1 process serving up to 24 nodes for probing);</li>
- *   <li>Always drains stdout/stderr asynchronously and forcibly reaps child processes on shutdown.</li>
+ *   <li>Strictly isolates every Mihomo process's {@code -d} working directory ({@code home_multi},
+ *       {@code home_single}, {@code home_probe_<seq>}, {@code home_delay_<seq>}) so concurrent
+ *       resident &amp; ephemeral processes never collide on BoltDB {@code cache.db} locks;</li>
+ *   <li>Always drains stdout/stderr asynchronously into an in-memory 32-line ring buffer and
+ *       forcibly reaps child processes and temporary home dirs on shutdown.</li>
  * </ul>
  */
 public final class VeilMihomoEngine {
@@ -57,6 +60,8 @@ public final class VeilMihomoEngine {
     public static final class BatchProbeSession implements AutoCloseable {
         private final Process process;
         private final File configFile;
+        private final File homeDir;
+        private final List<String> logRing;
         private final Map<String, Integer> nodePorts;
         private final Set<BatchProbeSession> registry;
         private volatile boolean closed = false;
@@ -64,11 +69,15 @@ public final class VeilMihomoEngine {
         BatchProbeSession(
             Process process,
             File configFile,
+            File homeDir,
+            List<String> logRing,
             Map<String, Integer> nodePorts,
             Set<BatchProbeSession> registry
         ) {
             this.process = process;
             this.configFile = configFile;
+            this.homeDir = homeDir;
+            this.logRing = logRing;
             this.nodePorts = Collections.unmodifiableMap(new LinkedHashMap<String, Integer>(nodePorts));
             this.registry = registry;
         }
@@ -77,6 +86,14 @@ public final class VeilMihomoEngine {
             if (closed || nodeId == null) return -1;
             Integer p = nodePorts.get(nodeId);
             return p != null ? p : -1;
+        }
+
+        public File getHomeDir() {
+            return homeDir;
+        }
+
+        public String getRecentErrorSummary() {
+            return formatRecentErrorSummary(logRing);
         }
 
         public boolean isAlive() {
@@ -92,6 +109,7 @@ public final class VeilMihomoEngine {
             }
             terminateProcessQuietly(process);
             deleteFileQuietly(configFile);
+            deleteRecursivelyQuietly(homeDir);
         }
     }
 
@@ -102,6 +120,8 @@ public final class VeilMihomoEngine {
     public static final class BatchDelaySession implements AutoCloseable {
         private final Process process;
         private final File configFile;
+        private final File homeDir;
+        private final List<String> logRing;
         private final int ctrlPort;
         private final Map<String, String> nodeNames;
         private final Set<BatchDelaySession> registry;
@@ -110,12 +130,16 @@ public final class VeilMihomoEngine {
         BatchDelaySession(
             Process process,
             File configFile,
+            File homeDir,
+            List<String> logRing,
             int ctrlPort,
             Map<String, String> nodeNames,
             Set<BatchDelaySession> registry
         ) {
             this.process = process;
             this.configFile = configFile;
+            this.homeDir = homeDir;
+            this.logRing = logRing;
             this.ctrlPort = ctrlPort;
             this.nodeNames = Collections.unmodifiableMap(new LinkedHashMap<String, String>(nodeNames));
             this.registry = registry;
@@ -123,6 +147,14 @@ public final class VeilMihomoEngine {
 
         public int getCtrlPort() {
             return ctrlPort;
+        }
+
+        public File getHomeDir() {
+            return homeDir;
+        }
+
+        public String getRecentErrorSummary() {
+            return formatRecentErrorSummary(logRing);
         }
 
         public boolean isAlive() {
@@ -183,12 +215,13 @@ public final class VeilMihomoEngine {
             }
             terminateProcessQuietly(process);
             deleteFileQuietly(configFile);
+            deleteRecursivelyQuietly(homeDir);
         }
     }
 
+    private final Context mAppContext;
     private final File mBinaryFile;
     private final File mWorkDir;
-    private final File mHomeDir;
     private final Object mActiveLock = new Object();
     private final Set<BatchProbeSession> mActiveBatchSessions =
         Collections.newSetFromMap(new ConcurrentHashMap<BatchProbeSession, Boolean>());
@@ -206,18 +239,53 @@ public final class VeilMihomoEngine {
     private volatile File mMultiConfigFile = null;
     private volatile String mMultiYamlSig = "";
     private volatile Map<String, Integer> mMultiPorts = Collections.emptyMap();
+    private volatile List<String> mMultiLogRing = null;
+    private volatile String mLastMultiError = "";
 
     private volatile boolean mShutDown = false;
 
     public VeilMihomoEngine(Context context) {
-        this(resolveNativeLibFile(context), resolveWorkDir(context));
+        this(
+            context != null ? context.getApplicationContext() : null,
+            resolveNativeLibFile(context),
+            resolveWorkDir(context)
+        );
     }
 
     /** Testable constructor accepting explicit binary and working directory paths. */
     public VeilMihomoEngine(File binaryFile, File workDir) {
+        this(null, binaryFile, workDir);
+    }
+
+    private VeilMihomoEngine(Context appContext, File binaryFile, File workDir) {
+        mAppContext = appContext;
         mBinaryFile = binaryFile;
         mWorkDir = workDir;
-        mHomeDir = workDir != null ? new File(workDir, "home") : null;
+        cleanupStaleArtifactsQuietly();
+    }
+
+    public Context getAppContext() {
+        return mAppContext;
+    }
+
+    public File getWorkDir() {
+        return mWorkDir;
+    }
+
+    public File getSingleHomeDir() {
+        return mWorkDir != null ? new File(mWorkDir, "home_single") : null;
+    }
+
+    public File getMultiHomeDir() {
+        return mWorkDir != null ? new File(mWorkDir, "home_multi") : null;
+    }
+
+    public File getProbeHomeDir(int seq) {
+        return mWorkDir != null ? new File(mWorkDir, "home_probe_" + seq) : null;
+    }
+
+    public File getDelayHomeDir(int seq) {
+        return mWorkDir != null ? new File(mWorkDir, "home_delay_" + seq) : null;
     }
 
     private static File resolveNativeLibFile(Context context) {
@@ -301,7 +369,9 @@ public final class VeilMihomoEngine {
             }
 
             stopActiveLocked();
-            ensureDirs();
+            ensureWorkDir();
+            File homeDir = getSingleHomeDir();
+            ensureDir(homeDir);
 
             int port = allocateFreePorts(1).get(0);
             File cfgFile = new File(mWorkDir, "active.yaml");
@@ -310,7 +380,7 @@ public final class VeilMihomoEngine {
 
             Process proc = null;
             try {
-                proc = launchMihomoProcess(cfgFile);
+                proc = launchMihomoProcess(cfgFile, homeDir);
                 List<String> logRing = startLogDrainThread(proc.getInputStream(), "mihomo-active");
                 waitForPortReady(proc, port, STARTUP_TIMEOUT_MS, logRing);
                 mActiveProcess = proc;
@@ -364,7 +434,7 @@ public final class VeilMihomoEngine {
         if (!isBinaryAvailable()) {
             throw new IOException("Mihomo core binary unavailable");
         }
-        ensureDirs();
+        ensureWorkDir();
 
         List<Integer> ports = allocateFreePorts(nodes.size());
         Map<String, Integer> portMap = new LinkedHashMap<String, Integer>(nodes.size());
@@ -374,20 +444,23 @@ public final class VeilMihomoEngine {
 
         int seq = BATCH_SEQ.getAndIncrement();
         File cfgFile = new File(mWorkDir, "batch_" + seq + ".yaml");
+        File homeDir = getProbeHomeDir(seq);
+        ensureDir(homeDir);
         String yaml = buildBatchConfigYaml(nodes, ports);
         AcidIo.writeFileUtf8(cfgFile, yaml);
 
         Process proc = null;
         try {
-            proc = launchMihomoProcess(cfgFile);
+            proc = launchMihomoProcess(cfgFile, homeDir);
             List<String> logRing = startLogDrainThread(proc.getInputStream(), "mihomo-batch-" + seq);
             waitForPortReady(proc, ports.get(0), STARTUP_TIMEOUT_MS, logRing);
-            BatchProbeSession session = new BatchProbeSession(proc, cfgFile, portMap, mActiveBatchSessions);
+            BatchProbeSession session = new BatchProbeSession(proc, cfgFile, homeDir, logRing, portMap, mActiveBatchSessions);
             mActiveBatchSessions.add(session);
             return session;
         } catch (Throwable t) {
             terminateProcessQuietly(proc);
             deleteFileQuietly(cfgFile);
+            deleteRecursivelyQuietly(homeDir);
             if (t instanceof IOException) throw (IOException) t;
             throw new IOException("Failed to start batch Mihomo probe: " + t.getMessage(), t);
         }
@@ -411,7 +484,7 @@ public final class VeilMihomoEngine {
         if (!isBinaryAvailable()) {
             throw new IOException("Mihomo core binary unavailable");
         }
-        ensureDirs();
+        ensureWorkDir();
 
         int ctrlPort = allocateFreePorts(1).get(0);
         Map<String, String> nodeNames = new LinkedHashMap<String, String>(nodes.size());
@@ -421,20 +494,23 @@ public final class VeilMihomoEngine {
 
         int seq = BATCH_SEQ.getAndIncrement();
         File cfgFile = new File(mWorkDir, "delay_" + seq + ".yaml");
+        File homeDir = getDelayHomeDir(seq);
+        ensureDir(homeDir);
         String yaml = buildBatchDelayConfigYaml(nodes, ctrlPort);
         AcidIo.writeFileUtf8(cfgFile, yaml);
 
         Process proc = null;
         try {
-            proc = launchMihomoProcess(cfgFile);
+            proc = launchMihomoProcess(cfgFile, homeDir);
             List<String> logRing = startLogDrainThread(proc.getInputStream(), "mihomo-delay-" + seq);
             waitForPortReady(proc, ctrlPort, STARTUP_TIMEOUT_MS, logRing);
-            BatchDelaySession session = new BatchDelaySession(proc, cfgFile, ctrlPort, nodeNames, mActiveDelaySessions);
+            BatchDelaySession session = new BatchDelaySession(proc, cfgFile, homeDir, logRing, ctrlPort, nodeNames, mActiveDelaySessions);
             mActiveDelaySessions.add(session);
             return session;
         } catch (Throwable t) {
             terminateProcessQuietly(proc);
             deleteFileQuietly(cfgFile);
+            deleteRecursivelyQuietly(homeDir);
             if (t instanceof IOException) throw (IOException) t;
             throw new IOException("Failed to start batch Mihomo delay session: " + t.getMessage(), t);
         }
@@ -498,7 +574,7 @@ public final class VeilMihomoEngine {
             }
 
             stopMultiContainerRoutingLocked();
-            ensureDirs();
+            ensureWorkDir();
 
             List<Map.Entry<String, VeilProxySubscriptionManager.ProxyNode>> entries =
                 new ArrayList<Map.Entry<String, VeilProxySubscriptionManager.ProxyNode>>(effective.entrySet());
@@ -546,13 +622,16 @@ public final class VeilMihomoEngine {
         }
 
         File cfgFile = new File(mWorkDir, "multi_containers.yaml");
+        File homeDir = getMultiHomeDir();
+        ensureDir(homeDir);
         String yaml = buildMultiContainerConfigYaml(subset, portMap);
         AcidIo.writeFileUtf8(cfgFile, yaml);
 
         Process proc = null;
+        List<String> logRing = null;
         try {
-            proc = launchMihomoProcess(cfgFile);
-            List<String> logRing = startLogDrainThread(proc.getInputStream(), "mihomo-multi");
+            proc = launchMihomoProcess(cfgFile, homeDir);
+            logRing = startLogDrainThread(proc.getInputStream(), "mihomo-multi");
             waitForPortReady(proc, ports.get(0), STARTUP_TIMEOUT_MS, logRing);
             for (int i = 1; i < ports.size(); i++) {
                 waitForPortReady(proc, ports.get(i), 1500, logRing);
@@ -561,8 +640,14 @@ public final class VeilMihomoEngine {
             mMultiConfigFile = cfgFile;
             mMultiYamlSig = sigSb.toString();
             mMultiPorts = Collections.unmodifiableMap(portMap);
+            mMultiLogRing = logRing;
+            mLastMultiError = "";
             return mMultiPorts;
         } catch (Throwable t) {
+            String ringErr = formatRecentErrorSummary(logRing);
+            mLastMultiError = !ringErr.isEmpty()
+                ? ringErr
+                : (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
             terminateProcessQuietly(proc);
             deleteFileQuietly(cfgFile);
             if (t instanceof IOException) throw (IOException) t;
@@ -598,9 +683,12 @@ public final class VeilMihomoEngine {
         for (Map.Entry<String, VeilProxySubscriptionManager.ProxyNode> e : entries) {
             subset.put(e.getKey(), e.getValue());
         }
-        File probeCfg = new File(mWorkDir, "multi_probe_" + BATCH_SEQ.getAndIncrement() + ".yaml");
+        int seq = BATCH_SEQ.getAndIncrement();
+        File probeCfg = new File(mWorkDir, "multi_probe_" + seq + ".yaml");
+        File probeHome = new File(mWorkDir, "home_multi_probe_" + seq);
         Process proc = null;
         try {
+            ensureDir(probeHome);
             List<Integer> ports = allocateFreePorts(subset.size());
             Map<String, Integer> portMap = new LinkedHashMap<String, Integer>(subset.size());
             int idx = 0;
@@ -608,7 +696,7 @@ public final class VeilMihomoEngine {
                 portMap.put(cid, ports.get(idx++));
             }
             AcidIo.writeFileUtf8(probeCfg, buildMultiContainerConfigYaml(subset, portMap));
-            proc = launchMihomoProcess(probeCfg);
+            proc = launchMihomoProcess(probeCfg, probeHome);
             List<String> logRing = startLogDrainThread(proc.getInputStream(), "mihomo-multi-probe");
             waitForPortReady(proc, ports.get(0), STARTUP_TIMEOUT_MS, logRing);
             for (int i = 1; i < ports.size(); i++) {
@@ -620,6 +708,7 @@ public final class VeilMihomoEngine {
         } finally {
             terminateProcessQuietly(proc);
             deleteFileQuietly(probeCfg);
+            deleteRecursivelyQuietly(probeHome);
         }
     }
 
@@ -628,8 +717,18 @@ public final class VeilMihomoEngine {
     }
 
     public boolean isMultiContainerRunning() {
+        return isMultiContainerAlive();
+    }
+
+    public boolean isMultiContainerAlive() {
         Process p = mMultiProcess;
         return p != null && p.isAlive() && !mMultiPorts.isEmpty();
+    }
+
+    public String getLastMultiErrorSummary() {
+        String ringErr = formatRecentErrorSummary(mMultiLogRing);
+        if (!ringErr.isEmpty()) return ringErr;
+        return mLastMultiError != null ? mLastMultiError : "";
     }
 
     public void stopMultiContainerRouting() {
@@ -645,6 +744,7 @@ public final class VeilMihomoEngine {
         mMultiConfigFile = null;
         mMultiYamlSig = "";
         mMultiPorts = Collections.emptyMap();
+        mMultiLogRing = null;
         terminateProcessQuietly(p);
         deleteFileQuietly(f);
     }
@@ -672,6 +772,21 @@ public final class VeilMihomoEngine {
     }
 
     // ------------------------------------------------------------------ Config YAML Generation
+
+    /**
+     * Writes unified base Mihomo configuration header (in-memory warning logs only, no BoltDB cache
+     * state persistence across processes, no geodata, no process matching, plus pure-IP Android DNS).
+     */
+    public static void appendCommonBaseConfig(StringBuilder sb) {
+        sb.append("log-level: warning\n");
+        sb.append("mode: rule\n");
+        sb.append("profile:\n");
+        sb.append("  store-selected: false\n");
+        sb.append("  store-fake-ip: false\n");
+        sb.append("geodata-mode: false\n");
+        sb.append("find-process-mode: off\n");
+        appendAndroidDnsConfig(sb);
+    }
 
     /**
      * Writes pure-IP non-root built-in DNS settings required on Android (which lacks
@@ -735,10 +850,7 @@ public final class VeilMihomoEngine {
             throw new IllegalArgumentException("Nodes and ports must be non-empty and equal length");
         }
         StringBuilder sb = new StringBuilder(1024);
-        sb.append("log-level: silent\n");
-        sb.append("geodata-mode: false\n");
-        sb.append("find-process-mode: off\n");
-        appendAndroidDnsConfig(sb);
+        appendCommonBaseConfig(sb);
 
         sb.append("listeners:\n");
         for (int i = 0; i < nodes.size(); i++) {
@@ -755,6 +867,7 @@ public final class VeilMihomoEngine {
         for (int i = 0; i < nodes.size(); i++) {
             appendProxyEntryYaml(sb, nodes.get(i), "veil_n_" + i);
         }
+        sb.append("rules:\n  - MATCH,DIRECT\n");
         return sb.toString();
     }
 
@@ -773,16 +886,14 @@ public final class VeilMihomoEngine {
             throw new IllegalArgumentException("Invalid controller port: " + ctrlPort);
         }
         StringBuilder sb = new StringBuilder(1024);
-        sb.append("log-level: silent\n");
-        sb.append("geodata-mode: false\n");
-        sb.append("find-process-mode: off\n");
-        appendAndroidDnsConfig(sb);
+        appendCommonBaseConfig(sb);
         sb.append("external-controller: 127.0.0.1:").append(ctrlPort).append('\n');
 
         sb.append("proxies:\n");
         for (int i = 0; i < nodes.size(); i++) {
             appendProxyEntryYaml(sb, nodes.get(i), "veil_n_" + i);
         }
+        sb.append("rules:\n  - MATCH,DIRECT\n");
         return sb.toString();
     }
 
@@ -798,10 +909,7 @@ public final class VeilMihomoEngine {
             throw new IllegalArgumentException("containerNodes must not be empty");
         }
         StringBuilder sb = new StringBuilder(1024);
-        sb.append("log-level: silent\n");
-        sb.append("geodata-mode: false\n");
-        sb.append("find-process-mode: off\n");
-        appendAndroidDnsConfig(sb);
+        appendCommonBaseConfig(sb);
 
         List<Map.Entry<String, VeilProxySubscriptionManager.ProxyNode>> entries =
             new ArrayList<Map.Entry<String, VeilProxySubscriptionManager.ProxyNode>>();
@@ -835,6 +943,7 @@ public final class VeilMihomoEngine {
             String internalProxyName = "veil_c_" + safeCid + "_" + i;
             appendProxyEntryYaml(sb, entries.get(i).getValue(), internalProxyName);
         }
+        sb.append("rules:\n  - MATCH,DIRECT\n");
         return sb.toString();
     }
 
@@ -873,30 +982,93 @@ public final class VeilMihomoEngine {
 
     // ------------------------------------------------------------------ Process & Socket Helpers
 
-    private void ensureDirs() throws IOException {
-        if (mWorkDir == null || mHomeDir == null) {
+    private void ensureWorkDir() throws IOException {
+        if (mWorkDir == null) {
             throw new IOException("Mihomo working directory unavailable");
         }
         if (!mWorkDir.exists() && !mWorkDir.mkdirs()) {
             throw new IOException("Cannot create mihomo work dir: " + mWorkDir);
         }
-        if (!mHomeDir.exists() && !mHomeDir.mkdirs()) {
-            throw new IOException("Cannot create mihomo home dir: " + mHomeDir);
+    }
+
+    private static void ensureDir(File dir) throws IOException {
+        if (dir == null) {
+            throw new IOException("Mihomo home directory unavailable");
+        }
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("Cannot create mihomo home dir: " + dir);
         }
     }
 
-    private Process launchMihomoProcess(File configFile) throws IOException {
+    private Process launchMihomoProcess(File configFile, File homeDir) throws IOException {
+        ensureDir(homeDir);
         ProcessBuilder pb = new ProcessBuilder(
             mBinaryFile.getAbsolutePath(),
-            "-d", mHomeDir.getAbsolutePath(),
+            "-d", homeDir.getAbsolutePath(),
             "-f", configFile.getAbsolutePath()
         );
         pb.directory(mWorkDir);
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
-        env.put("HOME", mHomeDir.getAbsolutePath());
+        env.put("HOME", homeDir.getAbsolutePath());
         env.put("SAFE_PATHS", mWorkDir.getAbsolutePath());
         return pb.start();
+    }
+
+    private void cleanupStaleArtifactsQuietly() {
+        if (mWorkDir == null || !mWorkDir.isDirectory()) return;
+        File[] children = mWorkDir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            if (f == null) continue;
+            String n = f.getName();
+            if (f.isDirectory()
+                && (n.startsWith("home_probe_")
+                    || n.startsWith("home_delay_")
+                    || n.startsWith("home_multi_probe_"))) {
+                deleteRecursivelyQuietly(f);
+            } else if (f.isFile()
+                && ((n.startsWith("batch_") && n.endsWith(".yaml"))
+                    || (n.startsWith("delay_") && n.endsWith(".yaml"))
+                    || (n.startsWith("multi_probe_") && n.endsWith(".yaml")))) {
+                deleteFileQuietly(f);
+            }
+        }
+    }
+
+    static String formatRecentErrorSummary(List<String> logRing) {
+        if (logRing == null) return "";
+        List<String> snapshot;
+        synchronized (logRing) {
+            if (logRing.isEmpty()) return "";
+            snapshot = new ArrayList<String>(logRing);
+        }
+        List<String> priority = new ArrayList<String>();
+        List<String> nonEmpty = new ArrayList<String>();
+        for (String raw : snapshot) {
+            if (raw == null) continue;
+            String cleaned = raw.replaceAll("\u001B\\[[;\\d]*[ -/]*[@-~]", "").trim();
+            if (cleaned.isEmpty()) continue;
+            nonEmpty.add(cleaned);
+            String low = cleaned.toLowerCase(java.util.Locale.ROOT);
+            if (low.contains("level=warning")
+                || low.contains("level=error")
+                || low.contains("level=fatal")
+                || low.contains("warn")
+                || low.contains("err")
+                || low.contains("fail")) {
+                priority.add(cleaned);
+            }
+        }
+        List<String> chosen = !priority.isEmpty() ? priority : nonEmpty;
+        if (chosen.isEmpty()) return "";
+        int start = Math.max(0, chosen.size() - 2);
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i < chosen.size(); i++) {
+            if (i > start) sb.append(" | ");
+            sb.append(chosen.get(i));
+        }
+        return sb.toString();
     }
 
     private static List<String> startLogDrainThread(final InputStream in, String threadName) {
@@ -1003,6 +1175,21 @@ public final class VeilMihomoEngine {
         if (f == null) return;
         try {
             if (f.exists()) f.delete();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void deleteRecursivelyQuietly(File target) {
+        if (target == null || !target.exists()) return;
+        try {
+            if (target.isDirectory()) {
+                File[] children = target.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        deleteRecursivelyQuietly(child);
+                    }
+                }
+            }
+            target.delete();
         } catch (Throwable ignored) {}
     }
 

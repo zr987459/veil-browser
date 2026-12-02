@@ -17,6 +17,7 @@ import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilKeepAliveManager;
 import com.acid.browser.VeilMihomoEngine;
 import com.acid.browser.VeilNodeProbeManager;
+import com.acid.browser.VeilProxyManager;
 import com.acid.browser.VeilProxySubscriptionManager;
 import com.acid.browser.VeilProxyTunnel;
 import com.acid.browser.VeilSitePrivacyManager;
@@ -28,9 +29,14 @@ import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -328,6 +334,10 @@ public class VeilGeckoUnitTest {
 
     for (String yaml : Arrays.asList(singleYaml, batchYaml, delayYaml, multiYaml)) {
       assertFalse("DNS must never be disabled on Android", yaml.contains("enable: false"));
+      assertFalse("log-level must not be silent", yaml.contains("log-level: silent"));
+      assertTrue(yaml.contains("log-level: warning"));
+      assertTrue(yaml.contains("mode: rule"));
+      assertTrue(yaml.contains("profile:\n  store-selected: false\n  store-fake-ip: false"));
       assertTrue(yaml.contains("ipv6: false"));
       assertTrue(yaml.contains("unified-delay: true"));
       assertTrue(yaml.contains("tcp-concurrent: true"));
@@ -341,6 +351,7 @@ public class VeilGeckoUnitTest {
       assertTrue(yaml.contains("180.76.76.76"));
       assertTrue(yaml.contains("8.8.8.8"));
       assertTrue(yaml.contains("1.1.1.1"));
+      assertTrue(yaml.contains("rules:\n  - MATCH,DIRECT"));
       int dnsStart = yaml.indexOf("dns:\n");
       int dnsEnd = yaml.indexOf("proxies:\n");
       int listenersIdx = yaml.indexOf("listeners:\n");
@@ -506,8 +517,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20007, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.6", BuildInfo.VERSION_NAME);
+    assertEquals(20008, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.7", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -638,6 +649,136 @@ public class VeilGeckoUnitTest {
     assertTrue(showBody.contains("refreshActivePage();"));
     assertTrue(containerSheetSrc.contains("if (!geckoMode && !VeilContainerManager.isMultiProfileSupported())"));
     assertTrue(containerSheetSrc.contains("geckoRuntime.getResolvedLocalMixedPort(activeC.id)"));
+  }
+
+  @Test
+  public void mihomoProcessHomeDirsAreIsolatedAndStaleTempArtifactsCleaned() throws Exception {
+    File tempWorkDir = Files.createTempDirectory("veil_mihomo_test").toFile();
+    File staleProbeDir = new File(tempWorkDir, "home_probe_99");
+    File staleDelayDir = new File(tempWorkDir, "home_delay_88");
+    File staleBatchYaml = new File(tempWorkDir, "batch_99.yaml");
+    File staleDelayYaml = new File(tempWorkDir, "delay_88.yaml");
+    File keepMultiDir = new File(tempWorkDir, "home_multi");
+    assertTrue(staleProbeDir.mkdirs());
+    assertTrue(staleDelayDir.mkdirs());
+    assertTrue(keepMultiDir.mkdirs());
+    Files.write(new File(staleProbeDir, "cache.db").toPath(), new byte[] {1, 2, 3});
+    Files.write(staleBatchYaml.toPath(), "test".getBytes(StandardCharsets.UTF_8));
+    Files.write(staleDelayYaml.toPath(), "test".getBytes(StandardCharsets.UTF_8));
+
+    VeilMihomoEngine engine = new VeilMihomoEngine(new File(tempWorkDir, "libmihomo.so"), tempWorkDir);
+    assertFalse("Stale home_probe_* dir must be cleaned on init", staleProbeDir.exists());
+    assertFalse("Stale home_delay_* dir must be cleaned on init", staleDelayDir.exists());
+    assertFalse("Stale batch_*.yaml must be cleaned on init", staleBatchYaml.exists());
+    assertFalse("Stale delay_*.yaml must be cleaned on init", staleDelayYaml.exists());
+    assertTrue("Resident home_multi dir must not be deleted", keepMultiDir.exists());
+
+    Set<String> distinctPaths = new HashSet<>(Arrays.asList(
+        engine.getMultiHomeDir().getAbsolutePath(),
+        engine.getSingleHomeDir().getAbsolutePath(),
+        engine.getProbeHomeDir(1).getAbsolutePath(),
+        engine.getProbeHomeDir(2).getAbsolutePath(),
+        engine.getDelayHomeDir(3).getAbsolutePath()
+    ));
+    assertEquals("Every Mihomo process role must receive a unique -d home dir", 5, distinctPaths.size());
+    assertEquals("home_multi", engine.getMultiHomeDir().getName());
+    assertEquals("home_single", engine.getSingleHomeDir().getName());
+    assertEquals("home_probe_1", engine.getProbeHomeDir(1).getName());
+    assertEquals("home_delay_3", engine.getDelayHomeDir(3).getName());
+  }
+
+  @Test
+  public void subscriptionManagerDeferredProbeSaveAndFlushPersistence() throws Exception {
+    File storageFile = File.createTempFile("veil_subs_test", ".json");
+    assertTrue(storageFile.delete());
+    VeilProxySubscriptionManager mgr = new VeilProxySubscriptionManager(storageFile);
+    try {
+      VeilProxySubscriptionManager.FetchResult added = mgr.addManualSubscription(
+          "TestSub",
+          "vless://11111111-1111-1111-1111-111111111111@edge.example.com:443?security=tls#EdgeNode\n"
+      );
+      assertTrue(added.ok);
+      assertEquals(1, added.nodeCount);
+
+      List<VeilProxySubscriptionManager.ProxyNode> nodes =
+          mgr.listNodes(null, "", VeilProxySubscriptionManager.SORT_DEFAULT);
+      assertEquals(1, nodes.size());
+      VeilProxySubscriptionManager.ProxyNode node = nodes.get(0);
+
+      final AtomicInteger listenerCalls = new AtomicInteger(0);
+      final CountDownLatch flushLatch = new CountDownLatch(1);
+      mgr.addListener(new VeilProxySubscriptionManager.OnSubscriptionsChangedListener() {
+        @Override
+        public void onSubscriptionsChanged() {
+          listenerCalls.incrementAndGet();
+          flushLatch.countDown();
+        }
+      });
+
+      VeilProxySubscriptionManager.ProxyNode updated = new VeilProxySubscriptionManager.ProxyNode(
+          node.id, node.subscriptionId, node.name, node.type, node.server, node.port,
+          node.rawProxyUrl, node.clashYamlBlock,
+          87L, 94, "原生住宅", "203.0.113.10", "US", "Los Angeles", "AT&T",
+          "America/Los_Angeles", "Clean (ipquery)", System.currentTimeMillis()
+      );
+      mgr.updateSingleNodeProbeResultDeferred(updated);
+
+      // Immediately readable in memory without firing full UI listener storm
+      VeilProxySubscriptionManager.ProxyNode inMem = mgr.getNode(node.id);
+      assertNotNull(inMem);
+      assertEquals(87L, inMem.latencyMs);
+      assertEquals("203.0.113.10", inMem.exitIp);
+      assertEquals(0, listenerCalls.get());
+
+      mgr.flushPendingSaveAsync();
+      assertTrue("flushPendingSaveAsync must fire notifyChanged once", flushLatch.await(3, TimeUnit.SECONDS));
+      assertEquals(1, listenerCalls.get());
+
+      VeilProxySubscriptionManager reloaded = new VeilProxySubscriptionManager(storageFile);
+      try {
+        VeilProxySubscriptionManager.ProxyNode persisted = reloaded.getNode(node.id);
+        assertNotNull(persisted);
+        assertEquals(87L, persisted.latencyMs);
+        assertEquals("203.0.113.10", persisted.exitIp);
+        assertEquals(94, persisted.purityScore);
+      } finally {
+        reloaded.shutdown();
+      }
+    } finally {
+      mgr.shutdown();
+      storageFile.delete();
+    }
+  }
+
+  @Test
+  public void proxyManagerDedicatedTestExecutorAndIpifyAndVpnSafety() throws Exception {
+    VeilProxyManager pm = new VeilProxyManager(null, null);
+    try {
+      assertTrue(
+          "VeilProxyManager must isolate testProxyAsync on a dedicated mTestExecutor",
+          pm.hasDedicatedTestExecutor()
+      );
+    } finally {
+      pm.shutdown();
+    }
+
+    assertFalse("isSystemVpnActive(null) must safely return false", VeilNodeProbeManager.isSystemVpnActive(null));
+    VeilNodeProbeManager.PurityResult ipify =
+        VeilNodeProbeManager.evaluateIpifyJson("{\"ip\":\"198.51.100.42\"}");
+    assertTrue(ipify.ok);
+    assertEquals("198.51.100.42", ipify.exitIp);
+    assertEquals(-1, ipify.score);
+    assertEquals("ipify.org", ipify.source);
+
+    File runtimeFile = resolveGeckoAppFile("src/main/java/com/ziro/veil/gecko/VeilGeckoRuntime.java");
+    String runtimeSrc = new String(Files.readAllBytes(runtimeFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(runtimeSrc.contains("mRouteSyncPending"));
+    assertTrue(runtimeSrc.contains("isMultiContainerAlive()"));
+
+    File ctrlFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
+    String ctrlSrc = new String(Files.readAllBytes(ctrlFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(ctrlSrc.contains("hasAnyMihomoBoundContainer()"));
+    assertTrue(ctrlSrc.contains("!mMihomoEngine.isMultiContainerAlive()"));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

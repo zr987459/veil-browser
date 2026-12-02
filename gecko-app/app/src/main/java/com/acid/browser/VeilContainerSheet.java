@@ -719,9 +719,9 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                             @Override
                             public void onResult(VeilProxyManager.TestResult result) {
                                 if (result.ok) {
-                                    String ipPart = result.exitIp.isEmpty()
-                                        ? ("HTTP " + result.statusCode)
-                                        : (result.exitIp + (result.country.isEmpty() ? "" : (" (" + result.country + ")")));
+                                    String ipPart = !result.exitIp.isEmpty()
+                                        ? (result.exitIp + (result.country.isEmpty() ? "" : (" (" + result.country + ")")))
+                                        : (!result.error.isEmpty() ? AcidLocale.tr(result.error) : ("HTTP " + result.statusCode));
                                     testResultText[0] = AcidLocale.tr("代理可用 · 出口: ") + ipPart + " · " + result.latencyMs + "ms";
                                     testResultColor[0] = AcidTheme.COLOR_GREEN;
                                 } else {

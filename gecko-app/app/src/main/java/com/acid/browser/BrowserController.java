@@ -5533,10 +5533,36 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
     }
 
+    private boolean hasAnyMihomoBoundContainer() {
+        if (mContainerManager == null || mSubscriptionManager == null) return false;
+        for (VeilContainerManager.Container c : mContainerManager.listContainers()) {
+            if (c == null || !c.hasProxy()) continue;
+            String raw = c.proxyUrl != null ? c.proxyUrl.trim() : "";
+            if (VeilProxySubscriptionManager.isVeilNodeUri(raw)) {
+                String nodeId = VeilProxySubscriptionManager.extractNodeId(raw);
+                VeilProxySubscriptionManager.ProxyNode node = mSubscriptionManager.getNode(nodeId);
+                if (node != null
+                    && !node.isDirectTunnelSupported()
+                    && node.clashYamlBlock != null
+                    && !node.clashYamlBlock.trim().isEmpty()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /**
-     * Resumes the active WebView timers and rendering pipeline upon app returning to foreground.
+     * Resumes the active WebView timers and rendering pipeline upon app returning to foreground,
+     * and silently revives the resident multi-container Mihomo core if Android reclaimed it.
      */
     public void onResume() {
+        if (mGeckoRuntime != null
+            && mMihomoEngine != null
+            && !mMihomoEngine.isMultiContainerAlive()
+            && hasAnyMihomoBoundContainer()) {
+            syncGeckoProxyRoutesAsync(null);
+        }
         if (mActiveTab != null) {
             if (mActiveTab.usingGecko && mActiveTab.geckoSession != null) {
                 try {

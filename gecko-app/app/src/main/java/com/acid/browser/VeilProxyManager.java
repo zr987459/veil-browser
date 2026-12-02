@@ -105,6 +105,7 @@ public final class VeilProxyManager {
     private final Handler mMainHandler;
     private final Executor mMainExecutor;
     private final ExecutorService mBgExecutor;
+    private final ExecutorService mTestExecutor;
     private final Runnable mOnStateChanged;
     private final boolean mProxySupported;
 
@@ -166,6 +167,15 @@ public final class VeilProxyManager {
             }
         });
 
+        mTestExecutor = Executors.newCachedThreadPool(new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "veil-proxy-test");
+                t.setDaemon(true);
+                return t;
+            }
+        });
+
         boolean supported = false;
         try {
             supported = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE);
@@ -183,6 +193,10 @@ public final class VeilProxyManager {
 
     public boolean isProxySupported() {
         return mProxySupported;
+    }
+
+    public boolean hasDedicatedTestExecutor() {
+        return mTestExecutor != null && mTestExecutor != mBgExecutor && !mTestExecutor.isShutdown();
     }
 
     public boolean isSwitching() {
@@ -636,12 +650,14 @@ public final class VeilProxyManager {
                 return;
             }
             try {
-                mBgExecutor.execute(new Runnable() {
+                mTestExecutor.execute(new Runnable() {
                     @Override
                     public void run() {
-                        final TestResult result = VeilNodeProbeManager.probeNodeAsProxyTestSync(node, mMihomoEngine);
+                        final TestResult result = VeilNodeProbeManager.probeNodeAsProxyTestSync(
+                            node, mMihomoEngine, mAppContext
+                        );
                         if (sm != null) {
-                            sm.updateSingleNodeProbeResult(node);
+                            sm.updateSingleNodeProbeResultDeferred(node);
                         }
                         postMain(new Runnable() {
                             @Override
@@ -672,10 +688,22 @@ public final class VeilProxyManager {
             return;
         }
         try {
-            mBgExecutor.execute(new Runnable() {
+            mTestExecutor.execute(new Runnable() {
                 @Override
                 public void run() {
-                    final TestResult result = runProxyProbeSync(ep);
+                    TestResult rawRes = runProxyProbeSync(ep);
+                    if (!rawRes.ok && VeilNodeProbeManager.isSystemVpnActive(mAppContext)) {
+                        rawRes = new TestResult(
+                            false,
+                            rawRes.statusCode,
+                            rawRes.latencyMs,
+                            rawRes.exitIp,
+                            rawRes.country,
+                            rawRes.probeUrl,
+                            rawRes.error + VeilNodeProbeManager.SYSTEM_VPN_HINT
+                        );
+                    }
+                    final TestResult result = rawRes;
                     postMain(new Runnable() {
                         @Override
                         public void run() {
@@ -939,6 +967,9 @@ public final class VeilProxyManager {
                 }
                 try {
                     mBgExecutor.shutdown();
+                } catch (Throwable ignored) {}
+                try {
+                    mTestExecutor.shutdownNow();
                 } catch (Throwable ignored) {}
             }
         };
