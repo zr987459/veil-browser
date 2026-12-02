@@ -39,15 +39,15 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.11.1
+          gradle-version: 9.8.1
 
-      - name: Ensure Android SDK platform 36
+      - name: Ensure Android SDK platform 37
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          if [ ! -f "$SDK_ROOT/platforms/android-36/android.jar" ]; then
+          if [ ! -f "$SDK_ROOT/platforms/android-37/android.jar" ]; then
             SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" "platforms;android-36"
+            "$SDKMANAGER" "platforms;android-37"
           fi
 
       - name: Prepare signing keystore (release secret or debug fallback)
