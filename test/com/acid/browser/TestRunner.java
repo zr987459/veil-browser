@@ -8155,7 +8155,7 @@ public final class TestRunner {
             byte[] scopedZip = buildTestExtensionZipBytes(scopedManifest, null, null, false);
             VeilExtensionManager.PreparedInstall prep = extMgr.prepareFromLocalArchive("scoped.zip", scopedZip);
             extMgr.commitPreparedInstall(prep);
-            VeilExtensionRuntime extRt = new VeilExtensionRuntime(extMgr);
+            VeilExtensionRuntime extRt = new VeilExtensionRuntime(null, extMgr);
             assertTrue(extRt.shouldAttachBridgeForPage("https://example.org/app", false),
                 "Extension bridge attaches when extension matches example.org");
             assertTrue(!extRt.shouldAttachBridgeForPage("https://www.google.com/", false),
