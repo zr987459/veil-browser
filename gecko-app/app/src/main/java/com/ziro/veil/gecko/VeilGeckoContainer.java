@@ -141,8 +141,8 @@ public class VeilGeckoContainer {
       clearProxy();
       return;
     }
-    if (node.isDirectTunnelSupported() && node.directProxyUri != null && !node.directProxyUri.isEmpty()) {
-      applyProxyUrl(node.directProxyUri);
+    if (node.isDirectTunnelSupported() && node.rawProxyUrl != null && !node.rawProxyUrl.isEmpty()) {
+      applyProxyUrl(node.rawProxyUrl);
       proxyNodeName = node.name != null ? node.name : "";
     } else {
       proxyType = PROXY_MIHOMO;

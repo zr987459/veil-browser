@@ -63,7 +63,7 @@ public final class VeilGeckoRuntime {
 
     this.subscriptionManager = new VeilProxySubscriptionManager(appContext);
     this.mihomoEngine = new VeilMihomoEngine(appContext);
-    this.nodeProbeManager = new VeilNodeProbeManager(mihomoEngine);
+    this.nodeProbeManager = new VeilNodeProbeManager(subscriptionManager, mihomoEngine);
     this.homeShortcutStore = new VeilHomeShortcutStore(appContext);
     this.homeServer = new VeilHomeServer(appContext, containerStore, homeShortcutStore, dataStore);
     this.homeServer.start();
@@ -202,8 +202,9 @@ public final class VeilGeckoRuntime {
               new LinkedHashMap<>();
           for (VeilGeckoContainer c : containerStore.getAll()) {
             if (c.isMihomoNodeBound() && c.proxyUri != null && !c.proxyUri.isEmpty()) {
+              String nodeId = VeilProxySubscriptionManager.extractNodeId(c.proxyUri);
               VeilProxySubscriptionManager.ProxyNode node =
-                  subscriptionManager.resolveNodeByUri(c.proxyUri);
+                  nodeId != null && !nodeId.isEmpty() ? subscriptionManager.getNode(nodeId) : null;
               if (node != null && !node.isDirectTunnelSupported()) {
                 mihomoBindings.put(c.id, node);
               }

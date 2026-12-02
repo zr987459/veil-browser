@@ -257,7 +257,7 @@ public class VeilGeckoDownloadsSheet extends AcidBottomSheetView {
                     AcidWidgets.ListRow row = new AcidWidgets.ListRow()
                         .title(item.fileName)
                         .subtitle(sub)
-                        .icon(AcidIcons.ICON_DOWNLOAD, statusColor)
+                        .leadingIcon(AcidIcons.ICON_DOWNLOAD, statusColor)
                         .trailingView(AcidWidgets.statusTag(ctx, dark, statusStr, statusColor))
                         .onClick(new OnClickListener() {
                             @Override

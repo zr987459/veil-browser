@@ -142,7 +142,7 @@ public class VeilGeckoTabsSheet extends AcidBottomSheetView {
                     card.setPadding(AcidTheme.dp(ctx, 12), AcidTheme.dp(ctx, 11), AcidTheme.dp(ctx, 8), AcidTheme.dp(ctx, 11));
                     card.setBackground(AcidTheme.interactiveBg(
                         ctx,
-                        isCurrent ? AcidTheme.softTint(cColor, dark ? 38 : 20) : AcidTheme.card(dark),
+                        isCurrent ? AcidTheme.softTint(cColor, dark ? 38 : 20) : AcidTheme.menuItemBg(dark),
                         AcidTheme.rowPressed(dark),
                         isCurrent ? cColor : AcidTheme.border(dark),
                         AcidTheme.RADIUS_CARD
@@ -208,7 +208,7 @@ public class VeilGeckoTabsSheet extends AcidBottomSheetView {
                     ));
 
                     // Close button
-                    android.widget.ImageView closeIv = AcidIcons.imageView(
+                    AcidIcons.SvgIconView closeIv = new AcidIcons.SvgIconView(
                         ctx, AcidIcons.ICON_CLOSE, AcidTheme.muted(dark), 16
                     );
                     closeIv.setPadding(AcidTheme.dp(ctx, 10), AcidTheme.dp(ctx, 8), AcidTheme.dp(ctx, 8), AcidTheme.dp(ctx, 8));

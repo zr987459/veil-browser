@@ -149,7 +149,7 @@ public final class VeilHomeServer {
     try {
       JSONObject root = new JSONObject();
       root.put("dark", dataStore != null && dataStore.isDarkMode());
-      root.put("lang", AcidLocale.isEnglish() ? "en" : "zh");
+      root.put("lang", AcidLocale.isEn() ? "en" : "zh");
       root.put("activeContainerId", activeContainerId);
 
       // Containers map

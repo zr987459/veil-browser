@@ -147,10 +147,6 @@ public final class AcidHttp {
                 || isAwsIpv6MetadataAddress(literalAddr)) {
                 return false;
             }
-            String lanIp = HttpControlServer.getLocalIpAddress();
-            if (lanIp != null && lanIp.equals(literalAddr.getHostAddress())) {
-                return true;
-            }
             return literalAddr.isLoopbackAddress() || literalAddr.isSiteLocalAddress()
                 || isIpv4CgnatAddress(literalAddr) || isBlockedIpv6UlaAddress(literalAddr, host);
         } catch (Exception ignored) {}
@@ -389,14 +385,14 @@ public final class AcidHttp {
             throw new SecurityException("Empty host in " + callerTag);
         }
         int port = url.getPort() != -1 ? url.getPort() : url.getDefaultPort();
-        int activeMcpPort = HttpControlServer.getActiveMcpPort();
-        boolean isMcpPort = (port == HttpControlServer.DEFAULT_PORT) || (activeMcpPort > 0 && port == activeMcpPort);
+        boolean isMcpPort = (port == 19527);
 
         if ("metadata.google.internal".equals(rawHost) || "169.254.169.254".equals(rawHost)) {
             throw new SecurityException("Blocked SSRF access to cloud metadata endpoint: " + rawHost);
         }
         if ((blockAllLoopbackAndLocal || isMcpPort)
-            && (HttpControlServer.isLoopbackOrLocalLiteralHost(rawHost) || rawHost.endsWith(".localhost"))) {
+            && ("localhost".equals(rawHost) || "127.0.0.1".equals(rawHost)
+                || "::1".equals(rawHost) || "[::1]".equals(rawHost) || rawHost.endsWith(".localhost"))) {
             throw new SecurityException("Blocked SSRF access to local/loopback target " + rawHost + ":" + port);
         }
         if ((rawHost.endsWith(".local") || rawHost.endsWith(".lan")) && blockAllLoopbackAndLocal) {
@@ -407,7 +403,7 @@ public final class AcidHttp {
             InetAddress literalAddr = parseStrictIpLiteral(rawHost);
             if (literalAddr != null) {
                 validateResolvedAddressForSsrf(
-                    literalAddr, rawHost, port, HttpControlServer.getLocalIpAddress(),
+                    literalAddr, rawHost, port, null,
                     blockAllLoopbackAndLocal, isMcpPort
                 );
             }
@@ -416,10 +412,9 @@ public final class AcidHttp {
 
         try {
             InetAddress[] addrs = InetAddress.getAllByName(rawHost);
-            String lanIp = HttpControlServer.getLocalIpAddress();
             for (InetAddress addr : addrs) {
                 validateResolvedAddressForSsrf(
-                    addr, rawHost, port, lanIp, blockAllLoopbackAndLocal, isMcpPort
+                    addr, rawHost, port, null, blockAllLoopbackAndLocal, isMcpPort
                 );
             }
         } catch (SecurityException se) {

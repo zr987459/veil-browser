@@ -110,15 +110,15 @@ public class VeilGeckoActivity extends AppCompatActivity {
     // UI Views
     private LinearLayout rootLayout;
     private LinearLayout topBar;
-    private ImageView shieldBtn;
+    private AcidIcons.SvgIconView shieldBtn;
     private LinearLayout urlCapsule;
     private LinearLayout containerChip;
     private View containerDotView;
     private TextView containerPillLabel;
     private EditText urlInput;
-    private ImageView reloadBtn;
+    private AcidIcons.SvgIconView reloadBtn;
     private LinearLayout extBtnWrap;
-    private ImageView extIconView;
+    private AcidIcons.SvgIconView extIconView;
     private TextView extCountView;
     private ProgressBar progressBar;
 
@@ -141,11 +141,15 @@ public class VeilGeckoActivity extends AppCompatActivity {
     private View bottomDivider;
 
     private LinearLayout bottomBar;
-    private ImageView backBtn;
-    private ImageView forwardBtn;
-    private ImageView homeBtn;
+    private FrameLayout backBtn;
+    private FrameLayout forwardBtn;
+    private FrameLayout homeBtn;
     private TextView tabsCountBtn;
-    private ImageView menuBtn;
+    private FrameLayout menuBtn;
+    private AcidIcons.SvgIconView backIcon;
+    private AcidIcons.SvgIconView forwardIcon;
+    private AcidIcons.SvgIconView homeIcon;
+    private AcidIcons.SvgIconView menuIcon;
 
     private VeilGeckoPromptHelper.FileCallback pendingFileCallback;
 
@@ -278,11 +282,11 @@ public class VeilGeckoActivity extends AppCompatActivity {
 
         if (tabs.isEmpty()) {
             if (dataStore.isRestoreTabsOnStartup()) {
-                TabSessionRepository.RestoredSession restored = dataStore.loadTabSession();
-                if (restored != null && !restored.entries.isEmpty()) {
+                TabSessionRepository.SavedTabSession restored = dataStore.loadTabSession();
+                if (restored != null && !restored.tabs.isEmpty()) {
                     int idx = 0;
                     VeilGeckoTab toSelect = null;
-                    for (TabSessionRepository.SavedTabEntry entry : restored.entries) {
+                    for (TabSessionRepository.SavedTabEntry entry : restored.tabs) {
                         String u = entry.url;
                         if (TabSessionRepository.HOME_URL.equals(u) || TextUtils.isEmpty(u)) {
                             u = getEffectiveHomeUrl();
@@ -407,10 +411,12 @@ public class VeilGeckoActivity extends AppCompatActivity {
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(8), dp(6), dp(8), dp(6));
 
-        shieldBtn = AcidIcons.imageView(this, AcidIcons.ICON_SHIELD, AcidTheme.COLOR_GREEN, 18);
-        shieldBtn.setPadding(dp(8), dp(8), dp(6), dp(8));
-        shieldBtn.setOnClickListener(v -> showSitePrivacyPopup());
-        topBar.addView(shieldBtn);
+        shieldBtn = new AcidIcons.SvgIconView(this, AcidIcons.ICON_SHIELD, AcidTheme.COLOR_GREEN, 18);
+        FrameLayout shieldWrap = new FrameLayout(this);
+        shieldWrap.setPadding(dp(8), dp(8), dp(6), dp(8));
+        shieldWrap.addView(shieldBtn);
+        shieldWrap.setOnClickListener(v -> showSitePrivacyPopup());
+        topBar.addView(shieldWrap);
 
         // Capsule URL Box
         urlCapsule = new LinearLayout(this);
@@ -471,9 +477,11 @@ public class VeilGeckoActivity extends AppCompatActivity {
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
         ));
 
-        reloadBtn = AcidIcons.imageView(this, AcidIcons.ICON_RELOAD, Color.GRAY, 16);
-        reloadBtn.setPadding(dp(7), dp(6), dp(6), dp(6));
-        reloadBtn.setOnClickListener(v -> {
+        reloadBtn = new AcidIcons.SvgIconView(this, AcidIcons.ICON_RELOAD, Color.GRAY, 16);
+        FrameLayout reloadWrap = new FrameLayout(this);
+        reloadWrap.setPadding(dp(7), dp(6), dp(6), dp(6));
+        reloadWrap.addView(reloadBtn);
+        reloadWrap.setOnClickListener(v -> {
             if (activeTab == null) return;
             if (activeTab.isLoading) {
                 activeTab.session.stop();
@@ -481,7 +489,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
                 activeTab.session.reload();
             }
         });
-        urlCapsule.addView(reloadBtn);
+        urlCapsule.addView(reloadWrap);
 
         LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
@@ -501,7 +509,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
             return true;
         });
 
-        extIconView = AcidIcons.imageView(this, AcidIcons.ICON_EXTENSION, AcidTheme.COLOR_TEAL, 16);
+        extIconView = new AcidIcons.SvgIconView(this, AcidIcons.ICON_EXTENSION, AcidTheme.COLOR_BLUE, 16);
         extBtnWrap.addView(extIconView);
 
         extCountView = new TextView(this);
@@ -654,13 +662,16 @@ public class VeilGeckoActivity extends AppCompatActivity {
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomBar.setPadding(dp(4), dp(2), dp(4), dp(2));
 
-        backBtn = makeBottomIconBtn(AcidIcons.ICON_BACK, v -> {
+        backIcon = new AcidIcons.SvgIconView(this, AcidIcons.ICON_BACK, AcidTheme.text(mDark), 20);
+        backBtn = wrapBottomIconBtn(backIcon, v -> {
             if (activeTab != null && activeTab.canGoBack) activeTab.session.goBack();
         });
-        forwardBtn = makeBottomIconBtn(AcidIcons.ICON_FORWARD, v -> {
+        forwardIcon = new AcidIcons.SvgIconView(this, AcidIcons.ICON_FORWARD, AcidTheme.text(mDark), 20);
+        forwardBtn = wrapBottomIconBtn(forwardIcon, v -> {
             if (activeTab != null && activeTab.canGoForward) activeTab.session.goForward();
         });
-        homeBtn = makeBottomIconBtn(AcidIcons.ICON_HOME, v -> {
+        homeIcon = new AcidIcons.SvgIconView(this, AcidIcons.ICON_HOME, AcidTheme.text(mDark), 20);
+        homeBtn = wrapBottomIconBtn(homeIcon, v -> {
             if (activeTab != null) activeTab.session.loadUri(getEffectiveHomeUrl());
         });
 
@@ -679,7 +690,8 @@ public class VeilGeckoActivity extends AppCompatActivity {
             0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
         ));
 
-        menuBtn = makeBottomIconBtn(AcidIcons.ICON_MENU, v -> showMainMenu());
+        menuIcon = new AcidIcons.SvgIconView(this, AcidIcons.ICON_MENU, AcidTheme.text(mDark), 20);
+        menuBtn = wrapBottomIconBtn(menuIcon, v -> showMainMenu());
 
         bottomBar.addView(backBtn);
         bottomBar.addView(forwardBtn);
@@ -778,14 +790,18 @@ public class VeilGeckoActivity extends AppCompatActivity {
         });
     }
 
-    private ImageView makeBottomIconBtn(int iconId, View.OnClickListener listener) {
-        ImageView iv = AcidIcons.imageView(this, iconId, AcidTheme.text(mDark), 20);
-        iv.setScaleType(ImageView.ScaleType.CENTER);
-        iv.setOnClickListener(listener);
-        iv.setLayoutParams(new LinearLayout.LayoutParams(
+    private FrameLayout wrapBottomIconBtn(AcidIcons.SvgIconView iv, View.OnClickListener listener) {
+        FrameLayout wrap = new FrameLayout(this);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.gravity = Gravity.CENTER;
+        wrap.addView(iv, lp);
+        wrap.setOnClickListener(listener);
+        wrap.setLayoutParams(new LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.MATCH_PARENT, 1f
         ));
-        return iv;
+        return wrap;
     }
 
     private void applyThemeColors() {
@@ -809,30 +825,30 @@ public class VeilGeckoActivity extends AppCompatActivity {
         findCountView.setTextColor(muted);
 
         urlCapsule.setBackground(AcidTheme.pillBg(this, AcidTheme.subtle(mDark), border, 20));
-        containerChip.setBackground(AcidTheme.pillBg(this, AcidTheme.card(mDark), border, 14));
+        containerChip.setBackground(AcidTheme.pillBg(this, AcidTheme.menuItemBg(mDark), border, 14));
         containerPillLabel.setTextColor(text);
         urlInput.setTextColor(text);
         urlInput.setHintTextColor(muted);
         urlInput.setHint(AcidLocale.tr("搜索或输入网址..."));
-        reloadBtn.setColorFilter(muted);
+        reloadBtn.setColor(muted);
 
         extBtnWrap.setBackground(AcidTheme.pillBg(
             this, AcidTheme.softTint(accent, mDark ? 36 : 20), AcidTheme.softTint(accent, 70), 14
         ));
-        extIconView.setColorFilter(accent);
+        extIconView.setColor(accent);
         extCountView.setTextColor(accent);
 
         stripAddBtn.setTextColor(accent);
         stripCollapseBtn.setTextColor(muted);
         expandStripChip.setTextColor(accent);
         expandStripChip.setBackground(AcidTheme.pillBg(
-            this, AcidTheme.card(mDark), border, 12
+            this, AcidTheme.menuItemBg(mDark), border, 12
         ));
 
-        backBtn.setColorFilter(text);
-        forwardBtn.setColorFilter(text);
-        homeBtn.setColorFilter(text);
-        menuBtn.setColorFilter(text);
+        backIcon.setColor(text);
+        forwardIcon.setColor(text);
+        homeIcon.setColor(text);
+        menuIcon.setColor(text);
         tabsCountBtn.setTextColor(text);
         tabsCountBtn.setBackground(AcidTheme.pillBg(this, Color.TRANSPARENT, text, 6));
 
@@ -1379,17 +1395,15 @@ public class VeilGeckoActivity extends AppCompatActivity {
 
         boolean isHome = isLocalHomeUrl(activeTab.url);
         if (isHome) {
-            shieldBtn.setColorFilter(AcidTheme.accent(mDark));
+            shieldBtn.setColor(AcidTheme.accent(mDark));
         } else if (activeTab.url != null && activeTab.url.startsWith("https://") && activeTab.isSecure) {
-            shieldBtn.setColorFilter(AcidTheme.COLOR_GREEN);
+            shieldBtn.setColor(AcidTheme.COLOR_GREEN);
         } else {
-            shieldBtn.setColorFilter(AcidTheme.COLOR_AMBER);
+            shieldBtn.setColor(AcidTheme.COLOR_AMBER);
         }
 
-        reloadBtn.setImageBitmap(AcidIcons.renderBitmap(
-            this, activeTab.isLoading ? AcidIcons.ICON_CLOSE : AcidIcons.ICON_RELOAD,
-            AcidTheme.muted(mDark), 16
-        ));
+        reloadBtn.setIcon(activeTab.isLoading ? AcidIcons.ICON_CLOSE : AcidIcons.ICON_RELOAD);
+        reloadBtn.setColor(AcidTheme.muted(mDark));
         progressBar.setVisibility(
             activeTab.isLoading && activeTab.progress < 100 ? View.VISIBLE : View.GONE
         );
@@ -1443,7 +1457,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
             pill.setGravity(Gravity.CENTER_VERTICAL);
             pill.setBackground(AcidTheme.pillBg(
                 this,
-                isCurrent ? AcidTheme.softTint(c.color, mDark ? 48 : 24) : AcidTheme.card(mDark),
+                isCurrent ? AcidTheme.softTint(c.color, mDark ? 48 : 24) : AcidTheme.menuItemBg(mDark),
                 isCurrent ? c.color : AcidTheme.border(mDark),
                 11
             ));
@@ -1690,7 +1704,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
                     createTab(cId, "https://addons.mozilla.org/zh-CN/firefox/", true);
                 }
             });
-        sheet.setDarkMode(mDark);
+        sheet.applyTheme(mDark);
         sheet.show();
     }
 
@@ -1717,7 +1731,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
                 }
             });
         }
-        proxySheet.setDarkMode(mDark);
+        proxySheet.applyTheme(mDark);
         return proxySheet;
     }
 
@@ -1802,7 +1816,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
                 }
             });
         }
-        bookmarksHistorySheet.setDarkMode(mDark);
+        bookmarksHistorySheet.applyTheme(mDark);
         String curTitle = activeTab != null ? activeTab.title : "";
         String curUrl = activeTab != null ? activeTab.url : "";
         bookmarksHistorySheet.prepareTab(tab, curTitle, curUrl);
@@ -1810,7 +1824,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
     }
 
     private void importNetscapeBookmarksFromUri(@NonNull Uri uri) {
-        AcidAsync.io(() -> {
+        AcidAsync.run(() -> {
             try (InputStream is = getContentResolver().openInputStream(uri)) {
                 if (is == null) return;
                 BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
@@ -1820,19 +1834,19 @@ public class VeilGeckoActivity extends AppCompatActivity {
                 NetscapeBookmarkCodec.ImportParseResult parsed =
                     NetscapeBookmarkCodec.parseImportContent(sb.toString());
                 if (!parsed.ok) {
-                    AcidAsync.main(() -> AcidFeedback.error(
+                    AcidAsync.postToMain(() -> AcidFeedback.error(
                         VeilGeckoActivity.this,
                         parsed.errorMessage != null ? parsed.errorMessage : AcidLocale.tr("书签文件解析失败")
                     ));
                     return;
                 }
                 BookmarkRepository.ImportSummary summary = dataStore.importBookmarks(parsed.items);
-                AcidAsync.main(() -> AcidFeedback.info(
+                AcidAsync.postToMain(() -> AcidFeedback.info(
                     VeilGeckoActivity.this,
                     AcidLocale.tr("已导入 ") + summary.addedCount + AcidLocale.tr(" 条书签")
                 ));
             } catch (Throwable t) {
-                AcidAsync.main(() -> AcidFeedback.error(
+                AcidAsync.postToMain(() -> AcidFeedback.error(
                     VeilGeckoActivity.this, AcidLocale.tr("导入书签失败: ") + t.getMessage()
                 ));
             }
@@ -1840,17 +1854,17 @@ public class VeilGeckoActivity extends AppCompatActivity {
     }
 
     private void exportNetscapeBookmarksToUri(@NonNull Uri uri) {
-        AcidAsync.io(() -> {
+        AcidAsync.run(() -> {
             try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                 if (os == null) return;
                 List<BrowserDataStore.EntryItem> all = dataStore.loadBookmarks();
                 String html = NetscapeBookmarkCodec.exportToHtml(all);
                 os.write(html.getBytes(StandardCharsets.UTF_8));
-                AcidAsync.main(() -> AcidFeedback.info(
+                AcidAsync.postToMain(() -> AcidFeedback.info(
                     VeilGeckoActivity.this, AcidLocale.tr("已导出 ") + all.size() + AcidLocale.tr(" 条书签")
                 ));
             } catch (Throwable t) {
-                AcidAsync.main(() -> AcidFeedback.error(
+                AcidAsync.postToMain(() -> AcidFeedback.error(
                     VeilGeckoActivity.this, AcidLocale.tr("导出书签失败: ") + t.getMessage()
                 ));
             }
@@ -1879,13 +1893,13 @@ public class VeilGeckoActivity extends AppCompatActivity {
                 createTab(cId, getEffectiveHomeUrl(), true);
             }
         });
-        sheet.setDarkMode(mDark);
+        sheet.applyTheme(mDark);
         sheet.show();
     }
 
     private void showMainMenu() {
         BrowserMenuSheet menu = new BrowserMenuSheet(this, null, dataStore);
-        menu.setDarkMode(mDark);
+        menu.applyTheme(mDark);
 
         boolean desktop = activeTab != null && activeTab.isDesktopMode;
         VeilGeckoContainer cur = getActiveContainer();
@@ -1908,7 +1922,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
         ));
         tiles.add(BrowserMenuSheet.TileSpec.route(AcidIcons.ICON_DOWNLOAD, "下载管理", () -> {
             VeilGeckoDownloadsSheet ds = new VeilGeckoDownloadsSheet(this, dataStore);
-            ds.setDarkMode(mDark);
+            ds.applyTheme(mDark);
             ds.show();
         }));
         tiles.add(BrowserMenuSheet.TileSpec.route(
@@ -1945,10 +1959,18 @@ public class VeilGeckoActivity extends AppCompatActivity {
             if (activeTab != null) activeTab.session.reload();
         }));
         tiles.add(BrowserMenuSheet.TileSpec.route(AcidIcons.ICON_INFO, "关于 Veil", () -> {
-            AboutSheet about = new AboutSheet(this, url -> {
-                if (activeTab != null) activeTab.session.loadUri(url);
+            AboutSheet about = new AboutSheet(this, new AboutSheet.OnAboutActionListener() {
+                @Override
+                public void onNavigateToUrl(String url) {
+                    if (activeTab != null) activeTab.session.loadUri(url);
+                }
+                @Override
+                public void onStartApkDownload(String url, String fileName) {
+                    VeilGeckoDownloadsSheet.enqueueDownload(VeilGeckoActivity.this, dataStore, url, null, null, null, fileName);
+                    AcidFeedback.info(VeilGeckoActivity.this, AcidLocale.tr("开始下载: ") + fileName);
+                }
             });
-            about.setDarkMode(mDark);
+            about.applyTheme(mDark);
             about.show();
         }));
 
@@ -1979,7 +2001,7 @@ public class VeilGeckoActivity extends AppCompatActivity {
                 }
             }
         );
-        sheet.setDarkMode(mDark);
+        sheet.applyTheme(mDark);
         sheet.show();
     }
 
