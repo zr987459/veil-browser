@@ -1186,10 +1186,125 @@ async function testCookieContextNormalizationAndDocumentCookieMerge() {
   assert.ok(expDef.cookies.some((c) => c.name === 'def_js' && c.value === 'ok1' && c.httpOnly === false));
 }
 
+async function testGeckoView161FirefoxDefaultTabWithPendingContainerRoute() {
+  const h = createHarness();
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Sync routes: default -> Japan Mihomo (127.0.0.1:28101), c4 -> Beijing manual SOCKS5 (49.7.119.247:5888), c5 -> local HTTP tunnel
+  await h.emitPortMessage({
+    type: 'syncRoutes',
+    syncSeq: 91,
+    containerProxies: {
+      veil_default: { type: 'socks', host: '127.0.0.1', port: 28101, proxyDNS: true },
+      veil_c4: {
+        type: 'socks',
+        host: '49.7.119.247',
+        port: 5888,
+        proxyDNS: true,
+        username: 'user',
+        password: 'pass',
+      },
+      veil_c5: {
+        type: 'http',
+        host: '127.0.0.1',
+        port: 39901,
+        proxyDNS: true,
+      },
+    },
+    contextAliases: {
+      veil_default: 'veil_default',
+      veil_c4: 'veil_c4',
+      veil_c5: 'veil_c5',
+    },
+  });
+
+  // 1. Expect veil_c4, then GeckoView 161 fires tabs.onCreated with cookieStoreId === "firefox-default"
+  await h.emitPortMessage({ type: 'expectContext', contextId: 'veil_c4', seq: 401 });
+  h.emitTabCreated({ id: 204, cookieStoreId: 'firefox-default', url: 'http://ip-api.com/json' });
+
+  const state = h.hooks.exports.getState();
+  assert.strictEqual(state.pendingContexts.length, 0, 'pendingContexts must be consumed when firefox-default tab opens');
+  assert.strictEqual(state.tabIdToContext[204], 'veil_c4', 'tab 204 must bind to veil_c4, never veil_default');
+  assert.strictEqual(
+    state.cookieStoreToContext['firefox-default'],
+    'veil_default',
+    'firefox-default store mapping must stay bound to veil_default, never overwritten by veil_c4'
+  );
+
+  // 2. Request from tab 204 reporting cookieStoreId="firefox-default" MUST route to veil_c4 (49.7.119.247:5888), NOT veil_default (127.0.0.1:28101)
+  const rC4 = await h.emitProxyRequest({
+    tabId: 204,
+    cookieStoreId: 'firefox-default',
+    url: 'http://ip-api.com/json',
+  });
+  assert.strictEqual(rC4.type, 'socks');
+  assert.strictEqual(rC4.host, '49.7.119.247');
+  assert.strictEqual(rC4.port, 5888);
+  assert.strictEqual(rC4.username, 'user');
+  assert.strictEqual(rC4.password, 'pass');
+  assert.strictEqual(rC4.proxyDNS, true);
+
+  // 3. Ordinary default tab (tabId=100) still routes to veil_default (127.0.0.1:28101)
+  h.emitTabCreated({ id: 100, cookieStoreId: 'firefox-default', url: 'http://ip-api.com/json' });
+  assert.strictEqual(state.tabIdToContext[100], 'veil_default');
+  const rDef = await h.emitProxyRequest({
+    tabId: 100,
+    cookieStoreId: 'firefox-default',
+    url: 'http://ip-api.com/json',
+  });
+  assert.strictEqual(rDef.type, 'socks');
+  assert.strictEqual(rDef.host, '127.0.0.1');
+  assert.strictEqual(rDef.port, 28101);
+
+  // 4. Local tunnel route (c5) also respects tabIdToContext over firefox-default
+  await h.emitPortMessage({ type: 'expectContext', contextId: 'veil_c5', seq: 402 });
+  h.emitTabCreated({ id: 205, cookieStoreId: 'firefox-default', url: 'https://ip-api.com/json' });
+  const rC5 = await h.emitProxyRequest({
+    tabId: 205,
+    cookieStoreId: 'firefox-default',
+    url: 'https://ip-api.com/json',
+  });
+  assert.strictEqual(rC5.type, 'http');
+  assert.strictEqual(rC5.host, '127.0.0.1');
+  assert.strictEqual(rC5.port, 39901);
+
+  // 5. Cookies observed on tab 204 with cookieStoreId="firefox-default" must be attributed to veil_c4, not veil_default
+  await h.emitHeadersReceived({
+    tabId: 204,
+    cookieStoreId: 'firefox-default',
+    url: 'https://c4.example.org/login',
+    responseHeaders: [{ name: 'Set-Cookie', value: 'c4_sid=secret_c4; Path=/; HttpOnly' }],
+  });
+  await h.emitPortMessage({ type: 'cookies_export', reqId: 'exp-c4-gv161', contextId: 'c4', domain: 'c4.example.org' });
+  await h.emitPortMessage({ type: 'cookies_export', reqId: 'exp-def-gv161', contextId: 'default', domain: 'c4.example.org' });
+  await new Promise((r) => setTimeout(r, 20));
+  const c4Cookies = h.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'exp-c4-gv161');
+  const defCookies = h.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'exp-def-gv161');
+  assert.ok(c4Cookies && c4Cookies.ok && c4Cookies.cookies.some((c) => c.name === 'c4_sid'), 'Expected c4 cookie isolated to veil_c4');
+  assert.ok(defCookies && defCookies.ok && defCookies.cookies.length === 0, 'c4 cookie must never leak to veil_default');
+
+  // 6. If veil_c4 is missing from containerProxies, tab 204 MUST fail closed rather than falling back to veil_default
+  await h.emitPortMessage({
+    type: 'syncRoutes',
+    syncSeq: 92,
+    containerProxies: {
+      veil_default: { type: 'socks', host: '127.0.0.1', port: 28101, proxyDNS: true },
+    },
+    contextAliases: { veil_default: 'veil_default' },
+  });
+  const rC4FailClosed = await h.emitProxyRequest({
+    tabId: 204,
+    cookieStoreId: 'firefox-default',
+    url: 'http://ip-api.com/json',
+  });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(rC4FailClosed)), { cancel: true });
+}
+
 main()
   .then(() => testDirectStoreIdContainerResolution())
   .then(() => testAgentBridgeObserveAndReadEnhancements())
   .then(() => testCookieContextNormalizationAndDocumentCookieMerge())
+  .then(() => testGeckoView161FirefoxDefaultTabWithPendingContainerRoute())
   .catch((err) => {
     console.error(err);
     process.exit(1);

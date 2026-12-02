@@ -301,6 +301,11 @@ function getRawSpecForContext(ctxId) {
   if (containerProxies[ctxId]) return containerProxies[ctxId];
   const alias = contextAliases[ctxId];
   if (alias && containerProxies[alias]) return containerProxies[alias];
+  const norm = normalizeContextId(ctxId);
+  if (norm && containerProxies[norm]) return containerProxies[norm];
+  if (norm && contextAliases[norm] && containerProxies[contextAliases[norm]]) {
+    return containerProxies[contextAliases[norm]];
+  }
   return null;
 }
 
@@ -322,7 +327,8 @@ function resolveRawSpec(details) {
   const storeId = details && details.cookieStoreId ? String(details.cookieStoreId) : "";
   const tabId = details && typeof details.tabId === "number" ? details.tabId : -1;
 
-  if (storeId) {
+  // 1. Explicit non-default container cookieStoreId takes precedence when mapped
+  if (storeId && storeId !== "firefox-default" && storeId !== "firefox-private") {
     const directHit = getRawSpecForContext(storeId);
     if (directHit) return directHit;
 
@@ -344,9 +350,27 @@ function resolveRawSpec(details) {
     }
   }
 
+  // 2. Per-tab context mapping MUST take precedence over firefox-default / cookieStoreToContext["firefox-default"]
+  //    so GeckoView 161 tabs reporting cookieStoreId === "firefox-default" never leak into veil_default.
   if (tabId >= 0 && tabIdToContext[tabId]) {
-    const hit = getRawSpecForContext(tabIdToContext[tabId]);
+    const tabCtx = normalizeContextId(tabIdToContext[tabId]);
+    const hit = getRawSpecForContext(tabCtx);
     if (hit) return hit;
+    if (tabCtx && tabCtx !== "veil_default") {
+      return { type: "failClosed" };
+    }
+  }
+
+  // 3. Default / private store fallback (only when tabId did not resolve to a specific container)
+  if (storeId) {
+    const directHit = getRawSpecForContext(storeId);
+    if (directHit) return directHit;
+
+    const mapped = cookieStoreToContext[storeId];
+    if (mapped) {
+      const hit = getRawSpecForContext(mapped);
+      if (hit) return hit;
+    }
   }
 
   if (storeId === "firefox-default" || storeId === "firefox-private") {
@@ -691,10 +715,7 @@ function resolveContextIdForCookieDetails(details) {
   if (storeId === "firefox-private") {
     return "__private__";
   }
-  if (storeId === "firefox-default") {
-    return "veil_default";
-  }
-  if (storeId && cookieStoreToContext[storeId]) {
+  if (storeId && storeId !== "firefox-default" && cookieStoreToContext[storeId]) {
     return normalizeContextId(cookieStoreToContext[storeId]);
   }
   if (tabId >= 0 && tabIdToContext[tabId]) {
@@ -705,6 +726,9 @@ function resolveContextIdForCookieDetails(details) {
     if (suffix && !/^\d+$/.test(suffix)) {
       return normalizeContextId(suffix);
     }
+  }
+  if (storeId === "firefox-default") {
+    return "veil_default";
   }
   return null;
 }
@@ -2137,18 +2161,24 @@ function handleTabCreated(tab) {
   }
 
   if (storeId === "firefox-default") {
-    if (pendingContexts.length > 0 && pendingContexts[0] && pendingContexts[0].contextId === "veil_default") {
-      pendingContexts.shift();
+    let ctxId = "veil_default";
+    if (pendingContexts.length > 0) {
+      const entry = pendingContexts.shift();
+      if (entry && entry.contextId) {
+        ctxId = normalizeContextId(entry.contextId);
+      }
     }
-    tabIdToContext[tab.id] = "veil_default";
-    bindContextCookieStore("veil_default", "firefox-default");
+    tabIdToContext[tab.id] = ctxId;
+    if (ctxId === "veil_default") {
+      bindContextCookieStore("veil_default", "firefox-default");
+    }
     return;
   }
 
   if (pendingContexts.length > 0) {
     const entry = pendingContexts.shift();
     if (entry && entry.contextId) {
-      tabIdToContext[tab.id] = entry.contextId;
+      tabIdToContext[tab.id] = normalizeContextId(entry.contextId);
     }
   }
 }

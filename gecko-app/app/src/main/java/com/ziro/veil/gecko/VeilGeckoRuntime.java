@@ -170,7 +170,10 @@ public final class VeilGeckoRuntime {
     private final AtomicLong mSyncSeqCounter = new AtomicLong(0);
 
     private final ConcurrentHashMap<String, Integer> mContainerMihomoPorts = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, VeilProxyTunnel> mContainerManualTunnels = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Integer> mContainerManualPorts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> mContainerProxyErrors = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Set<String>> mPendingSyncedIdsBySeq = new ConcurrentHashMap<>();
     private final Set<String> mSyncedContainerIds = ConcurrentHashMap.newKeySet();
     private final Set<String> mMappedContexts = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, PendingCookieReq> mPendingCookieReqs = new ConcurrentHashMap<>();
@@ -339,14 +342,20 @@ public final class VeilGeckoRuntime {
 
     public int getResolvedLocalMixedPort(@Nullable String containerId) {
         if (containerId == null) return 0;
-        Integer p = mContainerMihomoPorts.get(containerId.trim());
-        return p != null ? p : 0;
+        String cid = containerId.trim();
+        Integer p = mContainerMihomoPorts.get(cid);
+        if (p != null && p > 0) return p;
+        Integer tp = mContainerManualPorts.get(cid);
+        return tp != null ? tp : 0;
     }
 
     public int getAnyResolvedLocalMixedPort(@Nullable String preferredContainerId) {
         int preferred = getResolvedLocalMixedPort(preferredContainerId);
         if (preferred > 0) return preferred;
         for (Integer p : mContainerMihomoPorts.values()) {
+            if (p != null && p > 0) return p;
+        }
+        for (Integer p : mContainerManualPorts.values()) {
             if (p != null && p > 0) return p;
         }
         return 0;
@@ -672,8 +681,13 @@ public final class VeilGeckoRuntime {
         if ("syncRoutesAck".equals(type)) {
             recordMappedContexts(obj.optJSONArray("mappedContexts"));
             mFirstSyncAcked = true;
-            flushReadyCallbacks();
             long syncSeq = obj.optLong("syncSeq", 0L);
+            Set<String> ackedIds = mPendingSyncedIdsBySeq.remove(syncSeq);
+            if (ackedIds != null) {
+                mSyncedContainerIds.clear();
+                mSyncedContainerIds.addAll(ackedIds);
+            }
+            flushReadyCallbacks();
             PendingSyncCallback cb = mPendingSyncCallbacks.remove(syncSeq);
             if (cb != null) {
                 mMainHandler.removeCallbacks(cb.timeoutTask);
@@ -846,6 +860,7 @@ public final class VeilGeckoRuntime {
             Map<String, VeilProxySubscriptionManager.ProxyNode> mihomoNodes = new LinkedHashMap<>();
             Map<String, JSONObject> directSpecs = new LinkedHashMap<>();
             Map<String, String> nextErrors = new LinkedHashMap<>();
+            Set<String> activeTunnelContainers = new HashSet<>();
 
             for (VeilContainerManager.Container c : containers) {
                 if (c == null || c.id == null) continue;
@@ -861,7 +876,7 @@ public final class VeilGeckoRuntime {
                         if (node.isDirectTunnelSupported()) {
                             VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(node.rawProxyUrl);
                             if (ep != null) {
-                                directSpecs.put(c.id, buildEndpointSpec(ep));
+                                directSpecs.put(c.id, resolveManualEndpointSpec(c.id, ep, activeTunnelContainers));
                                 continue;
                             }
                         }
@@ -877,12 +892,13 @@ public final class VeilGeckoRuntime {
                 }
                 VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(rawProxy);
                 if (ep != null) {
-                    directSpecs.put(c.id, buildEndpointSpec(ep));
+                    directSpecs.put(c.id, resolveManualEndpointSpec(c.id, ep, activeTunnelContainers));
                 } else {
                     nextErrors.put(c.id, "代理地址格式无效");
                     directSpecs.put(c.id, buildFailClosedSpec());
                 }
             }
+            pruneInactiveManualTunnels(activeTunnelContainers);
 
             Map<String, Integer> portMap = Collections.emptyMap();
             if (!mihomoNodes.isEmpty()) {
@@ -984,8 +1000,7 @@ public final class VeilGeckoRuntime {
             payload.put("containerProxies", containerProxies);
             payload.put("contextAliases", contextAliases);
 
-            mSyncedContainerIds.clear();
-            mSyncedContainerIds.addAll(syncedIds);
+            mPendingSyncedIdsBySeq.put(syncSeq, syncedIds);
             mLastSyncPayload = payload;
 
             mMainHandler.post(() -> {
@@ -993,6 +1008,7 @@ public final class VeilGeckoRuntime {
                 if (port != null) {
                     if (combinedOnSynced != null) {
                         Runnable timeout = () -> {
+                            mPendingSyncedIdsBySeq.remove(syncSeq);
                             PendingSyncCallback removed = mPendingSyncCallbacks.remove(syncSeq);
                             if (removed != null) {
                                 removed.callback.run();
@@ -1004,14 +1020,19 @@ public final class VeilGeckoRuntime {
                     try {
                         port.postMessage(payload);
                     } catch (Throwable t) {
+                        mPendingSyncedIdsBySeq.remove(syncSeq);
                         PendingSyncCallback removed = mPendingSyncCallbacks.remove(syncSeq);
                         if (removed != null) {
                             mMainHandler.removeCallbacks(removed.timeoutTask);
                             removed.callback.run();
                         }
                     }
-                } else if (combinedOnSynced != null) {
-                    whenRouterReady(combinedOnSynced);
+                } else {
+                    mSyncedContainerIds.clear();
+                    mSyncedContainerIds.addAll(syncedIds);
+                    if (combinedOnSynced != null) {
+                        whenRouterReady(combinedOnSynced);
+                    }
                 }
             });
         } catch (Throwable t) {
@@ -1038,7 +1059,77 @@ public final class VeilGeckoRuntime {
         return o;
     }
 
-    private static JSONObject buildEndpointSpec(@NonNull VeilProxyTunnel.ProxyEndpoint ep) throws Exception {
+    private JSONObject resolveManualEndpointSpec(
+        @NonNull String containerId,
+        @NonNull VeilProxyTunnel.ProxyEndpoint ep,
+        @NonNull Set<String> activeTunnelContainers
+    ) throws Exception {
+        if (ep.hasAuth()) {
+            VeilProxyTunnel tunnel = acquireManualTunnel(containerId, ep);
+            if (tunnel != null && tunnel.isOpen() && tunnel.getPort() > 0) {
+                activeTunnelContainers.add(containerId);
+                mContainerManualPorts.put(containerId, tunnel.getPort());
+                return buildLocalHttpTunnelSpec(tunnel.getPort());
+            }
+        }
+        return buildEndpointSpec(ep);
+    }
+
+    @Nullable
+    private VeilProxyTunnel acquireManualTunnel(
+        @NonNull String containerId,
+        @NonNull VeilProxyTunnel.ProxyEndpoint ep
+    ) {
+        VeilProxyTunnel existing = mContainerManualTunnels.get(containerId);
+        if (existing != null && existing.isOpen()
+            && existing.getEndpoint() != null
+            && ep.signature().equals(existing.getEndpoint().signature())) {
+            return existing;
+        }
+        if (existing != null) {
+            mContainerManualTunnels.remove(containerId, existing);
+            try { existing.close(); } catch (Throwable ignored) {}
+        }
+        try {
+            VeilProxyTunnel created = new VeilProxyTunnel(ep);
+            mContainerManualTunnels.put(containerId, created);
+            return created;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to start VeilProxyTunnel for container=" + containerId, t);
+            return null;
+        }
+    }
+
+    private void pruneInactiveManualTunnels(@NonNull Set<String> activeTunnelContainers) {
+        for (Map.Entry<String, VeilProxyTunnel> entry : mContainerManualTunnels.entrySet()) {
+            String cid = entry.getKey();
+            if (!activeTunnelContainers.contains(cid)) {
+                VeilProxyTunnel stale = mContainerManualTunnels.remove(cid);
+                mContainerManualPorts.remove(cid);
+                if (stale != null) {
+                    try { stale.close(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+        for (String cid : mContainerManualPorts.keySet()) {
+            if (!activeTunnelContainers.contains(cid)) {
+                mContainerManualPorts.remove(cid);
+            }
+        }
+    }
+
+    public static JSONObject buildLocalHttpTunnelSpec(int localPort) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("type", "http");
+            o.put("host", "127.0.0.1");
+            o.put("port", localPort);
+            o.put("proxyDNS", true);
+        } catch (Throwable ignored) {}
+        return o;
+    }
+
+    public static JSONObject buildEndpointSpec(@NonNull VeilProxyTunnel.ProxyEndpoint ep) throws Exception {
         JSONObject o = new JSONObject();
         o.put("type", ep.isSocks5() ? "socks" : "http");
         o.put("host", ep.host);

@@ -134,7 +134,8 @@ public class AcidSandboxTools {
                     "- 'download': Open the browser's built-in multi-threaded download confirmation sheet for a direct file URL.\n" +
                     "- 'set_mode': Switch browser identity ('mode': 'desktop'|'mobile'), or toggle 'som' (true/false).\n" +
                     "- 'containers': List configured privacy/proxy containers (id, name, proxy, tab count).\n" +
-                    "- 'container_create': Create an isolated privacy/proxy container ('name', 'proxy_mode': 'direct'|'manual', optional 'proxy_url', 'color').\n" +
+                    "- 'container_create': Create an isolated privacy/proxy container ('name', optional 'proxy_mode': 'direct'|'manual', optional 'proxy_url', 'color').\n" +
+                    "- 'container_update': Update an existing container's 'name', 'proxy_mode', and/or 'proxy_url' ('container_id', optional 'name', 'proxy_mode', 'proxy_url') and immediately sync Gecko proxy routes.\n" +
                     "- 'cookies': Manage container cookies in Gecko ('op': 'get'|'set'|'clear', optional 'container_id', 'url'|'domain', 'cookies').\n" +
                     "- 'tabs': Manage tabs ('tab_action': 'list'|'new'|'switch'|'close', optional 'tab_id', 'url', 'container_id', 'background').\n" +
                     "- 'back': Navigate back in target tab history.\n" +
@@ -143,7 +144,7 @@ public class AcidSandboxTools {
                     new String[]{
                         "observe", "read", "screenshot", "navigate", "click", "fill", "select",
                         "scroll", "drag", "press", "batch", "wait", "eval", "upload", "download",
-                        "set_mode", "containers", "container_create", "cookies", "tabs", "back", "reload", "request_takeover"
+                        "set_mode", "containers", "container_create", "container_update", "cookies", "tabs", "back", "reload", "request_takeover"
                     }
                 ));
                 browserProps.put("url", prop("string", "Target URL for 'navigate', 'download', 'tabs' (new), or 'cookies'."));
@@ -169,10 +170,10 @@ public class AcidSandboxTools {
                 browserProps.put("som", prop("boolean", "Optional for 'screenshot' (draw [e1..eN] element boxes strictly onto the screenshot image without altering the webpage DOM) or 'set_mode'."));
                 browserProps.put("tab_action", prop("string", "Sub-action for 'tabs': 'list', 'new', 'switch', 'close'."));
                 browserProps.put("tab_id", prop("integer", "Optional target tab ID for any browser action (allows driving background tabs without switching foreground), or target tab ID for 'tabs' switch/close."));
-                browserProps.put("container_id", prop("string", "Optional container ID for 'tabs' (tab_action='new') or 'cookies', e.g. 'default'/'c1' or an id from action='containers'."));
-                browserProps.put("name", prop("string", "Container display name for 'container_create'."));
-                browserProps.put("proxy_mode", propEnum("string", "Proxy mode for 'container_create': 'direct' or 'manual'.", new String[]{"direct", "manual"}));
-                browserProps.put("proxy_url", prop("string", "Upstream proxy URL for 'container_create' when proxy_mode='manual' (e.g. 'http://127.0.0.1:7890' or 'socks5://user:pass@host:port')."));
+                browserProps.put("container_id", prop("string", "Target container ID for 'container_update', 'tabs' (tab_action='new'), or 'cookies', e.g. 'default'/'c1' or an id from action='containers'."));
+                browserProps.put("name", prop("string", "Container display name for 'container_create' or 'container_update'."));
+                browserProps.put("proxy_mode", propEnum("string", "Proxy mode for 'container_create'/'container_update': 'direct' or 'manual' (auto-inferred as 'manual' if omitted and 'proxy_url' is provided).", new String[]{"direct", "manual"}));
+                browserProps.put("proxy_url", prop("string", "Upstream proxy URL for 'container_create'/'container_update' when proxy_mode='manual' (e.g. 'http://127.0.0.1:7890' or 'socks5://user:pass@host:port')."));
                 browserProps.put("color", prop("string", "Optional hex badge color for 'container_create' (e.g. '#3B82F6')."));
                 browserProps.put("op", propEnum("string", "Cookie operation for 'cookies': 'get', 'set', or 'clear'.", new String[]{"get", "set", "clear"}));
                 browserProps.put("domain", prop("string", "Optional domain filter or fallback domain for 'cookies' (e.g. 'example.com')."));
@@ -590,7 +591,7 @@ public class AcidSandboxTools {
         }
         final WebAutomationDriver driver = mController != null ? mController.getAutomationDriver() : null;
         final BrowserController.TabSession explicitTab;
-        if (args.has("tab_id") && !"tabs".equals(action) && !"containers".equals(action) && !"container_create".equals(action) && mController != null) {
+        if (args.has("tab_id") && !"tabs".equals(action) && !"containers".equals(action) && !"container_create".equals(action) && !"container_update".equals(action) && mController != null) {
             int reqTabId = args.optInt("tab_id", -1);
             if (reqTabId <= 0) {
                 return new ToolExecResult("Error: INVALID_TAB_ID: tab_id must be a positive integer.", false, null);
@@ -692,26 +693,14 @@ public class AcidSandboxTools {
             if (name.isEmpty()) {
                 return new ToolExecResult("Error: MISSING_NAME: browser(action='container_create') requires 'name'.", false, null);
             }
-            String proxyMode = args.optString("proxy_mode", "direct").trim().toLowerCase(Locale.US);
-            if (!"direct".equals(proxyMode) && !"manual".equals(proxyMode)) {
-                return new ToolExecResult("Error: INVALID_PROXY_MODE: proxy_mode must be 'direct' or 'manual'.", false, null);
-            }
-            String proxyUrl = args.optString("proxy_url", "").trim();
-            if ("manual".equals(proxyMode)) {
-                if (proxyUrl.isEmpty() || "direct".equalsIgnoreCase(proxyUrl)) {
-                    return new ToolExecResult("Error: MISSING_PROXY_URL: proxy_url is required when proxy_mode='manual'.", false, null);
-                }
-                if (!VeilProxySubscriptionManager.isVeilNodeUri(proxyUrl)
-                    && VeilProxyTunnel.ProxyEndpoint.parse(proxyUrl) == null) {
-                    return new ToolExecResult("Error: INVALID_PROXY_URL: Invalid proxy_url format '" + proxyUrl + "'. Expected http://, https://, socks://, or socks5://.", false, null);
-                }
-            } else {
-                proxyUrl = "";
+            ResolvedContainerProxyArgs resolvedProxy = resolveContainerProxyArgs(args, false, "");
+            if (resolvedProxy.error != null) {
+                return new ToolExecResult(resolvedProxy.error, false, null);
             }
             String color = args.optString("color", "").trim();
             VeilContainerManager cm = mController.getContainerManager();
             VeilContainerEnv.Profile profile = VeilContainerEnv.createAuto();
-            final String finalProxyUrl = proxyUrl;
+            final String finalProxyUrl = resolvedProxy.proxyUrl;
             final VeilContainerManager.Container created = cm.createContainerWithProfileAndColor(
                 name,
                 color.isEmpty() ? null : color,
@@ -719,6 +708,7 @@ public class AcidSandboxTools {
                 finalProxyUrl,
                 true
             );
+            cm.saveSync();
             final CountDownLatch syncLatch = new CountDownLatch(1);
             runOnMain(new Runnable() {
                 @Override
@@ -735,7 +725,9 @@ public class AcidSandboxTools {
                     }
                 }
             });
-            syncLatch.await(3000, TimeUnit.MILLISECONDS);
+            syncLatch.await(5000, TimeUnit.MILLISECONDS);
+            com.ziro.veil.gecko.VeilGeckoRuntime rt = mController.getGeckoRuntime();
+            boolean routeSynced = rt != null && rt.isContainerRouteSynced(created.id);
             JSONObject receipt = new JSONObject();
             receipt.put("ok", true);
             receipt.put("container_id", created.id);
@@ -743,11 +735,103 @@ public class AcidSandboxTools {
             receipt.put("color", created.color);
             receipt.put("proxy_mode", created.hasProxy() ? "manual" : "direct");
             receipt.put("proxy", created.hasProxy() ? created.maskedProxyDisplay() : "direct");
+            receipt.put("proxy_configured", created.hasProxy());
+            receipt.put("route_synced", routeSynced);
             StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: CONTAINER_CREATE] ===\n");
             sb.append("Created: [container_id=").append(created.id).append("] ")
               .append(created.label)
               .append(" | color=").append(created.color)
               .append(" | proxy=").append(created.hasProxy() ? created.maskedProxyDisplay() : "direct")
+              .append(" | route_synced=").append(routeSynced)
+              .append("\nResult: ").append(receipt.toString());
+            return new ToolExecResult(sb.toString(), false, null);
+        }
+
+        if ("container_update".equals(action)) {
+            if (mController == null || mController.getContainerManager() == null) {
+                return new ToolExecResult("Error: Browser controller or container manager unavailable", false, null);
+            }
+            VeilContainerManager cm = mController.getContainerManager();
+            String rawCid = args.optString("container_id", "").trim();
+            if (rawCid.isEmpty()) {
+                return new ToolExecResult("Error: MISSING_CONTAINER_ID: browser(action='container_update') requires 'container_id'.", false, null);
+            }
+            final String containerId = normalizeContainerIdArg(cm, rawCid);
+            final VeilContainerManager.Container existing = cm.getContainer(containerId);
+            if (existing == null) {
+                return new ToolExecResult("Error: CONTAINER_NOT_FOUND: container_id='" + containerId + "' does not exist.", false, null);
+            }
+            final String nextLabel;
+            if (args.has("name")) {
+                String reqName = args.optString("name", "").trim();
+                if (reqName.isEmpty() && !existing.isDefault()) {
+                    return new ToolExecResult("Error: INVALID_NAME: 'name' cannot be empty.", false, null);
+                }
+                nextLabel = existing.isDefault() ? existing.label : reqName;
+            } else {
+                nextLabel = existing.label;
+            }
+            ResolvedContainerProxyArgs resolvedProxy = resolveContainerProxyArgs(args, true, existing.proxyUrl);
+            if (resolvedProxy.error != null) {
+                return new ToolExecResult(resolvedProxy.error, false, null);
+            }
+            final String nextProxyUrl = resolvedProxy.proxyUrl;
+            final CountDownLatch updateLatch = new CountDownLatch(1);
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        mController.updateContainerAndSync(
+                            containerId,
+                            nextLabel,
+                            existing.profile,
+                            nextProxyUrl,
+                            existing.keep,
+                            false
+                        );
+                    } finally {
+                        updateLatch.countDown();
+                    }
+                }
+            });
+            updateLatch.await(3000, TimeUnit.MILLISECONDS);
+            cm.saveSync();
+            final CountDownLatch syncLatch = new CountDownLatch(1);
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        mController.syncGeckoProxyRoutesAsync(new Runnable() {
+                            @Override
+                            public void run() {
+                                syncLatch.countDown();
+                            }
+                        });
+                    } catch (Throwable t) {
+                        syncLatch.countDown();
+                    }
+                }
+            });
+            syncLatch.await(5000, TimeUnit.MILLISECONDS);
+            VeilContainerManager.Container updated = cm.getContainer(containerId);
+            if (updated == null) updated = existing;
+            com.ziro.veil.gecko.VeilGeckoRuntime rt = mController.getGeckoRuntime();
+            boolean routeSynced = rt != null && rt.isContainerRouteSynced(updated.id);
+            JSONObject receipt = new JSONObject();
+            receipt.put("ok", true);
+            receipt.put("container_id", updated.id);
+            receipt.put("name", updated.label);
+            receipt.put("color", updated.color);
+            receipt.put("proxy_mode", updated.hasProxy() ? "manual" : "direct");
+            receipt.put("proxy", updated.hasProxy() ? updated.maskedProxyDisplay() : "direct");
+            receipt.put("proxy_configured", updated.hasProxy());
+            receipt.put("route_synced", routeSynced);
+            StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: CONTAINER_UPDATE] ===\n");
+            sb.append("Updated: [container_id=").append(updated.id).append("] ")
+              .append(updated.label)
+              .append(" | color=").append(updated.color)
+              .append(" | proxy=").append(updated.hasProxy() ? updated.maskedProxyDisplay() : "direct")
+              .append(" | route_synced=").append(routeSynced)
               .append("\nResult: ").append(receipt.toString());
             return new ToolExecResult(sb.toString(), false, null);
         }
@@ -767,16 +851,7 @@ public class AcidSandboxTools {
             VeilContainerManager cm = mController.getContainerManager();
             String containerId;
             if (args.has("container_id") && !args.optString("container_id", "").trim().isEmpty()) {
-                String rawCid = args.optString("container_id").trim();
-                if ("veil_default".equalsIgnoreCase(rawCid)) {
-                    rawCid = VeilContainerManager.DEFAULT_CONTAINER_ID;
-                } else if (rawCid.startsWith("veil_") && rawCid.length() > 5) {
-                    String stripped = VeilContainerManager.normalizeContainerId(rawCid.substring(5));
-                    if (cm == null || cm.hasContainer(stripped) || !cm.hasContainer(rawCid)) {
-                        rawCid = stripped;
-                    }
-                }
-                containerId = VeilContainerManager.normalizeContainerId(rawCid);
+                containerId = normalizeContainerIdArg(cm, args.optString("container_id"));
                 if (cm != null && !cm.hasContainer(containerId)) {
                     return new ToolExecResult("Error: CONTAINER_NOT_FOUND: container_id='" + containerId + "' does not exist.", false, null);
                 }
@@ -1254,12 +1329,16 @@ public class AcidSandboxTools {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
-            final String requestedContainerId = args.optString("container_id", "").trim();
-            if ("new".equals(sub) && !requestedContainerId.isEmpty()) {
+            final String rawContainerId = args.optString("container_id", "").trim();
+            final String requestedContainerId;
+            if ("new".equals(sub) && !rawContainerId.isEmpty()) {
                 VeilContainerManager cm = mController.getContainerManager();
+                requestedContainerId = normalizeContainerIdArg(cm, rawContainerId);
                 if (cm != null && !cm.hasContainer(requestedContainerId)) {
                     return new ToolExecResult("Error: CONTAINER_NOT_FOUND: container_id='" + requestedContainerId + "' does not exist. Call browser(action='containers') first.", false, null);
                 }
+            } else {
+                requestedContainerId = rawContainerId;
             }
             final boolean hasBackgroundArg = args.has("background");
             final boolean requestedBackground = args.optBoolean("background", false);
@@ -2341,5 +2420,101 @@ public class AcidSandboxTools {
             }
         }
         return false;
+    }
+
+    public static String normalizeContainerIdArg(VeilContainerManager cm, String rawCid) {
+        String trimmed = rawCid == null ? "" : rawCid.trim();
+        if (trimmed.isEmpty() || "veil_default".equalsIgnoreCase(trimmed)) {
+            return VeilContainerManager.DEFAULT_CONTAINER_ID;
+        }
+        if (trimmed.startsWith("veil_") && trimmed.length() > 5) {
+            String stripped = VeilContainerManager.normalizeContainerId(trimmed.substring(5));
+            if (cm == null || cm.hasContainer(stripped) || !cm.hasContainer(trimmed)) {
+                return stripped;
+            }
+        }
+        return VeilContainerManager.normalizeContainerId(trimmed);
+    }
+
+    public static final class ResolvedContainerProxyArgs {
+        public final String proxyMode;
+        public final String proxyUrl;
+        public final String error;
+
+        ResolvedContainerProxyArgs(String proxyMode, String proxyUrl, String error) {
+            this.proxyMode = proxyMode;
+            this.proxyUrl = proxyUrl;
+            this.error = error;
+        }
+    }
+
+    public static ResolvedContainerProxyArgs resolveContainerProxyArgs(
+        JSONObject args,
+        boolean forUpdate,
+        String existingProxyUrl
+    ) {
+        boolean hasMode = args != null && args.has("proxy_mode")
+            && !args.optString("proxy_mode", "").trim().isEmpty();
+        boolean hasUrl = args != null && args.has("proxy_url");
+        String rawMode = hasMode ? args.optString("proxy_mode", "").trim().toLowerCase(Locale.US) : "";
+        String rawUrl = hasUrl ? args.optString("proxy_url", "").trim() : "";
+
+        if (forUpdate && !hasMode && !hasUrl) {
+            String prev = existingProxyUrl == null ? "" : existingProxyUrl.trim();
+            String mode = (!prev.isEmpty() && !"direct".equalsIgnoreCase(prev)) ? "manual" : "direct";
+            return new ResolvedContainerProxyArgs(mode, "direct".equalsIgnoreCase(prev) ? "" : prev, null);
+        }
+
+        String effectiveMode = rawMode;
+        if (!hasMode) {
+            if (!rawUrl.isEmpty() && !"direct".equalsIgnoreCase(rawUrl)) {
+                effectiveMode = "manual";
+            } else {
+                effectiveMode = "direct";
+            }
+        }
+
+        if (!"direct".equals(effectiveMode) && !"manual".equals(effectiveMode)) {
+            return new ResolvedContainerProxyArgs(
+                effectiveMode,
+                "",
+                "Error: INVALID_PROXY_MODE: proxy_mode must be 'direct' or 'manual'."
+            );
+        }
+
+        if ("direct".equals(effectiveMode)) {
+            if (hasUrl && !rawUrl.isEmpty() && !"direct".equalsIgnoreCase(rawUrl)) {
+                return new ResolvedContainerProxyArgs(
+                    effectiveMode,
+                    "",
+                    "Error: CONFLICTING_PROXY_ARGS: Do not provide non-empty 'proxy_url' when proxy_mode='direct'."
+                );
+            }
+            return new ResolvedContainerProxyArgs("direct", "", null);
+        }
+
+        // manual mode
+        String candidateUrl = rawUrl;
+        if (!hasUrl && forUpdate && existingProxyUrl != null && !existingProxyUrl.trim().isEmpty()
+            && !"direct".equalsIgnoreCase(existingProxyUrl.trim())) {
+            candidateUrl = existingProxyUrl.trim();
+        }
+        if (candidateUrl.isEmpty() || "direct".equalsIgnoreCase(candidateUrl)) {
+            return new ResolvedContainerProxyArgs(
+                "manual",
+                "",
+                "Error: MISSING_PROXY_URL: proxy_url is required when proxy_mode='manual'."
+            );
+        }
+        if (!VeilProxySubscriptionManager.isVeilNodeUri(candidateUrl)
+            && VeilProxyTunnel.ProxyEndpoint.parse(candidateUrl) == null) {
+            return new ResolvedContainerProxyArgs(
+                "manual",
+                "",
+                "Error: INVALID_PROXY_URL: Invalid proxy_url format '" + candidateUrl
+                    + "'. Expected http://, socks://, socks5://, or veil-node://."
+            );
+        }
+        return new ResolvedContainerProxyArgs("manual", candidateUrl, null);
     }
 }

@@ -527,8 +527,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20014, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.13", BuildInfo.VERSION_NAME);
+    assertEquals(20015, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.14", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -942,8 +942,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void geckoAutomationBridgeAndMcpSchemaContract() throws Exception {
-    assertEquals(20014, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.13", BuildInfo.VERSION_NAME);
+    assertEquals(20015, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.14", BuildInfo.VERSION_NAME);
 
     // 1. MCP tools/list excludes bash while internal OpenAI schema keeps bash
     JSONArray openAiTools = AcidSandboxTools.buildToolsSchema();
@@ -973,7 +973,7 @@ public class VeilGeckoUnitTest {
     for (int i = 0; i < actions.length(); i++) {
       actionSet.add(actions.getString(i));
     }
-    for (String req : Arrays.asList("read", "drag", "press", "batch", "containers", "container_create", "cookies", "tabs", "back", "reload")) {
+    for (String req : Arrays.asList("read", "drag", "press", "batch", "containers", "container_create", "container_update", "cookies", "tabs", "back", "reload")) {
       assertTrue("Missing browser action: " + req, actionSet.contains(req));
     }
     for (String p : Arrays.asList("tab_id", "container_id", "background", "from_x", "from_y", "to_x", "to_y", "key", "steps", "max_chars", "include_links", "name", "proxy_mode", "proxy_url", "op", "domain", "cookies")) {
@@ -1203,6 +1203,131 @@ public class VeilGeckoUnitTest {
     long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
     assertTrue(fastRes.optBoolean("ok", false));
     assertTrue("Immediate DOM change must not sleep 900ms (elapsed=" + elapsedMs + "ms)", elapsedMs < 400L);
+  }
+
+  @Test
+  public void containerCreateAndUpdateManualSocks5PersistsAndSyncsRoutes() throws Exception {
+    final String manualSocks5 = "socks5://user:pass@49.7.119.247:5888";
+
+    // 1. Explicit proxy_mode="manual" + proxy_url
+    JSONObject explicitManual = new JSONObject();
+    explicitManual.put("name", "微赚5号(北京)");
+    explicitManual.put("proxy_mode", "manual");
+    explicitManual.put("proxy_url", manualSocks5);
+    AcidSandboxTools.ResolvedContainerProxyArgs resExplicit =
+        AcidSandboxTools.resolveContainerProxyArgs(explicitManual, false, "");
+    assertNull(resExplicit.error);
+    assertEquals("manual", resExplicit.proxyMode);
+    assertEquals(manualSocks5, resExplicit.proxyUrl);
+
+    // 2. Omitted proxy_mode with non-empty proxy_url auto-infers "manual" (never wipes proxy_url)
+    JSONObject inferredManual = new JSONObject();
+    inferredManual.put("name", "微赚5号(北京)");
+    inferredManual.put("proxy_url", manualSocks5);
+    AcidSandboxTools.ResolvedContainerProxyArgs resInferred =
+        AcidSandboxTools.resolveContainerProxyArgs(inferredManual, false, "");
+    assertNull(resInferred.error);
+    assertEquals("manual", resInferred.proxyMode);
+    assertEquals(manualSocks5, resInferred.proxyUrl);
+
+    // 3. Explicit proxy_mode="direct" + non-empty proxy_url fails explicitly instead of silent wipe
+    JSONObject conflicting = new JSONObject();
+    conflicting.put("proxy_mode", "direct");
+    conflicting.put("proxy_url", manualSocks5);
+    AcidSandboxTools.ResolvedContainerProxyArgs resConflicting =
+        AcidSandboxTools.resolveContainerProxyArgs(conflicting, false, "");
+    assertNotNull(resConflicting.error);
+    assertTrue(resConflicting.error.contains("CONFLICTING_PROXY_ARGS"));
+
+    // 4. Persistence round-trip via VeilContainerManager (matches VeilContainerSheet UI draftProxy[0])
+    File tmpDir = Files.createTempDirectory("veil-container-test").toFile();
+    File containersFile = new File(tmpDir, "veil_containers.json");
+    File legacyFile = new File(tmpDir, "veil_container_env.json");
+    VeilContainerManager cm = new VeilContainerManager(containersFile, legacyFile);
+    try {
+      VeilContainerManager.Container c1 = cm.createContainerWithProfileAndColor(
+          "微赚5号(北京)", null, null, resExplicit.proxyUrl, true);
+      assertTrue(c1.hasProxy());
+      assertEquals(manualSocks5, c1.proxyUrl);
+      assertEquals(manualSocks5, c1.profile.proxyUrl);
+      assertTrue(cm.saveSync());
+
+      // Reload from disk (simulating UI reopen / app restart)
+      VeilContainerManager reloaded = new VeilContainerManager(containersFile, legacyFile);
+      try {
+        VeilContainerManager.Container loadedC1 = reloaded.getContainer(c1.id);
+        assertNotNull(loadedC1);
+        assertEquals(manualSocks5, loadedC1.proxyUrl);
+        assertEquals(manualSocks5, loadedC1.profile.proxyUrl);
+        assertTrue(loadedC1.hasProxy());
+      } finally {
+        reloaded.shutdown();
+      }
+
+      // 5. container_update repairs a direct container to manual socks5 and persists to disk
+      VeilContainerManager.Container cDirect = cm.createContainerWithProfileAndColor(
+          "待更新容器", null, null, "", true);
+      assertFalse(cDirect.hasProxy());
+      JSONObject updateArgs = new JSONObject();
+      updateArgs.put("container_id", "veil_" + cDirect.id);
+      updateArgs.put("proxy_mode", "manual");
+      updateArgs.put("proxy_url", manualSocks5);
+      String normCid = AcidSandboxTools.normalizeContainerIdArg(cm, updateArgs.getString("container_id"));
+      assertEquals(cDirect.id, normCid);
+      assertEquals("default", AcidSandboxTools.normalizeContainerIdArg(cm, "veil_default"));
+
+      AcidSandboxTools.ResolvedContainerProxyArgs resUpdate =
+          AcidSandboxTools.resolveContainerProxyArgs(updateArgs, true, cDirect.proxyUrl);
+      assertNull(resUpdate.error);
+      assertEquals(manualSocks5, resUpdate.proxyUrl);
+      cm.updateContainer(normCid, "微赚5号(北京)", cDirect.profile, resUpdate.proxyUrl, true);
+      assertTrue(cm.saveSync());
+
+      VeilContainerManager reloaded2 = new VeilContainerManager(containersFile, legacyFile);
+      try {
+        VeilContainerManager.Container loadedUpdated = reloaded2.getContainer(cDirect.id);
+        assertNotNull(loadedUpdated);
+        assertEquals("微赚5号(北京)", loadedUpdated.label);
+        assertEquals(manualSocks5, loadedUpdated.proxyUrl);
+        assertEquals(manualSocks5, loadedUpdated.profile.proxyUrl);
+      } finally {
+        reloaded2.shutdown();
+      }
+    } finally {
+      cm.shutdown();
+    }
+
+    // 6. Verify endpoint spec + authenticated local VeilProxyTunnel loopback spec
+    VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(manualSocks5);
+    assertNotNull(ep);
+    assertTrue(ep.hasAuth());
+    JSONObject directSpec = VeilGeckoRuntime.buildEndpointSpec(ep);
+    assertEquals("socks", directSpec.getString("type"));
+    assertEquals("49.7.119.247", directSpec.getString("host"));
+    assertEquals(5888, directSpec.getInt("port"));
+    assertTrue(directSpec.getBoolean("proxyDNS"));
+    assertEquals("user", directSpec.getString("username"));
+    assertEquals("pass", directSpec.getString("password"));
+
+    VeilProxyTunnel tunnel = new VeilProxyTunnel(ep);
+    try {
+      assertTrue(tunnel.isOpen());
+      assertTrue(tunnel.getPort() > 0);
+      JSONObject localSpec = VeilGeckoRuntime.buildLocalHttpTunnelSpec(tunnel.getPort());
+      assertEquals("http", localSpec.getString("type"));
+      assertEquals("127.0.0.1", localSpec.getString("host"));
+      assertEquals(tunnel.getPort(), localSpec.getInt("port"));
+      assertTrue(localSpec.getBoolean("proxyDNS"));
+    } finally {
+      tunnel.close();
+    }
+
+    // 7. Verify AcidSandboxTools source wires container_update + saveSync
+    File toolsFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AcidSandboxTools.java");
+    String toolsSrc = new String(Files.readAllBytes(toolsFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(toolsSrc.contains("\"container_update\".equals(action)"));
+    assertTrue(toolsSrc.contains("cm.saveSync()"));
+    assertTrue(toolsSrc.contains("mController.updateContainerAndSync("));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {
