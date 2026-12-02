@@ -4359,6 +4359,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (mController != null) {
+            mController.onStart();
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         AcidFeedback.registerHost(mInAppToastHost);
@@ -4418,6 +4426,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     protected void onStop() {
         super.onStop();
         if (mController != null) {
+            mController.onStop();
             mController.flushTabSessionNow();
             mController.flushCookiesNow();
         }

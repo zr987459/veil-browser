@@ -5,7 +5,8 @@ const STORAGE_KEY = "veil_cookie_store_map_v1";
 const OBSERVED_COOKIES_STORAGE_KEY = "veil_observed_cookies_v1";
 const ZOOM_STORAGE_KEY = "veil_zoom_by_host_v1";
 const MAX_OBSERVED_COOKIES_PER_CONTEXT = 500;
-const PENDING_COMMIT_GRACE_MS = 1500;
+const PENDING_BATCH_WINDOW_MS = 8000;
+const PENDING_MAIN_DOC_GRACE_MS = 3000;
 const PENDING_UNCOMMITTED_TTL_MS = 30 * 60 * 1000;
 
 let port = null;
@@ -422,9 +423,46 @@ function resolveCookieStoreId(contextId) {
   return null;
 }
 
+const SECOND_LEVEL_PUBLIC_SUFFIXES = new Set([
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "net.uk", "me.uk",
+  "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn",
+  "com.hk", "org.hk", "edu.hk", "gov.hk",
+  "com.tw", "org.tw", "net.tw", "edu.tw", "gov.tw",
+  "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+  "com.au", "net.au", "org.au", "edu.au", "gov.au",
+  "com.sg", "org.sg", "edu.sg",
+  "co.kr", "or.kr", "ne.kr", "re.kr",
+  "com.br", "net.br", "org.br",
+  "com.mx", "org.mx",
+  "co.in", "net.in", "org.in", "gen.in",
+  "co.nz", "net.nz", "org.nz",
+  "com.tr", "co.za", "com.ar", "com.my", "com.ph", "co.id", "co.th", "com.vn",
+  "eu.cc", "us.kg", "eu.org", "pp.ua",
+  "github.io", "pages.dev", "vercel.app", "onrender.com", "workers.dev", "netlify.app", "herokuapp.com", "appspot.com"
+]);
+
 function cleanDomainName(domain) {
   if (!domain) return "";
   return String(domain).trim().replace(/^\.+/, "").replace(/\.+$/, "").toLowerCase();
+}
+
+function isIpOrLocalhost(host) {
+  if (!host) return true;
+  if (host === "localhost" || host.indexOf(":") >= 0) return true;
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+}
+
+function computeShareableBaseDomain(host) {
+  const clean = cleanDomainName(host);
+  if (!clean || isIpOrLocalhost(clean)) return "";
+  const parts = clean.split(".").filter(Boolean);
+  if (parts.length < 2) return "";
+  if (parts.length === 2) return clean;
+  const lastTwo = parts[parts.length - 2] + "." + parts[parts.length - 1];
+  if (SECOND_LEVEL_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
+    return parts[parts.length - 3] + "." + lastTwo;
+  }
+  return lastTwo;
 }
 
 function extractUrlInfo(url) {
@@ -486,13 +524,14 @@ function normalizeSameSite(raw) {
   return undefined;
 }
 
-function normalizeCookieItem(item, fallbackDomain, fallbackUrl) {
+function normalizeCookieItem(item, fallbackDomain, fallbackUrl, opts) {
   if (!item || !item.name) return null;
   const name = String(item.name).trim();
   if (!name) return null;
   const value = item.value != null ? String(item.value) : "";
   const isHostPrefix = name.startsWith("__Host-");
   const isSecurePrefix = isHostPrefix || name.startsWith("__Secure-");
+  const fromImport = !!(opts && opts.fromImport);
 
   const rawDom = item.domain ? String(item.domain).trim() : "";
   const fbInfo = extractUrlInfo(fallbackUrl);
@@ -500,8 +539,11 @@ function normalizeCookieItem(item, fallbackDomain, fallbackUrl) {
   const hasLeadingDot = rawDom.startsWith(".");
 
   let path = item.path && String(item.path).startsWith("/") ? String(item.path) : "/";
+  const parsedSameSite = normalizeSameSite(item.sameSite);
   let secure = !!item.secure;
   if (isSecurePrefix) {
+    secure = true;
+  } else if (parsedSameSite === "no_restriction") {
     secure = true;
   } else if (item.secure === undefined && fbInfo && fbInfo.isHttps) {
     secure = true;
@@ -510,35 +552,56 @@ function normalizeCookieItem(item, fallbackDomain, fallbackUrl) {
   let hostOnly;
   let domain;
   let domainAttr = "";
+  let hostKey = cleanHost;
   if (isHostPrefix) {
     path = "/";
     hostOnly = true;
     domain = cleanHost;
     domainAttr = "";
+    hostKey = cleanHost;
+  } else if (fromImport && item.hostOnly !== true && cleanHost) {
+    const shareBase = computeShareableBaseDomain(cleanHost);
+    if (shareBase) {
+      hostOnly = false;
+      hostKey = shareBase;
+      domain = "." + shareBase;
+      domainAttr = "." + shareBase;
+    } else {
+      hostOnly = true;
+      hostKey = cleanHost;
+      domain = cleanHost;
+      domainAttr = "";
+    }
   } else if (hasLeadingDot && cleanHost) {
     hostOnly = false;
     domain = "." + cleanHost;
     domainAttr = "." + cleanHost;
+    hostKey = cleanHost;
   } else if (item.hostOnly === false && cleanHost) {
     hostOnly = false;
-    domain = cleanHost;
-    domainAttr = cleanHost;
+    domain = "." + cleanHost;
+    domainAttr = "." + cleanHost;
+    hostKey = cleanHost;
   } else {
     hostOnly = true;
     domain = cleanHost;
     domainAttr = "";
+    hostKey = cleanHost;
   }
 
   let expirationDate = 0;
   if (typeof item.expirationDate === "number" && Number.isFinite(item.expirationDate) && item.expirationDate > 0) {
     expirationDate = item.expirationDate;
   }
-  const sameSite = normalizeSameSite(item.sameSite) || "unspecified";
+  let sameSite = parsedSameSite || "unspecified";
+  if (fromImport && !isHostPrefix && !hostOnly && secure && sameSite === "unspecified") {
+    sameSite = "lax";
+  }
 
   return {
     name,
     value,
-    hostKey: cleanHost,
+    hostKey,
     domain,
     domainAttr,
     path,
@@ -807,11 +870,14 @@ function prunePendingInjections(contextId, now) {
   const kept = [];
   for (let i = 0; i < queue.length; i++) {
     const entry = queue[i];
-    if (!entry) continue;
-    if (entry.committedAt > 0 && now - entry.committedAt > PENDING_COMMIT_GRACE_MS) {
+    if (!entry || entry.supersededByServer) continue;
+    if (entry.mainFrameCommittedAt > 0 && now - entry.mainFrameCommittedAt > PENDING_MAIN_DOC_GRACE_MS) {
       continue;
     }
-    if (entry.committedAt === 0 && now - entry.createdAt > PENDING_UNCOMMITTED_TTL_MS) {
+    if (entry.firstTriggeredAt > 0 && now - entry.firstTriggeredAt > PENDING_BATCH_WINDOW_MS) {
+      continue;
+    }
+    if (entry.firstTriggeredAt === 0 && entry.mainFrameCommittedAt === 0 && now - entry.createdAt > PENDING_UNCOMMITTED_TTL_MS) {
       continue;
     }
     kept.push(entry);
@@ -828,7 +894,7 @@ function hasActivePendingForCookie(queue, reqHost, name) {
   if (!queue || queue.length === 0) return false;
   for (let i = 0; i < queue.length; i++) {
     const entry = queue[i];
-    if (!entry) continue;
+    if (!entry || entry.supersededByServer) continue;
     if (entry.action === "set" && entry.cookie && entry.cookie.name === name) {
       if (cookieMatchesRequestDomain(entry.cookie, reqHost)) return true;
     } else if (entry.action === "clear") {
@@ -897,15 +963,22 @@ function handleBeforeSendHeaders(details) {
     if (queue && queue.length > 0) {
       for (let i = 0; i < queue.length; i++) {
         const entry = queue[i];
+        if (!entry || entry.supersededByServer) continue;
         if (entry.action === "set" && entry.cookie) {
           const c = entry.cookie;
           if (c.secure && !urlInfo.isHttps) continue;
           if (!cookieMatchesRequestDomain(c, urlInfo.host)) continue;
           if (!cookiePathMatches(c.path, urlInfo.path)) continue;
           cookiePairs.set(c.name, c.value);
+          if (!entry.firstTriggeredAt) {
+            entry.firstTriggeredAt = now;
+          }
           modified = true;
         } else if (entry.action === "clear") {
           if (entry.targetDomain && !cookieDomainMatches(urlInfo.host, entry.targetDomain)) continue;
+          if (!entry.firstTriggeredAt) {
+            entry.firstTriggeredAt = now;
+          }
           if (entry.cookieName) {
             if (cookiePairs.delete(entry.cookieName)) modified = true;
           } else if (cookiePairs.size > 0) {
@@ -972,50 +1045,88 @@ function handleHeadersReceived(details) {
 
     if (!queue || queue.length === 0) return {};
 
-    const injectedHeaders = [];
-    for (let i = 0; i < queue.length; i++) {
-      const entry = queue[i];
-      if (entry.action === "set" && entry.cookie) {
-        const c = entry.cookie;
-        if (c.secure && !urlInfo.isHttps) continue;
-        if (!cookieMatchesRequestDomain(c, urlInfo.host)) continue;
-        if (entry.committedAt > 0 && serverSetNames.has(c.name)) continue;
-        injectedHeaders.push({
-          name: "Set-Cookie",
-          value: buildSetCookieHeader(c, urlInfo.host)
-        });
-        if (entry.committedAt === 0) {
-          entry.committedAt = now;
-        }
-      } else if (entry.action === "clear") {
-        if (entry.targetDomain && !cookieDomainMatches(urlInfo.host, entry.targetDomain)) continue;
-        const names = Array.isArray(entry.namesToClear) && entry.namesToClear.length > 0
-          ? entry.namesToClear
-          : (entry.cookieName ? [entry.cookieName] : []);
-        const domCandidates = new Set([""]);
-        if (entry.targetDomain) {
-          domCandidates.add(entry.targetDomain);
-          domCandidates.add("." + entry.targetDomain);
-        }
-        domCandidates.add(urlInfo.host);
-        domCandidates.add("." + urlInfo.host);
-        for (const cname of names) {
-          if (!cname) continue;
-          for (const dom of domCandidates) {
-            const domAttr = dom ? "; Domain=" + dom : "";
-            const secAttr = urlInfo.isHttps ? "; Secure" : "";
-            injectedHeaders.push({
-              name: "Set-Cookie",
-              value: cname + "=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT" + domAttr + secAttr
-            });
+    // Respect server-rotated Set-Cookie immediately so old imported values never overwrite renewed tokens
+    if (serverSetNames.size > 0) {
+      for (let i = 0; i < queue.length; i++) {
+        const entry = queue[i];
+        if (entry && entry.action === "set" && entry.cookie && serverSetNames.has(entry.cookie.name)) {
+          if (cookieMatchesRequestDomain(entry.cookie, urlInfo.host)) {
+            entry.supersededByServer = true;
           }
-        }
-        if (entry.committedAt === 0) {
-          entry.committedAt = now;
         }
       }
     }
 
+    const statusCode = typeof details.statusCode === "number" ? details.statusCode : 200;
+    if (statusCode === 304) {
+      prunePendingInjections(contextId, now);
+      return {};
+    }
+    const isMainFrame = !details.type || details.type === "main_frame";
+
+    const injectedHeaders = [];
+    for (let i = 0; i < queue.length; i++) {
+      const entry = queue[i];
+      if (!entry || entry.supersededByServer) continue;
+      if (entry.action === "set" && entry.cookie) {
+        const c = entry.cookie;
+        if (c.secure && !urlInfo.isHttps) continue;
+        if (!cookieMatchesRequestDomain(c, urlInfo.host)) continue;
+        if (serverSetNames.has(c.name)) {
+          entry.supersededByServer = true;
+          continue;
+        }
+        if (!entry.committedHosts) entry.committedHosts = new Set();
+        if (!entry.committedHosts.has(urlInfo.host)) {
+          injectedHeaders.push({
+            name: "Set-Cookie",
+            value: buildSetCookieHeader(c, urlInfo.host)
+          });
+          entry.committedHosts.add(urlInfo.host);
+        }
+        if (!entry.firstTriggeredAt) {
+          entry.firstTriggeredAt = now;
+        }
+        if (isMainFrame && entry.mainFrameCommittedAt === 0) {
+          entry.mainFrameCommittedAt = now;
+        }
+      } else if (entry.action === "clear") {
+        if (entry.targetDomain && !cookieDomainMatches(urlInfo.host, entry.targetDomain)) continue;
+        if (!entry.committedHosts) entry.committedHosts = new Set();
+        if (!entry.committedHosts.has(urlInfo.host)) {
+          const names = Array.isArray(entry.namesToClear) && entry.namesToClear.length > 0
+            ? entry.namesToClear
+            : (entry.cookieName ? [entry.cookieName] : []);
+          const domCandidates = new Set([""]);
+          if (entry.targetDomain) {
+            domCandidates.add(entry.targetDomain);
+            domCandidates.add("." + entry.targetDomain);
+          }
+          domCandidates.add(urlInfo.host);
+          domCandidates.add("." + urlInfo.host);
+          for (const cname of names) {
+            if (!cname) continue;
+            for (const dom of domCandidates) {
+              const domAttr = dom ? "; Domain=" + dom : "";
+              const secAttr = urlInfo.isHttps ? "; Secure" : "";
+              injectedHeaders.push({
+                name: "Set-Cookie",
+                value: cname + "=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT" + domAttr + secAttr
+              });
+            }
+          }
+          entry.committedHosts.add(urlInfo.host);
+        }
+        if (!entry.firstTriggeredAt) {
+          entry.firstTriggeredAt = now;
+        }
+        if (isMainFrame && entry.mainFrameCommittedAt === 0) {
+          entry.mainFrameCommittedAt = now;
+        }
+      }
+    }
+
+    prunePendingInjections(contextId, now);
     if (injectedHeaders.length === 0) return {};
 
     // Place injected Set-Cookie before server Set-Cookie headers so any fresh server rotation wins
@@ -1057,7 +1168,10 @@ function enqueuePendingSetCookies(contextId, normalizedCookies) {
       action: "set",
       cookie: c,
       createdAt: now,
-      committedAt: 0
+      firstTriggeredAt: 0,
+      mainFrameCommittedAt: 0,
+      committedHosts: new Set(),
+      supersededByServer: false
     });
   }
   pendingInjections[contextId] = filtered;
@@ -1080,7 +1194,10 @@ function enqueuePendingClearCookies(contextId, targetDomain, namesToClear) {
     targetDomain: cleanTarget,
     namesToClear: Array.isArray(namesToClear) ? namesToClear.slice() : [],
     createdAt: now,
-    committedAt: 0
+    firstTriggeredAt: 0,
+    mainFrameCommittedAt: 0,
+    committedHosts: new Set(),
+    supersededByServer: false
   });
   pendingInjections[contextId] = filtered;
 }
@@ -1154,7 +1271,7 @@ async function handleCookiesImport(msg) {
     await storageLoadedPromise;
     const normalized = [];
     for (const item of rawCookies) {
-      const norm = normalizeCookieItem(item, fallbackDomain, fallbackUrl);
+      const norm = normalizeCookieItem(item, fallbackDomain, fallbackUrl, { fromImport: true });
       if (norm && (norm.hostKey || (fallbackUrl && (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))))) {
         normalized.push(norm);
       }
@@ -1173,6 +1290,7 @@ async function handleCookiesImport(msg) {
     const storeId = resolveCookieStoreId(contextId);
     let apiImportedCount = 0;
     let apiFailed = false;
+    const failedCookies = [];
 
     if (storeId && isCookieStoreIdApiSupported(storeId) && browser.cookies && browser.cookies.set) {
       for (const norm of normalized) {
@@ -1183,6 +1301,7 @@ async function handleCookiesImport(msg) {
           targetUrl = scheme + cleanHost + (norm.path || "/");
         }
         if (!targetUrl || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
+          failedCookies.push(norm);
           continue;
         }
         const details = {
@@ -1205,10 +1324,14 @@ async function handleCookiesImport(msg) {
         }
         try {
           const setRes = await browser.cookies.set(details);
-          if (setRes) apiImportedCount++;
+          if (setRes) {
+            apiImportedCount++;
+          } else {
+            failedCookies.push(norm);
+          }
         } catch (apiErr) {
           apiFailed = true;
-          break;
+          failedCookies.push(norm);
         }
       }
     } else {
@@ -1221,7 +1344,7 @@ async function handleCookiesImport(msg) {
     }
     persistObservedCookiesImmediate();
 
-    if (!apiFailed && apiImportedCount > 0) {
+    if (!apiFailed && failedCookies.length === 0 && apiImportedCount === normalized.length) {
       return {
         type: "cookieResult",
         reqId,
@@ -1231,8 +1354,9 @@ async function handleCookiesImport(msg) {
       };
     }
 
-    // Dual-channel native HTTP injection fallback (bypasses GeckoView "Invalid cookie store id")
-    enqueuePendingSetCookies(contextId, normalized);
+    // Dual-channel native HTTP injection fallback (handles GeckoView custom storeId or partial browser.cookies.set failures)
+    const fallbackBatch = failedCookies.length > 0 ? failedCookies : normalized;
+    enqueuePendingSetCookies(contextId, fallbackBatch);
     return {
       type: "cookieResult",
       reqId,

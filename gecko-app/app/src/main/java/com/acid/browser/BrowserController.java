@@ -171,6 +171,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public volatile boolean geckoCanGoBack = false;
         public volatile boolean geckoCanGoForward = false;
         public volatile boolean geckoIsSecure = false;
+        public volatile boolean geckoNeedsRevive = false;
+        public volatile boolean geckoFirstPaintDone = false;
+        public volatile boolean geckoReviving = false;
+        public volatile GeckoSession.SessionState geckoSessionState = null;
 
         public boolean isGoogleAuthCompatActive() {
             String m = activeGoogleAuthMode;
@@ -247,6 +251,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private VeilGeckoExtensionManager mGeckoExtManager = null;
     private VeilGeckoPromptHelper mGeckoPromptHelper = null;
     private volatile boolean mGeckoFullscreen = false;
+    private volatile boolean mPausedWhileGeckoVisible = false;
+    private volatile boolean mInBackground = false;
     private BrowserDataStore mDataStore = null;
     private VeilContainerManager mContainerManager = null;
     private VeilProxyManager mProxyManager = null;
@@ -477,6 +483,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             mGeckoRuntime.syncProxyRoutesAsync(mContainerManager, mSubscriptionManager, mMihomoEngine, null);
             if (mWebViewContainer != null) {
                 mGeckoView = new GeckoView(mContext);
+                mGeckoView.coverUntilFirstPaint(AcidTheme.bg(mDarkMode));
                 mGeckoView.setVisibility(View.GONE);
                 mWebViewContainer.addView(mGeckoView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -1179,6 +1186,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             public void onSecurityChange(GeckoSession s, SecurityInformation securityInfo) {
                 tab.geckoIsSecure = securityInfo != null && securityInfo.isSecure;
             }
+
+            @Override
+            public void onSessionStateChange(GeckoSession s, GeckoSession.SessionState sessionState) {
+                if (sessionState != null) {
+                    tab.geckoSessionState = sessionState;
+                }
+            }
         });
 
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
@@ -1287,6 +1301,22 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             @Override
             public void onCloseRequest(GeckoSession s) {
                 closeTab(tab.id);
+            }
+
+            @Override
+            public void onKill(GeckoSession s) {
+                handleGeckoProcessTerminated(tab, s, false);
+            }
+
+            @Override
+            public void onCrash(GeckoSession s) {
+                handleGeckoProcessTerminated(tab, s, true);
+            }
+
+            @Override
+            public void onFirstContentfulPaint(GeckoSession s) {
+                tab.geckoFirstPaintDone = true;
+                tab.geckoNeedsRevive = false;
             }
 
             @Override
@@ -1405,6 +1435,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         if (mGeckoView != null) {
             if (active.usingGecko && active.geckoSession != null) {
+                mGeckoView.coverUntilFirstPaint(AcidTheme.bg(mDarkMode));
                 if (mGeckoView.getSession() != active.geckoSession) {
                     mGeckoView.releaseSession();
                     mGeckoView.setSession(active.geckoSession);
@@ -2428,6 +2459,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 mProxyManager.syncMetadataForGeckoContainer(targetContainer, mTabs, localPort);
             }
             ensureTabLoaded(activeTarget);
+            if (activeTarget.usingGecko && !activeTarget.pendingLazyLoad
+                && (activeTarget.geckoNeedsRevive
+                    || activeTarget.geckoSession == null
+                    || !activeTarget.geckoSession.isOpen())) {
+                reviveGeckoTabSession(activeTarget, true);
+            }
             if (onProxyReady != null) onProxyReady.run();
         } else if (mProxyManager != null && targetContainer != null) {
             mProxyManager.applyForContainer(targetContainer, mContainerManager, mTabs, new Runnable() {
@@ -2548,8 +2585,34 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     public void reloadActiveTab() {
         TabSession tab = mActiveTab;
         if (tab == null) return;
-        if (tab.usingGecko && tab.geckoSession != null) {
-            tab.geckoSession.reload();
+        if (tab.pendingLazyLoad) {
+            ensureTabLoaded(tab);
+            return;
+        }
+        if (tab.usingGecko) {
+            if (tab.geckoNeedsRevive || tab.geckoSession == null || !tab.geckoSession.isOpen()) {
+                reviveGeckoTabSession(tab, false);
+            } else {
+                tab.geckoSession.reload();
+            }
+        } else if (tab.webView != null) {
+            tab.webView.reload();
+        }
+    }
+
+    public void reloadActiveTabBypassCache() {
+        TabSession tab = mActiveTab;
+        if (tab == null) return;
+        if (tab.pendingLazyLoad) {
+            ensureTabLoaded(tab);
+            return;
+        }
+        if (tab.usingGecko) {
+            if (tab.geckoNeedsRevive || tab.geckoSession == null || !tab.geckoSession.isOpen()) {
+                reviveGeckoTabSession(tab, false);
+            } else {
+                tab.geckoSession.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE);
+            }
         } else if (tab.webView != null) {
             tab.webView.reload();
         }
@@ -5528,6 +5591,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         if (mGeckoRuntime != null) {
             mGeckoRuntime.applyPreferredColorScheme(dark);
         }
+        if (mGeckoView != null) {
+            mGeckoView.coverUntilFirstPaint(AcidTheme.bg(dark));
+        }
         for (TabSession t : mTabs) {
             applyDarkModeToSettings(t.webView, dark);
             if (!t.pendingLazyLoad) {
@@ -5689,11 +5755,93 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return false;
     }
 
+    private void handleGeckoProcessTerminated(final TabSession tab, final GeckoSession session, final boolean isCrash) {
+        if (tab == null) return;
+        if (tab.geckoSession != null && session != null && tab.geckoSession != session) {
+            return;
+        }
+        tab.geckoNeedsRevive = true;
+        tab.geckoFirstPaintDone = false;
+        Log.w(TAG, "Gecko content process terminated (crash=" + isCrash + ") for tab=" + tab.id);
+        if (tab == mActiveTab && !mInBackground && !tab.pendingLazyLoad) {
+            reviveGeckoTabSession(tab, true);
+        }
+    }
+
+    private void reviveGeckoTabSession(final TabSession tab, final boolean showToast) {
+        if (tab == null || !tab.usingGecko || mGeckoRuntime == null || tab.geckoReviving) {
+            return;
+        }
+        tab.geckoReviving = true;
+        tab.geckoNeedsRevive = false;
+        tab.geckoFirstPaintDone = false;
+
+        final GeckoSession oldSession = tab.geckoSession;
+        if (oldSession != null) {
+            if (mGeckoView != null && mGeckoView.getSession() == oldSession) {
+                try {
+                    mGeckoView.releaseSession();
+                } catch (Throwable ignored) {}
+            }
+            if (mGeckoExtManager != null) {
+                try {
+                    mGeckoExtManager.setTabActive(oldSession, false);
+                } catch (Throwable ignored) {}
+            }
+            try {
+                oldSession.close();
+            } catch (Throwable ignored) {}
+            tab.geckoSession = null;
+        }
+
+        if (mGeckoView != null && tab == mActiveTab) {
+            mGeckoView.coverUntilFirstPaint(AcidTheme.bg(mDarkMode));
+        }
+
+        final GeckoSession.SessionState savedState = tab.geckoSessionState;
+        final String targetUrl = tab.url;
+        openGeckoTabSession(tab, new Runnable() {
+            @Override
+            public void run() {
+                tab.geckoReviving = false;
+                if (tab == mActiveTab) {
+                    syncActiveRenderSurface();
+                }
+                if (tab.geckoSession != null) {
+                    if (savedState != null && !savedState.isEmpty()) {
+                        try {
+                            tab.geckoSession.restoreState(savedState);
+                            return;
+                        } catch (Throwable ignored) {}
+                    }
+                    if (isRealWebPageUrl(targetUrl)) {
+                        try {
+                            tab.geckoSession.loadUri(targetUrl);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        });
+
+        if (showToast && mContext != null && tab == mActiveTab && !mInBackground) {
+            AcidFeedback.info(mContext, AcidLocale.tr("后台页面被系统回收已自动恢复"));
+        }
+    }
+
+    public void onStart() {
+        mInBackground = false;
+    }
+
+    public void onStop() {
+        mInBackground = true;
+    }
+
     /**
      * Resumes the active WebView timers and rendering pipeline upon app returning to foreground,
      * and silently revives the resident multi-container Mihomo core if Android reclaimed it.
      */
     public void onResume() {
+        mInBackground = false;
         if (mGeckoRuntime != null
             && mMihomoEngine != null
             && !mMihomoEngine.isMultiContainerAlive()
@@ -5701,11 +5849,49 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             syncGeckoProxyRoutesAsync(null);
         }
         if (mActiveTab != null) {
-            if (mActiveTab.usingGecko && mActiveTab.geckoSession != null) {
-                try {
-                    mActiveTab.geckoSession.setActive(true);
-                } catch (Throwable ignored) {}
+            if (mActiveTab.usingGecko) {
+                if (!mActiveTab.pendingLazyLoad
+                    && (mActiveTab.geckoNeedsRevive
+                        || mActiveTab.geckoSession == null
+                        || !mActiveTab.geckoSession.isOpen())) {
+                    mPausedWhileGeckoVisible = false;
+                    reviveGeckoTabSession(mActiveTab, true);
+                } else if (mActiveTab.geckoSession != null) {
+                    try {
+                        mActiveTab.geckoSession.setActive(true);
+                    } catch (Throwable ignored) {}
+                    if (mPausedWhileGeckoVisible && mGeckoView != null) {
+                        mPausedWhileGeckoVisible = false;
+                        final TabSession resumeTab = mActiveTab;
+                        mGeckoView.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (mInBackground || resumeTab != mActiveTab || !resumeTab.usingGecko || mGeckoView == null) {
+                                    return;
+                                }
+                                if (resumeTab.geckoNeedsRevive
+                                    || resumeTab.geckoSession == null
+                                    || !resumeTab.geckoSession.isOpen()) {
+                                    reviveGeckoTabSession(resumeTab, true);
+                                    return;
+                                }
+                                try {
+                                    mGeckoView.coverUntilFirstPaint(AcidTheme.bg(mDarkMode));
+                                    if (mGeckoView.getSession() == resumeTab.geckoSession) {
+                                        mGeckoView.releaseSession();
+                                    }
+                                    mGeckoView.setSession(resumeTab.geckoSession);
+                                    mGeckoView.setVisibility(View.VISIBLE);
+                                    mGeckoView.bringToFront();
+                                    mGeckoView.requestLayout();
+                                    mGeckoView.invalidate();
+                                } catch (Throwable ignored) {}
+                            }
+                        });
+                    }
+                }
             } else if (mActiveTab.webView != null) {
+                mPausedWhileGeckoVisible = false;
                 try {
                     mActiveTab.webView.onResume();
                     mActiveTab.webView.resumeTimers();
@@ -5718,17 +5904,30 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
      * Pauses active WebView execution when app transitions to background.
      */
     public void onPause() {
+        mInBackground = true;
         flushTabSessionNow();
+        if (mGeckoPinchZoom != null) {
+            mGeckoPinchZoom.hideIndicatorImmediately();
+        }
+        if (mActiveTab != null && mActiveTab.pinchZoom != null) {
+            mActiveTab.pinchZoom.hideIndicatorImmediately();
+        }
         if (mActiveTab != null) {
             if (mActiveTab.usingGecko && mActiveTab.geckoSession != null) {
+                mPausedWhileGeckoVisible = (mGeckoView != null && mGeckoView.getVisibility() == View.VISIBLE);
                 try {
                     mActiveTab.geckoSession.setActive(false);
                 } catch (Throwable ignored) {}
-            } else if (mActiveTab.webView != null) {
-                try {
-                    mActiveTab.webView.onPause();
-                } catch (Exception ignored) {}
+            } else {
+                mPausedWhileGeckoVisible = false;
+                if (mActiveTab.webView != null) {
+                    try {
+                        mActiveTab.webView.onPause();
+                    } catch (Exception ignored) {}
+                }
             }
+        } else {
+            mPausedWhileGeckoVisible = false;
         }
         if (mContext != null) {
             try {

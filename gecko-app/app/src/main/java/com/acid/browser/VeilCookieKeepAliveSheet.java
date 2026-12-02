@@ -1050,7 +1050,7 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
         BrowserController.TabSession active = mController.getActiveTab();
         if (active != null && normCid.equals(active.containerId)) {
             if (!isBlankOrHomeTab(active)) {
-                mController.reloadActiveTab();
+                mController.reloadActiveTabBypassCache();
             } else if (fallbackNavUrl != null && !fallbackNavUrl.trim().isEmpty()) {
                 mController.loadUrl(fallbackNavUrl);
             }
@@ -1062,7 +1062,7 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
                 if (t != null && normCid.equals(t.containerId)) {
                     mController.switchToTab(t.id);
                     if (!isBlankOrHomeTab(t)) {
-                        mController.reloadActiveTab();
+                        mController.reloadActiveTabBypassCache();
                     } else if (fallbackNavUrl != null && !fallbackNavUrl.trim().isEmpty()) {
                         mController.loadUrl(fallbackNavUrl);
                     }
@@ -1081,7 +1081,7 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
         if (tab != null
             && VeilContainerManager.normalizeContainerId(containerId).equals(tab.containerId)
             && !resolveCurrentPageUrl().isEmpty()) {
-            mController.reloadActiveTab();
+            mController.reloadActiveTabBypassCache();
         }
     }
 

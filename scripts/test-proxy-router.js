@@ -238,10 +238,173 @@ async function main() {
   // 10. GeckoView 161 "Invalid cookie store id: firefox-container-veil_c2" full dual-channel test suite
   await runGeckoView161CustomContainerCookieSuite();
 
+  // 10.8 Real hark.com cross-subdomain legacy WebView JSON import & server rotation suite
+  await runHarkCrossSubdomainSuite();
+
   // 11. Reflow pinch-zoom persistence, tab broadcast & veil_get_zoom first-paint query suite
   await runReflowZoomSuite();
 
   console.log('ALL_PROXY_ROUTER_TESTS_PASSED');
+}
+
+async function runHarkCrossSubdomainSuite() {
+  const invalidStoreCookieApi = {
+    async getAll({ storeId }) {
+      throw new Error(`Invalid cookie store id: "${storeId}"`);
+    },
+    async set(details) {
+      throw new Error(`Invalid cookie store id: "${details.storeId}"`);
+    },
+    async remove(details) {
+      throw new Error(`Invalid cookie store id: "${details.storeId}"`);
+    },
+  };
+
+  const h = createHarness({ cookiesApi: invalidStoreCookieApi });
+  await new Promise((r) => setTimeout(r, 20));
+
+  await h.emitPortMessage({ type: 'expectContext', contextId: 'veil_c2', seq: 31 });
+  h.emitTabCreated({ id: 301, cookieStoreId: 'firefox-container-veil_c2', url: 'https://hark.com/' });
+
+  // 10.8.1 Direct normalizeCookieItem verification for legacy WebView JSON + __Host-csrf
+  const normSession = h.hooks.exports.normalizeCookieItem(
+    { name: '__Secure-hark.session_token', value: 'tok_abc', domain: 'hark.com', secure: false },
+    'hark.com',
+    'https://hark.com/',
+    { fromImport: true }
+  );
+  assert.strictEqual(normSession.hostOnly, false);
+  assert.strictEqual(normSession.domain, '.hark.com');
+  assert.strictEqual(normSession.domainAttr, '.hark.com');
+  assert.strictEqual(normSession.secure, true);
+  assert.strictEqual(normSession.sameSite, 'lax');
+
+  const normHost = h.hooks.exports.normalizeCookieItem(
+    { name: '__Host-csrf', value: 'csrf_xyz', domain: '.hark.com', path: '/sub', secure: false },
+    'hark.com',
+    'https://hark.com/',
+    { fromImport: true }
+  );
+  assert.strictEqual(normHost.hostOnly, true);
+  assert.strictEqual(normHost.domain, 'hark.com');
+  assert.strictEqual(normHost.domainAttr, '');
+  assert.strictEqual(normHost.path, '/');
+  assert.strictEqual(normHost.secure, true);
+
+  // 10.8.2 Import into firefox-container-veil_c2 via cookies_import
+  await h.emitPortMessage({
+    type: 'cookies_import',
+    reqId: 'hark-imp-1',
+    contextId: 'veil_c2',
+    url: 'https://hark.com/',
+    domain: 'hark.com',
+    cookies: [
+      { name: '__Secure-hark.session_token', value: 'tok_abc', domain: 'hark.com', secure: false },
+      { name: '__Host-csrf', value: 'csrf_xyz', domain: 'hark.com', secure: false },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const impAck = h.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'hark-imp-1');
+  assert.ok(impAck && impAck.ok && impAck.count === 2);
+
+  // 10.8.3 304 response on main doc must NOT prematurely consume pending batch
+  const res304 = h.emitHeadersReceived({
+    tabId: 301,
+    cookieStoreId: 'firefox-container-veil_c2',
+    url: 'https://hark.com/',
+    type: 'main_frame',
+    statusCode: 304,
+    responseHeaders: [],
+  });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(res304)), {});
+
+  // 10.8.4 onBeforeSendHeaders injects Cookie on hark.com, api.hark.com, AND app.hark.com
+  for (const targetUrl of [
+    'https://hark.com/',
+    'https://api.hark.com/api/auth/get-session',
+    'https://app.hark.com/chat',
+  ]) {
+    const req = h.emitBeforeSendHeaders({
+      tabId: 301,
+      cookieStoreId: 'firefox-container-veil_c2',
+      url: targetUrl,
+      requestHeaders: [{ name: 'User-Agent', value: 'VeilGecko/161' }],
+    });
+    assert.ok(req && Array.isArray(req.requestHeaders), `Expected requestHeaders for ${targetUrl}`);
+    const ck = req.requestHeaders.find((x) => x.name.toLowerCase() === 'cookie');
+    assert.ok(
+      ck && ck.value.includes('__Secure-hark.session_token=tok_abc'),
+      `Expected __Secure-hark.session_token=tok_abc on ${targetUrl}, got ${ck && ck.value}`
+    );
+    if (targetUrl === 'https://hark.com/') {
+      assert.ok(ck.value.includes('__Host-csrf=csrf_xyz'), 'Expected __Host-csrf on hark.com');
+    } else {
+      assert.ok(!ck.value.includes('__Host-csrf='), `__Host-csrf must stay hostOnly, not sent to ${targetUrl}`);
+    }
+  }
+
+  // 10.8.5 onHeadersReceived emits Set-Cookie with Domain=.hark.com; Secure on main_frame 200
+  const respMain = h.emitHeadersReceived({
+    tabId: 301,
+    cookieStoreId: 'firefox-container-veil_c2',
+    url: 'https://hark.com/',
+    type: 'main_frame',
+    statusCode: 200,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+  });
+  assert.ok(respMain && Array.isArray(respMain.responseHeaders));
+  const scSession = respMain.responseHeaders.find(
+    (x) => x.name === 'Set-Cookie' && x.value.includes('__Secure-hark.session_token=tok_abc')
+  );
+  assert.ok(scSession, 'Expected Set-Cookie for __Secure-hark.session_token');
+  assert.ok(scSession.value.includes('Domain=.hark.com'), `Expected Domain=.hark.com in ${scSession.value}`);
+  assert.ok(scSession.value.includes('Secure'), `Expected Secure in ${scSession.value}`);
+
+  const scHost = respMain.responseHeaders.find(
+    (x) => x.name === 'Set-Cookie' && x.value.includes('__Host-csrf=csrf_xyz')
+  );
+  assert.ok(scHost && !/Domain=/i.test(scHost.value), '__Host-csrf must not emit Domain=');
+
+  // 10.8.6 Subsequent concurrent XHR on api.hark.com still receives Cookie within 3000ms main_frame grace window
+  const xhrBefore = h.emitBeforeSendHeaders({
+    tabId: 301,
+    cookieStoreId: 'firefox-container-veil_c2',
+    url: 'https://api.hark.com/api/auth/get-session',
+    requestHeaders: [],
+  });
+  assert.ok(
+    xhrBefore && xhrBefore.requestHeaders.some((x) => x.name === 'Cookie' && x.value.includes('tok_abc')),
+    'Expected XHR on api.hark.com to keep receiving Cookie after main_frame 200'
+  );
+
+  // 10.8.7 When server rotates token with its own Set-Cookie, old imported value never overwrites it
+  const rotatedResp = h.emitHeadersReceived({
+    tabId: 301,
+    cookieStoreId: 'firefox-container-veil_c2',
+    url: 'https://api.hark.com/api/auth/get-session',
+    type: 'xmlhttprequest',
+    statusCode: 200,
+    responseHeaders: [
+      { name: 'Set-Cookie', value: '__Secure-hark.session_token=tok_renewed; Path=/; Domain=.hark.com; Secure; HttpOnly' },
+    ],
+  });
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(rotatedResp)),
+    {},
+    'Server-rotated Set-Cookie must not be overridden by old pending injection'
+  );
+
+  const afterRotateReq = h.emitBeforeSendHeaders({
+    tabId: 301,
+    cookieStoreId: 'firefox-container-veil_c2',
+    url: 'https://app.hark.com/chat',
+    requestHeaders: [{ name: 'Cookie', value: '__Secure-hark.session_token=tok_renewed' }],
+  });
+  assert.deepStrictEqual(
+    JSON.parse(JSON.stringify(afterRotateReq)),
+    {},
+    'After server token rotation, old imported value must not override Cookie header'
+  );
 }
 
 async function runGeckoView161CustomContainerCookieSuite() {

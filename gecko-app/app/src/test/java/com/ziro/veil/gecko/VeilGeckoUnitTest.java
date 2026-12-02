@@ -519,8 +519,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20010, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.9", BuildInfo.VERSION_NAME);
+    assertEquals(20011, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.10", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -917,6 +917,19 @@ public class VeilGeckoUnitTest {
     File runtimeFile = resolveGeckoAppFile("src/main/java/com/ziro/veil/gecko/VeilGeckoRuntime.java");
     String runtimeSrc = new String(Files.readAllBytes(runtimeFile.toPath()), StandardCharsets.UTF_8);
     assertTrue(runtimeSrc.contains("public void applyPageReflowZoom("));
+
+    // Verify GeckoView lifecycle & black-screen recovery guards + cache-bypass reload
+    assertTrue(ctrlSrc.contains("onKill("));
+    assertTrue(ctrlSrc.contains("onCrash("));
+    assertTrue(ctrlSrc.contains("onFirstContentfulPaint("));
+    assertTrue(ctrlSrc.contains("coverUntilFirstPaint("));
+    assertTrue(ctrlSrc.contains("LOAD_FLAGS_BYPASS_CACHE"));
+    assertTrue(ctrlSrc.contains("reloadActiveTabBypassCache("));
+
+    File pinchFile = resolveGeckoAppFile("src/main/java/com/acid/browser/VeilPinchZoom.java");
+    String pinchSrc = new String(Files.readAllBytes(pinchFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(pinchSrc.contains("hideIndicatorImmediately("));
+    assertTrue(pinchSrc.contains("Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL"));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

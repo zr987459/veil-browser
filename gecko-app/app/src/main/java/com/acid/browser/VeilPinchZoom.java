@@ -503,12 +503,17 @@ public final class VeilPinchZoom {
         }
     }
 
-    public void hideIndicatorNow() {
+    public void hideIndicatorImmediately() {
         mHandler.removeCallbacks(mHideIndicatorRunnable);
         if (mIndicator != null) {
             mIndicator.animate().cancel();
+            mIndicator.setAlpha(0f);
             mIndicator.setVisibility(View.GONE);
         }
+    }
+
+    public void hideIndicatorNow() {
+        hideIndicatorImmediately();
     }
 
     public void detach() {
@@ -670,10 +675,9 @@ public final class VeilPinchZoom {
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.END
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
             );
-            lp.topMargin = AcidTheme.dp(hostActivity, 58);
-            lp.rightMargin = AcidTheme.dp(hostActivity, 14);
+            lp.bottomMargin = AcidTheme.dp(hostActivity, 88);
             ((ViewGroup) content).addView(mIndicator, lp);
         }
 
