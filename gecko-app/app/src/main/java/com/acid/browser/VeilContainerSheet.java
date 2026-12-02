@@ -90,7 +90,9 @@ public class VeilContainerSheet extends AcidBottomSheetView {
 
                 final VeilContainerManager mgr = mController.getContainerManager();
                 final VeilProxyManager proxyMgr = mController.getProxyManager();
+                final VeilGeckoRuntime geckoRuntime = mController.getGeckoRuntime();
                 final VeilContainerManager.Container activeC = mController.getActiveContainer();
+                final boolean geckoMode = geckoRuntime != null || (proxyMgr != null && proxyMgr.isGeckoBypassMode());
 
                 // 1. Current Container & Proxy Status Capsule
                 int activeColor = parseColorSafe(activeC != null ? activeC.color : null, accentColor);
@@ -119,12 +121,32 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                 ));
 
+                String geckoErr = (geckoRuntime != null && activeC != null)
+                    ? geckoRuntime.getContainerProxyError(activeC.id)
+                    : "";
+                String mgrErr = proxyMgr != null ? proxyMgr.getLastError() : "";
+                String combinedErr = !geckoErr.isEmpty() ? geckoErr : mgrErr;
+
+                int activeLocalPort = 0;
+                if (geckoRuntime != null && activeC != null) {
+                    activeLocalPort = geckoRuntime.getResolvedLocalMixedPort(activeC.id);
+                }
+                if (activeLocalPort <= 0 && proxyMgr != null) {
+                    activeLocalPort = proxyMgr.getActiveLocalPort();
+                }
+
+                boolean hasActiveProxy = (proxyMgr != null && !proxyMgr.isDirect())
+                    || (geckoMode && activeC != null && activeC.hasProxy() && combinedErr.isEmpty());
+
                 String proxyBadgeText;
                 int proxyBadgeColor;
                 if (proxyMgr != null && proxyMgr.isSwitching()) {
                     proxyBadgeText = AcidLocale.tr("切换中...");
                     proxyBadgeColor = AcidTheme.COLOR_AMBER;
-                } else if (proxyMgr != null && !proxyMgr.isDirect()) {
+                } else if (!combinedErr.isEmpty() && activeC != null && activeC.hasProxy()) {
+                    proxyBadgeText = AcidLocale.tr("代理异常");
+                    proxyBadgeColor = AcidTheme.COLOR_RED;
+                } else if (hasActiveProxy) {
                     proxyBadgeText = AcidLocale.tr("代理已激活");
                     proxyBadgeColor = accentColor;
                 } else {
@@ -136,9 +158,17 @@ public class VeilContainerSheet extends AcidBottomSheetView {
 
                 TextView tvProxyLine = new TextView(ctx);
                 String proxyLine;
-                if (proxyMgr != null && !proxyMgr.isDirect()) {
-                    proxyLine = proxyMgr.getActiveMaskedDisplay()
-                        + " (127.0.0.1:" + proxyMgr.getActiveLocalPort() + ")";
+                if (hasActiveProxy) {
+                    String masked = (proxyMgr != null && !proxyMgr.getActiveMaskedDisplay().isEmpty())
+                        ? proxyMgr.getActiveMaskedDisplay()
+                        : (activeC != null ? activeC.maskedProxyDisplay() : "");
+                    if (activeLocalPort > 0) {
+                        proxyLine = masked + " (127.0.0.1:" + activeLocalPort + ")";
+                    } else if (geckoMode) {
+                        proxyLine = masked + AcidLocale.tr(" (Gecko 隔离隧道)");
+                    } else {
+                        proxyLine = masked;
+                    }
                 } else if (activeC != null && activeC.hasProxy()) {
                     proxyLine = activeC.maskedProxyDisplay();
                 } else {
@@ -150,16 +180,16 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                 tvProxyLine.setPadding(0, AcidTheme.dp(ctx, 6), 0, 0);
                 heroCard.addView(tvProxyLine);
 
-                if (proxyMgr != null && !proxyMgr.getLastError().isEmpty()) {
+                if (!combinedErr.isEmpty()) {
                     TextView tvErr = new TextView(ctx);
-                    tvErr.setText(proxyMgr.getLastError());
+                    tvErr.setText(combinedErr);
                     tvErr.setTextColor(AcidTheme.COLOR_RED);
                     tvErr.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
                     tvErr.setPadding(0, AcidTheme.dp(ctx, 4), 0, 0);
                     heroCard.addView(tvErr);
                 }
 
-                if (!VeilContainerManager.isMultiProfileSupported()) {
+                if (!geckoMode && !VeilContainerManager.isMultiProfileSupported()) {
                     TextView tvWarn = new TextView(ctx);
                     tvWarn.setText(AcidLocale.tr("提示: 当前系统 WebView 不支持多 Profile 存储隔离"));
                     tvWarn.setTextColor(AcidTheme.COLOR_AMBER);
@@ -563,8 +593,21 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                 proxyCard.addView(etProxy);
 
                 if (VeilProxySubscriptionManager.isVeilNodeUri(draftProxy[0])) {
+                    String nodeDisplay = VeilProxySubscriptionManager.resolveMaskedDisplay(draftProxy[0]);
+                    VeilProxySubscriptionManager subMgr = mController.getSubscriptionManager();
+                    if (subMgr != null) {
+                        VeilProxySubscriptionManager.ProxyNode resolved = subMgr.getNode(
+                            VeilProxySubscriptionManager.extractNodeId(draftProxy[0])
+                        );
+                        if (resolved != null) {
+                            String proto = resolved.type.toUpperCase(Locale.ROOT);
+                            if ("HYSTERIA2".equals(proto)) proto = "HY2";
+                            nodeDisplay = resolved.toFriendlyDisplay()
+                                + " · " + proto + " · " + resolved.server + ":" + resolved.port;
+                        }
+                    }
                     TextView tvResolvedNode = new TextView(ctx);
-                    tvResolvedNode.setText(VeilProxySubscriptionManager.resolveMaskedDisplay(draftProxy[0]));
+                    tvResolvedNode.setText(nodeDisplay);
                     tvResolvedNode.setTextColor(accentColor);
                     tvResolvedNode.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
                     tvResolvedNode.setTypeface(Typeface.DEFAULT_BOLD);
@@ -623,6 +666,8 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                                 public void onNodeSelected(VeilProxySubscriptionManager.ProxyNode node) {
                                     if (node == null) return;
                                     draftProxy[0] = node.toVeilNodeUri();
+                                    testResultText[0] = "";
+                                    testResultColor[0] = 0;
                                     if (autoSyncPresetFromNode[0]) {
                                         String presetId = VeilNodeProbeManager.suggestPresetForCountry(
                                             node.countryCode, node.timezone

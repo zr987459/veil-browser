@@ -1621,6 +1621,8 @@ public final class AcidLocale {
         EN_MAP.put("探测失败: ", "Probe failed: ");
         EN_MAP.put("切换中...", "Switching...");
         EN_MAP.put("代理已激活", "Proxy Active");
+        EN_MAP.put("代理异常", "Proxy Error");
+        EN_MAP.put(" (Gecko 隔离隧道)", " (Gecko Isolated Tunnel)");
         EN_MAP.put("直连", "Direct");
         EN_MAP.put("网络出口: 直连 (无上游代理)", "Network: Direct (No upstream proxy)");
         EN_MAP.put("代理: ", "Proxy: ");

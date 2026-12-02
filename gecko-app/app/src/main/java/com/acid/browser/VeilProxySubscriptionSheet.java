@@ -104,6 +104,17 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
         super.show();
     }
 
+    @Override
+    public void dismiss() {
+        boolean wasShowing = isShowing();
+        super.dismiss();
+        if (wasShowing) {
+            mPickerMode = false;
+            mPickerListener = null;
+            mPickerCurrentProxyUri = "";
+        }
+    }
+
     public void detach() {
         if (mController != null && mController.getSubscriptionManager() != null) {
             mController.getSubscriptionManager().removeListener(mSubListener);
@@ -641,9 +652,14 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
         if (node == null) return;
         Context ctx = getContext();
         if (mPickerMode && mPickerListener != null) {
-            OnNodeSelectedListener l = mPickerListener;
-            dismiss();
+            final OnNodeSelectedListener l = mPickerListener;
+            mPickerMode = false;
+            mPickerListener = null;
+            mPickerCurrentProxyUri = "";
             l.onNodeSelected(node);
+            if (!handleBackPressed()) {
+                dismiss();
+            }
             return;
         }
         if (mController == null) return;

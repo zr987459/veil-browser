@@ -6,8 +6,11 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.acid.browser.AcidOverlay;
 import com.acid.browser.BrowserDataStore;
+import com.acid.browser.BuildInfo;
 import com.acid.browser.NetscapeBookmarkCodec;
+import com.acid.browser.OverlayStackManager;
 import com.acid.browser.TabBackNavigationPolicy;
 import com.acid.browser.VeilContainerManager;
 import com.acid.browser.VeilCookieManager;
@@ -499,6 +502,142 @@ public class VeilGeckoUnitTest {
         VeilProxySubscriptionManager.parseSubscriptionContent("sub_fake", yamlWithFake);
     assertEquals(1, filteredYaml.size());
     assertEquals("RealNode", filteredYaml.get(0).name);
+  }
+
+  @Test
+  public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
+    assertEquals(20007, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.6", BuildInfo.VERSION_NAME);
+
+    // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
+    OverlayStackManager stack = new OverlayStackManager();
+    final boolean[] parentShowing = new boolean[] {false};
+    final boolean[] childShowing = new boolean[] {false};
+    final int[] parentShowCount = new int[] {0};
+    AcidOverlay parent =
+        new AcidOverlay() {
+          @Override
+          public boolean isShowing() {
+            return parentShowing[0];
+          }
+
+          @Override
+          public void show() {
+            parentShowing[0] = true;
+            parentShowCount[0]++;
+          }
+
+          @Override
+          public void dismiss() {
+            parentShowing[0] = false;
+          }
+
+          @Override
+          public void applyTheme(boolean dark) {}
+
+          @Override
+          public boolean handleBackPressed() {
+            dismiss();
+            return true;
+          }
+        };
+    AcidOverlay child =
+        new AcidOverlay() {
+          @Override
+          public boolean isShowing() {
+            return childShowing[0];
+          }
+
+          @Override
+          public void show() {
+            childShowing[0] = true;
+          }
+
+          @Override
+          public void dismiss() {
+            childShowing[0] = false;
+          }
+
+          @Override
+          public void applyTheme(boolean dark) {}
+
+          @Override
+          public boolean handleBackPressed() {
+            dismiss();
+            return true;
+          }
+        };
+    stack.registerModal(parent);
+    stack.registerModal(child);
+    stack.openRootModal(parent);
+    assertTrue(parent.isShowing());
+    stack.pushModal(parent, child);
+    assertFalse("Parent modal must be suspended when child is pushed", parent.isShowing());
+    assertTrue("Child modal must be visible after pushModal", child.isShowing());
+    assertTrue(stack.handleBackPressed());
+    assertFalse(child.isShowing());
+    stack.dismissAllModals();
+    assertFalse(parent.isShowing());
+    assertFalse(child.isShowing());
+    assertEquals(1, parentShowCount[0]);
+
+    // 2. Verify VeilProxySubscriptionSheet.handleNodeChosen routes through handleBackPressed()
+    //    (which triggers OverlayStackManager.popToParentModal) rather than calling dismiss() directly
+    File subSheetFile = resolveGeckoAppFile("src/main/java/com/acid/browser/VeilProxySubscriptionSheet.java");
+    String subSheetSrc =
+        new String(Files.readAllBytes(subSheetFile.toPath()), StandardCharsets.UTF_8);
+    int handleIdx = subSheetSrc.indexOf("private void handleNodeChosen(");
+    assertTrue("handleNodeChosen must exist", handleIdx >= 0);
+    int nextMethodIdx = subSheetSrc.indexOf("private void startSinglePurityProbe(", handleIdx);
+    assertTrue(nextMethodIdx > handleIdx);
+    String handleChosenBody = subSheetSrc.substring(handleIdx, nextMethodIdx);
+
+    int pickerIfIdx = handleChosenBody.indexOf("if (mPickerMode && mPickerListener != null)");
+    assertTrue("Picker branch must exist in handleNodeChosen", pickerIfIdx >= 0);
+    int pickerReturnIdx = handleChosenBody.indexOf("return;", pickerIfIdx);
+    assertTrue(pickerReturnIdx > pickerIfIdx);
+    String pickerBranch = handleChosenBody.substring(pickerIfIdx, pickerReturnIdx);
+
+    int onSelectedIdx = pickerBranch.indexOf("l.onNodeSelected(node);");
+    int handleBackIdx = pickerBranch.indexOf("if (!handleBackPressed())");
+    assertTrue("Picker branch must invoke l.onNodeSelected(node)", onSelectedIdx >= 0);
+    assertTrue("Picker branch must pop back via handleBackPressed()", handleBackIdx > onSelectedIdx);
+    assertTrue(
+        "Picker branch must clear mPickerMode before returning",
+        pickerBranch.contains("mPickerMode = false;"));
+    assertTrue(
+        "Picker branch must clear mPickerListener before returning",
+        pickerBranch.contains("mPickerListener = null;"));
+    assertTrue(
+        "VeilProxySubscriptionSheet.dismiss() must clear picker state when dismissed",
+        subSheetSrc.contains("public void dismiss()") && subSheetSrc.contains("if (wasShowing)"));
+
+    // 3. Verify OverlayStackManager.popToParentModal restores parent sheet without resetting root page
+    File overlayMgrFile = resolveGeckoAppFile("src/main/java/com/acid/browser/OverlayStackManager.java");
+    String overlayMgrSrc =
+        new String(Files.readAllBytes(overlayMgrFile.toPath()), StandardCharsets.UTF_8);
+    int popIdx = overlayMgrSrc.indexOf("private void popToParentModal(");
+    assertTrue(popIdx >= 0);
+    int popEndIdx = overlayMgrSrc.indexOf("public void notifyViewportShown(", popIdx);
+    String popBody = overlayMgrSrc.substring(popIdx, popEndIdx);
+    assertTrue(popBody.contains("parentSheet.show();"));
+    assertTrue(popBody.contains("parentSheet.refreshActivePage();"));
+    assertFalse(
+        "popToParentModal must never call onResetToRootPage() on parent",
+        popBody.contains("onResetToRootPage"));
+
+    // 4. Verify VeilContainerSheet preserves sub-page stack on show(), suppresses WebView warning
+    //    in Gecko mode, and resolves VeilGeckoRuntime mixed port for top status hero card
+    File containerSheetFile = resolveGeckoAppFile("src/main/java/com/acid/browser/VeilContainerSheet.java");
+    String containerSheetSrc =
+        new String(Files.readAllBytes(containerSheetFile.toPath()), StandardCharsets.UTF_8);
+    int showIdx = containerSheetSrc.indexOf("public void show()");
+    int showEndIdx = containerSheetSrc.indexOf("public void renderContent()", showIdx);
+    String showBody = containerSheetSrc.substring(showIdx, showEndIdx);
+    assertTrue(showBody.contains("if (getPageDepth() == 0)"));
+    assertTrue(showBody.contains("refreshActivePage();"));
+    assertTrue(containerSheetSrc.contains("if (!geckoMode && !VeilContainerManager.isMultiProfileSupported())"));
+    assertTrue(containerSheetSrc.contains("geckoRuntime.getResolvedLocalMixedPort(activeC.id)"));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {
