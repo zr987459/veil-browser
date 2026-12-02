@@ -37,19 +37,7 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
         void onNodeSelected(VeilProxySubscriptionManager.ProxyNode node);
     }
 
-    public interface Host {
-        VeilProxySubscriptionManager getSubscriptionManager();
-        VeilMihomoEngine getMihomoEngine();
-        VeilNodeProbeManager getNodeProbeManager();
-        String getActiveContainerLabel();
-        boolean isActiveContainerProxyEnabled();
-        String getActiveContainerProxyDisplay();
-        String getActiveContainerProxyUri();
-        int getActiveContainerLocalProxyPort();
-        void onApplyNodeToActiveContainer(VeilProxySubscriptionManager.ProxyNode node);
-    }
-
-    private final Host mHost;
+    private final BrowserController mController;
     private String mSelectedSubId = "";
     private String mSearchQuery = "";
     private int mSortMode = VeilProxySubscriptionManager.SORT_DEFAULT;
@@ -73,11 +61,11 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
             }
         };
 
-    public VeilProxySubscriptionSheet(Context context, Host host) {
+    public VeilProxySubscriptionSheet(Context context, BrowserController controller) {
         super(context);
-        mHost = host;
-        if (mHost != null && mHost.getSubscriptionManager() != null) {
-            mHost.getSubscriptionManager().addListener(mSubListener);
+        mController = controller;
+        if (mController != null && mController.getSubscriptionManager() != null) {
+            mController.getSubscriptionManager().addListener(mSubListener);
         }
         setRootPage(buildRootPage());
     }
@@ -116,11 +104,11 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
     }
 
     public void detach() {
-        if (mHost != null && mHost.getSubscriptionManager() != null) {
-            mHost.getSubscriptionManager().removeListener(mSubListener);
+        if (mController != null && mController.getSubscriptionManager() != null) {
+            mController.getSubscriptionManager().removeListener(mSubListener);
         }
-        if (mHost != null && mHost.getNodeProbeManager() != null) {
-            mHost.getNodeProbeManager().cancelCurrentProbe();
+        if (mController != null && mController.getNodeProbeManager() != null) {
+            mController.getNodeProbeManager().cancelCurrentProbe();
         }
     }
 
@@ -137,16 +125,16 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
         return new SheetPage(title, new PageRenderer() {
             @Override
             public void render(LinearLayout pinned, LinearLayout container) {
-                if (mHost == null || mHost.getSubscriptionManager() == null) return;
+                if (mController == null || mController.getSubscriptionManager() == null) return;
                 final Context ctx = getContext();
                 final boolean dark = mIsDarkMode;
                 final int textColor = AcidTheme.text(dark);
                 final int mutedColor = AcidTheme.muted(dark);
                 final int accentColor = AcidTheme.accent(dark);
 
-                final VeilProxySubscriptionManager subMgr = mHost.getSubscriptionManager();
-                final VeilMihomoEngine mihomo = mHost.getMihomoEngine();
-                final VeilNodeProbeManager probeMgr = mHost.getNodeProbeManager();
+                final VeilProxySubscriptionManager subMgr = mController.getSubscriptionManager();
+                final VeilMihomoEngine mihomo = mController.getMihomoEngine();
+                final VeilNodeProbeManager probeMgr = mController.getNodeProbeManager();
 
                 // 1. Engine Status & Active Node Capsule
                 LinearLayout hero = AcidWidgets.heroCard(ctx, dark, accentColor);
@@ -172,10 +160,11 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                 ));
                 hero.addView(heroTop);
 
+                VeilContainerManager.Container activeC = mController.getActiveContainer();
                 String activeProxyDesc;
-                if (mHost.isActiveContainerProxyEnabled()) {
-                    activeProxyDesc = AcidLocale.tr("当前容器 (") + AcidLocale.tr(mHost.getActiveContainerLabel()) + "): "
-                        + mHost.getActiveContainerProxyDisplay();
+                if (activeC != null && activeC.hasProxy()) {
+                    activeProxyDesc = AcidLocale.tr("当前容器 (") + AcidLocale.tr(activeC.label) + "): "
+                        + activeC.maskedProxyDisplay();
                 } else {
                     activeProxyDesc = AcidLocale.tr("当前容器: 直连 (无订阅节点)");
                 }
@@ -300,7 +289,9 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                             subActions.addView(btnRefresh, new LinearLayout.LayoutParams(
                                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                             ));
-                            if (mHost.getActiveContainerLocalProxyPort() > 0) {
+                            if (mController.getProxyManager() != null
+                                && !mController.getProxyManager().isDirect()
+                                && mController.getProxyManager().getActiveLocalPort() > 0) {
                                 TextView btnProxyRefresh = buildActionBtn(
                                     ctx, dark, AcidLocale.tr("代理刷新"), accentColor, false,
                                     new View.OnClickListener() {
@@ -440,13 +431,13 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
     }
 
     private void populateNodeList(LinearLayout listHost) {
-        if (listHost == null || mHost == null || mHost.getSubscriptionManager() == null) return;
+        if (listHost == null || mController == null || mController.getSubscriptionManager() == null) return;
         listHost.removeAllViews();
         final Context ctx = getContext();
         final boolean dark = mIsDarkMode;
         final int mutedColor = AcidTheme.muted(dark);
 
-        List<VeilProxySubscriptionManager.ProxyNode> nodes = mHost.getSubscriptionManager().listNodes(
+        List<VeilProxySubscriptionManager.ProxyNode> nodes = mController.getSubscriptionManager().listNodes(
             mSelectedSubId.isEmpty() ? null : mSelectedSubId,
             mSearchQuery,
             mSortMode
@@ -470,8 +461,8 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
         if (mPickerMode) {
             activeUri = mPickerCurrentProxyUri;
         } else {
-            activeUri = mHost.getActiveContainerProxyUri();
-            if (activeUri == null) activeUri = "";
+            VeilContainerManager.Container activeC = mController.getActiveContainer();
+            if (activeC != null) activeUri = activeC.proxyUrl;
         }
 
         for (VeilProxySubscriptionManager.ProxyNode node : nodes) {
@@ -649,18 +640,27 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
             l.onNodeSelected(node);
             return;
         }
-        if (mHost == null) return;
-        mHost.onApplyNodeToActiveContainer(node);
+        if (mController == null) return;
+        VeilContainerManager.Container activeC = mController.getActiveContainer();
+        if (activeC == null) return;
+        mController.updateContainerAndSync(
+            activeC.id,
+            activeC.label,
+            activeC.profile,
+            node.toVeilNodeUri(),
+            activeC.keep,
+            true
+        );
         AcidFeedback.info(ctx, AcidLocale.tr("已切换当前容器代理为: ") + node.name);
         refreshNodeListInPlaceOrFull();
     }
 
     private void startSinglePurityProbe(final VeilProxySubscriptionManager.ProxyNode node) {
-        if (mHost == null || mHost.getNodeProbeManager() == null || node == null) return;
+        if (mController == null || mController.getNodeProbeManager() == null || node == null) return;
         mProbeCancelledOrDone = false;
         mProbeProgressText = AcidLocale.tr("正在探测节点: ") + node.name + " ...";
         refreshActivePage();
-        mHost.getNodeProbeManager().probeSingleNodeAsync(node, true, new VeilNodeProbeManager.ProbeProgressListener() {
+        mController.getNodeProbeManager().probeSingleNodeAsync(node, true, new VeilNodeProbeManager.ProbeProgressListener() {
             @Override
             public void onProgress(int completed, int total, VeilProxySubscriptionManager.ProxyNode latestNode) {
                 refreshNodeListInPlaceOrFull();
@@ -676,9 +676,9 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
     }
 
     private void startBatchProbe(boolean includePurity) {
-        if (mHost == null || mHost.getSubscriptionManager() == null
-            || mHost.getNodeProbeManager() == null) return;
-        List<VeilProxySubscriptionManager.ProxyNode> targets = mHost.getSubscriptionManager().listNodes(
+        if (mController == null || mController.getSubscriptionManager() == null
+            || mController.getNodeProbeManager() == null) return;
+        List<VeilProxySubscriptionManager.ProxyNode> targets = mController.getSubscriptionManager().listNodes(
             mSelectedSubId.isEmpty() ? null : mSelectedSubId,
             mSearchQuery,
             mSortMode
@@ -711,9 +711,9 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
             }
         };
         if (includePurity) {
-            mHost.getNodeProbeManager().probePurityBatchAsync(targets, listener);
+            mController.getNodeProbeManager().probePurityBatchAsync(targets, listener);
         } else {
-            mHost.getNodeProbeManager().probeLatencyBatchAsync(targets, listener);
+            mController.getNodeProbeManager().probeLatencyBatchAsync(targets, listener);
         }
     }
 
@@ -721,12 +721,15 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
         final VeilProxySubscriptionManager.Subscription sub,
         boolean viaActiveProxy
     ) {
-        if (sub == null || mHost == null || mHost.getSubscriptionManager() == null) return;
-        int proxyPort = viaActiveProxy ? mHost.getActiveContainerLocalProxyPort() : 0;
+        if (sub == null || mController == null || mController.getSubscriptionManager() == null) return;
+        int proxyPort = 0;
+        if (viaActiveProxy && mController.getProxyManager() != null && !mController.getProxyManager().isDirect()) {
+            proxyPort = mController.getProxyManager().getActiveLocalPort();
+        }
         mProbeCancelledOrDone = false;
         mProbeProgressText = AcidLocale.tr("正在拉取订阅: ") + sub.name + " ...";
         refreshActivePage();
-        mHost.getSubscriptionManager().fetchSubscriptionAsync(
+        mController.getSubscriptionManager().fetchSubscriptionAsync(
             sub.id, sub.name, sub.url, proxyPort,
             new VeilProxySubscriptionManager.FetchCallback() {
                 @Override
@@ -754,8 +757,8 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
             .setDangerButton("删除", new AcidDialog.OnActionListener() {
                 @Override
                 public boolean onAction(Dialog dialog) {
-                    if (mHost != null && mHost.getSubscriptionManager() != null) {
-                        mHost.getSubscriptionManager().deleteSubscription(sub.id);
+                    if (mController != null && mController.getSubscriptionManager() != null) {
+                        mController.getSubscriptionManager().deleteSubscription(sub.id);
                         if (sub.id.equals(mSelectedSubId)) mSelectedSubId = "";
                     }
                     AcidFeedback.info(ctx, AcidLocale.tr("已删除订阅"));
@@ -832,7 +835,10 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                     ));
                     urlCard.addView(etUrl);
 
-                    boolean hasActiveProxy = mHost != null && mHost.getActiveContainerLocalProxyPort() > 0;
+                    boolean hasActiveProxy = mController != null
+                        && mController.getProxyManager() != null
+                        && !mController.getProxyManager().isDirect()
+                        && mController.getProxyManager().getActiveLocalPort() > 0;
                     if (hasActiveProxy) {
                         LinearLayout swWrap = new LinearLayout(ctx);
                         swWrap.setOrientation(LinearLayout.VERTICAL);
@@ -874,9 +880,9 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                             AcidTheme.hideKeyboard(VeilProxySubscriptionSheet.this);
                             btnFetch.setEnabled(false);
                             btnFetch.setText(AcidLocale.tr("正在拉取订阅..."));
-                            int proxyPort = (useProxyFetch[0] && mHost != null)
-                                ? mHost.getActiveContainerLocalProxyPort() : 0;
-                            mHost.getSubscriptionManager().fetchSubscriptionAsync(
+                            int proxyPort = (useProxyFetch[0] && mController.getProxyManager() != null)
+                                ? mController.getProxyManager().getActiveLocalPort() : 0;
+                            mController.getSubscriptionManager().fetchSubscriptionAsync(
                                 null, draftName[0], draftUrl[0], proxyPort,
                                 new VeilProxySubscriptionManager.FetchCallback() {
                                     @Override
@@ -934,7 +940,7 @@ public class VeilProxySubscriptionSheet extends AcidBottomSheetView {
                                 }
                                 AcidTheme.hideKeyboard(VeilProxySubscriptionSheet.this);
                                 VeilProxySubscriptionManager.FetchResult res =
-                                    mHost.getSubscriptionManager().addManualSubscription(draftName[0], draftContent[0]);
+                                    mController.getSubscriptionManager().addManualSubscription(draftName[0], draftContent[0]);
                                 if (res.ok) {
                                     mSelectedSubId = res.subscription != null ? res.subscription.id : "";
                                     AcidFeedback.info(ctx, AcidLocale.tr("成功导入 ") + res.nodeCount + AcidLocale.tr(" 个节点"));

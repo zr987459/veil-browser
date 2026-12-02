@@ -8,61 +8,29 @@ import static org.junit.Assert.assertTrue;
 
 import com.acid.browser.BrowserDataStore;
 import com.acid.browser.NetscapeBookmarkCodec;
+import com.acid.browser.TabBackNavigationPolicy;
+import com.acid.browser.VeilContainerManager;
+import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilMihomoEngine;
 import com.acid.browser.VeilProxySubscriptionManager;
-import java.io.File;
+import com.acid.browser.VeilProxyTunnel;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.Base64;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.json.JSONObject;
-import org.junit.Rule;
 import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
 
 public class VeilGeckoUnitTest {
-  @Rule public TemporaryFolder tempFolder = new TemporaryFolder();
 
   @Test
-  public void containerCrudAndPersistenceRoundTrip() throws Exception {
-    VeilGeckoContainerStore store = new VeilGeckoContainerStore();
-    assertEquals(1, store.getAll().size());
-    assertNotNull(store.findById(VeilGeckoContainer.DEFAULT_ID));
-
-    VeilGeckoContainer c1 = store.createContainer("美区 Google", VeilGeckoContainer.PALETTE[1]);
-    c1.applyProxyUrl("socks5://user1:secretPass@127.0.0.1:1080");
-    c1.desktopMode = true;
-    c1.addKnownSiteHost("google.com");
-    assertTrue(store.updateContainer(c1));
-
-    VeilGeckoContainer c2 = store.createContainer("工作区", VeilGeckoContainer.PALETTE[2]);
-    assertEquals(3, store.getAll().size());
-    assertFalse(store.deleteContainer(VeilGeckoContainer.DEFAULT_ID));
-    assertTrue(store.deleteContainer(c2.id));
-    assertEquals(2, store.getAll().size());
-
-    File file = new File(tempFolder.getRoot(), "containers.json");
-    store.saveToFile(file);
-
-    VeilGeckoContainerStore reloaded = new VeilGeckoContainerStore();
-    reloaded.loadFromFile(file);
-    assertEquals(2, reloaded.getAll().size());
-
-    VeilGeckoContainer loadedC1 = reloaded.findById(c1.id);
-    assertNotNull(loadedC1);
-    assertEquals("美区 Google", loadedC1.name);
-    assertEquals("veil_" + c1.id, loadedC1.getContextId());
-    assertTrue(loadedC1.getSafeContextId().startsWith("gvctx"));
-    assertEquals(VeilGeckoContainer.PROXY_SOCKS5, loadedC1.proxyType);
-    assertEquals("127.0.0.1", loadedC1.proxyHost);
-    assertEquals(1080, loadedC1.proxyPort);
-    assertEquals("user1", loadedC1.proxyUser);
-    assertEquals("secretPass", loadedC1.proxyPass);
-    assertTrue(loadedC1.desktopMode);
-    assertTrue(loadedC1.hasKnownSiteHost("google.com"));
+  public void geckoContextIdMappingMatchesContainers() {
+    assertEquals("veil_default", VeilGeckoRuntime.contextIdForContainer(null));
+    assertEquals("veil_default", VeilGeckoRuntime.contextIdForContainer(""));
+    assertEquals(
+        "veil_default",
+        VeilGeckoRuntime.contextIdForContainer(VeilContainerManager.DEFAULT_CONTAINER_ID));
+    assertEquals("veil_us_work", VeilGeckoRuntime.contextIdForContainer("us_work"));
   }
 
   @Test
@@ -102,124 +70,61 @@ public class VeilGeckoUnitTest {
   }
 
   @Test
-  public void proxyParsingMaskingAndRouterPayloadWithMihomo() throws Exception {
-    VeilGeckoContainerStore store = new VeilGeckoContainerStore();
-    VeilGeckoContainer httpContainer = store.createContainer("HTTP节点", VeilGeckoContainer.PALETTE[3]);
-    httpContainer.applyProxyUrl("http://alice:topSecret99@proxy.example.com:8080");
+  public void fullScopeCookieJsonNetscapeAndHeaderRoundTrip() {
+    String jsonInput =
+        "[{\"name\":\"SID\",\"value\":\"abc=123\",\"domain\":\".google.com\",\"path\":\"/\","
+            + "\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\",\"expirationDate\":1893456000}]";
+    List<VeilCookieManager.CookieEntry> parsedJson =
+        VeilCookieManager.parseImportedCookies(jsonInput, "google.com");
+    assertEquals(1, parsedJson.size());
+    VeilCookieManager.CookieEntry sid = parsedJson.get(0);
+    assertEquals("SID", sid.name);
+    assertEquals("abc=123", sid.value);
+    assertEquals(".google.com", sid.domain);
+    assertTrue(sid.secure);
+    assertTrue(sid.httpOnly);
+    assertEquals("lax", sid.sameSite);
+    assertEquals(1893456000.0, sid.expirationDate, 0.5);
 
-    assertEquals("http://proxy.example.com:8080", httpContainer.getMaskedProxyLabel());
-    assertFalse(httpContainer.getMaskedProxyLabel().contains("topSecret99"));
-    assertFalse(httpContainer.getMaskedProxyLabel().contains("alice"));
+    String serialized = VeilCookieManager.formatCookieEditorJson(parsedJson, "google.com", true);
+    assertTrue(serialized.contains("\"httpOnly\":true"));
+    assertTrue(serialized.contains("\"sameSite\":\"lax\""));
 
-    VeilGeckoContainer socksContainer =
-        store.createContainer("SOCKS节点", VeilGeckoContainer.PALETTE[4]);
-    socksContainer.applyProxyUrl("socks5://10.0.0.2:10808");
-    assertEquals("socks5://10.0.0.2:10808", socksContainer.getMaskedProxyLabel());
+    String netscapeInput =
+        "# Netscape HTTP Cookie File\n"
+            + "#HttpOnly_.github.com\tTRUE\t/\tTRUE\t1893456000\tuser_session\tsess_val\n"
+            + ".github.com\tTRUE\t/\tTRUE\t0\tlogged_in\tyes\n";
+    List<VeilCookieManager.CookieEntry> parsedNetscape =
+        VeilCookieManager.parseImportedCookies(netscapeInput, "github.com");
+    assertEquals(2, parsedNetscape.size());
+    assertEquals("user_session", parsedNetscape.get(0).name);
+    assertTrue(parsedNetscape.get(0).httpOnly);
+    assertTrue(parsedNetscape.get(0).secure);
+    assertEquals("logged_in", parsedNetscape.get(1).name);
+    assertFalse(parsedNetscape.get(1).httpOnly);
 
-    VeilGeckoContainer mihomoContainer =
-        store.createContainer("VLESS容器", VeilGeckoContainer.PALETTE[5]);
-    List<VeilProxySubscriptionManager.ProxyNode> parsedNodes =
-        VeilProxySubscriptionManager.parseSubscriptionContent(
-            "sub0",
-            "vless://11111111-1111-1111-1111-111111111111@edge.example.com:443?security=tls&type=ws#US-Node");
-    assertEquals(1, parsedNodes.size());
-    mihomoContainer.bindSubscriptionNode(parsedNodes.get(0));
-    assertTrue(mihomoContainer.isMihomoNodeBound());
-    assertTrue(mihomoContainer.hasActiveProxy());
-    assertEquals("US-Node", mihomoContainer.getMaskedProxyLabel());
-
-    Map<String, Integer> mihomoPorts = new LinkedHashMap<>();
-    mihomoPorts.put(mihomoContainer.id, 28101);
-
-    JSONObject payload =
-        store.buildProxyRouterPayload(
-            httpContainer.getContextId(), socksContainer.getContextId(), mihomoPorts);
-    assertEquals("syncRoutes", payload.getString("type"));
-    assertEquals(httpContainer.getContextId(), payload.getString("activeContextId"));
-    assertEquals(socksContainer.getContextId(), payload.getString("expectedContextId"));
-
-    JSONObject proxies = payload.getJSONObject("containerProxies");
-    JSONObject httpSpec = proxies.getJSONObject(httpContainer.getContextId());
-    assertEquals("http", httpSpec.getString("type"));
-    assertEquals("proxy.example.com", httpSpec.getString("host"));
-    assertEquals(8080, httpSpec.getInt("port"));
-    assertEquals("alice", httpSpec.getString("username"));
-    assertEquals("topSecret99", httpSpec.getString("password"));
-
-    JSONObject safeSocksSpec = proxies.getJSONObject(socksContainer.getSafeContextId());
-    assertEquals("socks", safeSocksSpec.getString("type"));
-    assertEquals("10.0.0.2", safeSocksSpec.getString("host"));
-    assertEquals(10808, safeSocksSpec.getInt("port"));
-    assertTrue(safeSocksSpec.getBoolean("proxyDNS"));
-
-    JSONObject mihomoSpec = proxies.getJSONObject(mihomoContainer.getContextId());
-    assertEquals("http", mihomoSpec.getString("type"));
-    assertEquals("127.0.0.1", mihomoSpec.getString("host"));
-    assertEquals(28101, mihomoSpec.getInt("port"));
+    List<VeilCookieManager.CookieEntry> parsedHeader =
+        VeilCookieManager.parseImportedCookies("foo=1; bar=hello=world", "example.com");
+    assertEquals(2, parsedHeader.size());
+    assertEquals("foo", parsedHeader.get(0).name);
+    assertEquals("1", parsedHeader.get(0).value);
+    assertEquals("example.com", parsedHeader.get(0).domain);
+    assertEquals("foo=1; bar=hello=world", VeilCookieManager.formatCookieHeader(parsedHeader));
   }
 
   @Test
-  public void hostHelperSameSiteFilterAndCapsuleSwitchPlan() {
-    assertEquals("google.com", VeilGeckoHostHelper.extractRegistrableHost("https://accounts.google.com/v3"));
-    assertEquals("bbc.co.uk", VeilGeckoHostHelper.extractRegistrableHost("https://news.bbc.co.uk/world"));
-    assertEquals("tsinghua.edu.cn", VeilGeckoHostHelper.extractRegistrableHost("https://www.tsinghua.edu.cn"));
+  public void proxyParsingMaskingAndMultiContainerMihomoYaml() {
+    VeilProxyTunnel.ProxyEndpoint ep =
+        VeilProxyTunnel.ProxyEndpoint.parse("socks5://alice:topSecret99@10.0.0.2:10808");
+    assertNotNull(ep);
+    assertTrue(ep.isSocks5());
+    assertEquals("10.0.0.2", ep.host);
+    assertEquals(10808, ep.port);
+    assertEquals("alice", ep.username);
+    assertEquals("topSecret99", ep.password);
+    assertFalse(ep.toMaskedDisplay().contains("topSecret99"));
+    assertFalse(ep.toMaskedDisplay().contains("alice"));
 
-    VeilGeckoContainer def = new VeilGeckoContainer(VeilGeckoContainer.DEFAULT_ID, "默认", VeilGeckoContainer.PALETTE[0]);
-    VeilGeckoContainer cUs = new VeilGeckoContainer("us", "美区", VeilGeckoContainer.PALETTE[1]);
-    VeilGeckoContainer cWork = new VeilGeckoContainer("work", "工作", VeilGeckoContainer.PALETTE[2]);
-    cUs.addKnownSiteHost("google.com");
-
-    List<VeilGeckoContainer> all = Arrays.asList(def, cUs, cWork);
-
-    // Home page shows all containers
-    List<VeilGeckoContainer> homeList =
-        VeilGeckoHostHelper.resolveVisibleStripContainers(
-            all,
-            Collections.emptyList(),
-            def.id,
-            "http://127.0.0.1:18888/",
-            "http://127.0.0.1:18888/",
-            Collections.emptyList(),
-            Collections.emptyList());
-    assertEquals(3, homeList.size());
-
-    // Real google.com page hides unrelated cWork, keeps active def + matching cUs
-    List<VeilGeckoContainer> googleList =
-        VeilGeckoHostHelper.resolveVisibleStripContainers(
-            all,
-            Collections.emptyList(),
-            def.id,
-            "https://mail.google.com/mail/u/0/",
-            "http://127.0.0.1:18888/",
-            Collections.emptyList(),
-            Collections.emptyList());
-    assertEquals(2, googleList.size());
-    assertEquals(def.id, googleList.get(0).id);
-    assertEquals(cUs.id, googleList.get(1).id);
-
-    // Clicking active container -> ALREADY_ACTIVE
-    VeilGeckoHostHelper.CapsuleSwitchPlan activePlan =
-        VeilGeckoHostHelper.resolveContainerSwitchPlan(
-            Collections.emptyList(),
-            null,
-            VeilGeckoContainer.DEFAULT_ID,
-            "https://mail.google.com/",
-            "http://127.0.0.1:18888/");
-    assertEquals(VeilGeckoHostHelper.CapsuleSwitchPlan.Action.ALREADY_ACTIVE, activePlan.action);
-
-    // Clicking cUs with no open tabs -> OPEN_NEW_HOME_TAB
-    VeilGeckoHostHelper.CapsuleSwitchPlan openPlan =
-        VeilGeckoHostHelper.resolveContainerSwitchPlan(
-            Collections.emptyList(),
-            null,
-            cUs.id,
-            "https://mail.google.com/",
-            "http://127.0.0.1:18888/");
-    assertEquals(VeilGeckoHostHelper.CapsuleSwitchPlan.Action.OPEN_NEW_HOME_TAB, openPlan.action);
-  }
-
-  @Test
-  public void subscriptionParsingAndMultiContainerMihomoYaml() {
     String rawLinks =
         "vless://11111111-1111-1111-1111-111111111111@us1.example.com:443?security=tls&type=ws#US-WS\n"
             + "trojan://pass123@jp1.example.com:443?sni=jp1.example.com#JP-Trojan\n"
@@ -253,7 +158,17 @@ public class VeilGeckoUnitTest {
   }
 
   @Test
-  public void netscapeBookmarkRoundTripAndSafeUrlFilter() {
+  public void backNavigationPolicyAndNetscapeBookmarkRoundTrip() {
+    assertEquals(
+        TabBackNavigationPolicy.Decision.WEBVIEW_GO_BACK,
+        TabBackNavigationPolicy.resolve(true, true, 1, false, false));
+    assertEquals(
+        TabBackNavigationPolicy.Decision.EXIT_APP,
+        TabBackNavigationPolicy.resolve(true, false, 1, true, false));
+    assertEquals(
+        TabBackNavigationPolicy.Decision.CLOSE_TAB,
+        TabBackNavigationPolicy.resolve(true, false, 2, false, false));
+
     String sampleHtml =
         "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"
             + "<DL><p>\n"

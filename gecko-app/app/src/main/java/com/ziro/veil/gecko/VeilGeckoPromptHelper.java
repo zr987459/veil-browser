@@ -1,12 +1,12 @@
 package com.ziro.veil.gecko;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.net.Uri;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import java.util.ArrayList;
 import java.util.List;
 import org.mozilla.geckoview.GeckoResult;
@@ -39,7 +39,7 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
   public GeckoResult<PromptResponse> onAlertPrompt(
       @NonNull GeckoSession session, @NonNull AlertPrompt prompt) {
     GeckoResult<PromptResponse> result = new GeckoResult<>();
-    new MaterialAlertDialogBuilder(activity)
+    new AlertDialog.Builder(activity)
         .setTitle(prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "提示")
         .setMessage(prompt.message != null ? prompt.message : "")
         .setPositiveButton("确定", (d, w) -> result.complete(prompt.dismiss()))
@@ -53,7 +53,7 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
   public GeckoResult<PromptResponse> onButtonPrompt(
       @NonNull GeckoSession session, @NonNull ButtonPrompt prompt) {
     GeckoResult<PromptResponse> result = new GeckoResult<>();
-    new MaterialAlertDialogBuilder(activity)
+    new AlertDialog.Builder(activity)
         .setTitle(prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "确认")
         .setMessage(prompt.message != null ? prompt.message : "")
         .setPositiveButton(
@@ -82,7 +82,7 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
         new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-    new MaterialAlertDialogBuilder(activity)
+    new AlertDialog.Builder(activity)
         .setTitle(prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "输入")
         .setMessage(prompt.message != null ? prompt.message : "")
         .setView(box)
@@ -123,8 +123,8 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
       checked[i] = flatChoices.get(i).selected;
     }
 
-    MaterialAlertDialogBuilder builder =
-        new MaterialAlertDialogBuilder(activity)
+    AlertDialog.Builder builder =
+        new AlertDialog.Builder(activity)
             .setTitle(prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "选择")
             .setOnCancelListener(d -> result.complete(prompt.dismiss()));
 

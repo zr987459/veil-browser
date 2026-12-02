@@ -26,13 +26,6 @@ public class HistoryRepository {
     public static final String PREF_HISTORY_PENDING_SYNC = "history_pending_json_sync";
     public static final int MAX_HISTORY_RETENTION_ENTRIES = 2000;
     public static final String PREF_NAME = BrowserDataStore.PREF_NAME;
-    public static final String DEFAULT_CONTAINER_ID = "default";
-
-    public static String normalizeContainerId(String containerId) {
-        if (containerId == null) return DEFAULT_CONTAINER_ID;
-        String trimmed = containerId.trim();
-        return trimmed.isEmpty() ? DEFAULT_CONTAINER_ID : trimmed;
-    }
 
     private final Context mContext;
     private final SharedPreferences mPrefsOverride;
@@ -185,7 +178,7 @@ public class HistoryRepository {
     public int removeHistoryByUrlsForContainer(Set<String> urls, String containerId) {
         if (urls == null || urls.isEmpty()) return 0;
         boolean filterByContainer = containerId != null && !containerId.trim().isEmpty() && !"*".equals(containerId.trim());
-        String targetCid = filterByContainer ? normalizeContainerId(containerId) : null;
+        String targetCid = filterByContainer ? VeilContainerManager.normalizeContainerId(containerId) : null;
         int removed = 0;
         final JSONArray snapshot;
         final long rev;
@@ -200,7 +193,7 @@ public class HistoryRepository {
                 for (int i = 0; i < arr.length(); i++) {
                     BrowserDataStore.EntryItem item = decodeHistoryEntry(arr.optJSONObject(i), i);
                     if (item == null) continue;
-                    String itemCid = normalizeContainerId(item.containerId);
+                    String itemCid = VeilContainerManager.normalizeContainerId(item.containerId);
                     boolean matchContainer = !filterByContainer || targetCid.equals(itemCid);
                     if (matchContainer && urls.contains(item.url)) {
                         removed++;
@@ -240,12 +233,12 @@ public class HistoryRepository {
         if (containerId == null || containerId.trim().isEmpty() || "*".equals(containerId.trim())) {
             return all;
         }
-        String target = normalizeContainerId(containerId);
+        String target = VeilContainerManager.normalizeContainerId(containerId);
         List<BrowserDataStore.EntryItem> filtered = new ArrayList<BrowserDataStore.EntryItem>();
         for (int i = 0; i < all.size(); i++) {
             BrowserDataStore.EntryItem item = all.get(i);
             if (item == null) continue;
-            if (target.equals(normalizeContainerId(item.containerId))) {
+            if (target.equals(VeilContainerManager.normalizeContainerId(item.containerId))) {
                 filtered.add(item);
             }
         }
@@ -258,7 +251,7 @@ public class HistoryRepository {
             clearHistory();
             return count;
         }
-        String target = normalizeContainerId(containerId);
+        String target = VeilContainerManager.normalizeContainerId(containerId);
         int removed = 0;
         final JSONArray snapshot;
         final long rev;
@@ -273,7 +266,7 @@ public class HistoryRepository {
                 for (int i = 0; i < arr.length(); i++) {
                     BrowserDataStore.EntryItem item = decodeHistoryEntry(arr.optJSONObject(i), i);
                     if (item == null) continue;
-                    String itemCid = normalizeContainerId(item.containerId);
+                    String itemCid = VeilContainerManager.normalizeContainerId(item.containerId);
                     if (target.equals(itemCid)) {
                         removed++;
                         continue;
@@ -427,7 +420,7 @@ public class HistoryRepository {
     }
 
     public void addHistory(String title, String url) {
-        addHistory(title, url, DEFAULT_CONTAINER_ID);
+        addHistory(title, url, VeilContainerManager.DEFAULT_CONTAINER_ID);
     }
 
     public void addHistory(String title, String url, String containerId) {
@@ -435,17 +428,17 @@ public class HistoryRepository {
     }
 
     public void recordHistory(String url, String title, boolean incognitoMode) {
-        recordHistory(url, title, incognitoMode, DEFAULT_CONTAINER_ID);
+        recordHistory(url, title, incognitoMode, VeilContainerManager.DEFAULT_CONTAINER_ID);
     }
 
     public void recordHistory(String url, String title, boolean incognitoMode, String containerId) {
         if (incognitoMode) return;
-        if (url == null || url.isEmpty() || url.equals(TabSessionRepository.HOME_URL)
+        if (url == null || url.isEmpty() || url.equals(BrowserController.HOME_URL)
             || url.contains("/acid_workspace/homepage/index.html")
             || "acid://home".equalsIgnoreCase(url) || "about:home".equalsIgnoreCase(url)) {
             return;
         }
-        String normCid = normalizeContainerId(containerId);
+        String normCid = VeilContainerManager.normalizeContainerId(containerId);
         final JSONArray snapshot;
         final long rev;
         synchronized (this) {
@@ -475,8 +468,8 @@ public class HistoryRepository {
                         continue;
                     }
                     String existingUrl = o.optString("url", "");
-                    String existingCid = normalizeContainerId(
-                        o.optString("containerId", DEFAULT_CONTAINER_ID)
+                    String existingCid = VeilContainerManager.normalizeContainerId(
+                        o.optString("containerId", VeilContainerManager.DEFAULT_CONTAINER_ID)
                     );
                     if (!url.equals(existingUrl) || !normCid.equals(existingCid)) {
                         if (!o.has("containerId") || o.optString("containerId", "").trim().isEmpty()) {
@@ -515,7 +508,7 @@ public class HistoryRepository {
         o.put("title", item.title);
         o.put("url", item.url);
         o.put("time", item.time);
-        o.put("containerId", normalizeContainerId(item.containerId));
+        o.put("containerId", VeilContainerManager.normalizeContainerId(item.containerId));
         return o;
     }
 
@@ -530,8 +523,8 @@ public class HistoryRepository {
             return null;
         }
         long time = o.optLong("time", 0);
-        String cid = normalizeContainerId(
-            o.optString("containerId", DEFAULT_CONTAINER_ID)
+        String cid = VeilContainerManager.normalizeContainerId(
+            o.optString("containerId", VeilContainerManager.DEFAULT_CONTAINER_ID)
         );
         return new BrowserDataStore.EntryItem(o.optString("title", url), url, time, "", cid);
     }

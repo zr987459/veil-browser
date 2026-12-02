@@ -798,7 +798,7 @@ public class BrowserDataStore {
                 return "file://" + customHome.getAbsolutePath();
             }
         }
-        return TabSessionRepository.HOME_URL;
+        return BrowserController.HOME_URL;
     }
 
     public boolean isClearOnExit() { return get(AcidSettings.CLEAR_ON_EXIT).booleanValue(); }
@@ -873,7 +873,7 @@ public class BrowserDataStore {
         int deletedCount = 0;
         for (File f : files) {
             String name = f.getName();
-            if ("settings.json".equals(name) || "bookmarks.json".equals(name) || "history.json".equals(name)) {
+            if (AgentUploadManager.isProtectedWorkspaceName(name)) {
                 continue;
             }
             if (f.isDirectory()) {
@@ -890,7 +890,7 @@ public class BrowserDataStore {
      * Clears selected browser persistence categories and returns the number of categories purged.
      */
     public int clearBrowsingData(
-        Runnable onClearEngineData,
+        BrowserController controller,
         boolean clearCache,
         boolean clearCookies,
         boolean clearHistory,
@@ -899,32 +899,57 @@ public class BrowserDataStore {
     ) {
         int count = 0;
         if (clearCache) {
+            if (controller != null) {
+                controller.clearAllCache();
+            }
+            try {
+                FaviconManager.getInstance(mContext).clearAllCaches();
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to clear favicon cache", e);
+            }
             try {
                 deleteDirRecursively(mContext.getCacheDir());
                 if (android.os.Build.VERSION.SDK_INT >= 21) {
                     File codeCache = mContext.getCodeCacheDir();
                     if (codeCache != null) deleteDirRecursively(codeCache);
                 }
+                android.webkit.WebViewDatabase.getInstance(mContext).clearFormData();
+                android.webkit.WebViewDatabase.getInstance(mContext).clearHttpAuthUsernamePassword();
             } catch (Exception e) {
                 Log.w(TAG, "Failed to clear disk cache", e);
             }
             count++;
         }
         if (clearCookies) {
-            count++;
+            try {
+                android.webkit.CookieManager.getInstance().removeAllCookies(null);
+                android.webkit.CookieManager.getInstance().flush();
+                if (controller != null && controller.getContainerManager() != null) {
+                    controller.getContainerManager().clearKnownSiteHosts(VeilContainerManager.DEFAULT_CONTAINER_ID);
+                }
+                count++;
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to clear cookies", e);
+            }
         }
         if (clearHistory) {
             clearHistory();
+            if (controller != null) {
+                controller.clearAllHistory();
+            }
             count++;
         }
         if (clearStorage) {
-            count++;
+            try {
+                android.webkit.WebStorage.getInstance().deleteAllData();
+                android.webkit.GeolocationPermissions.getInstance().clearAll();
+                count++;
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to clear web storage", e);
+            }
         }
-        if ((clearCache || clearCookies || clearStorage) && onClearEngineData != null) {
-            onClearEngineData.run();
-        }
-        if (clearWorkspace && mWorkspaceDir != null) {
-            clearWorkspaceTempFiles(mWorkspaceDir);
+        if (clearWorkspace && controller != null) {
+            clearWorkspaceTempFiles(controller.getWorkspaceDir());
             count++;
         }
         return count;

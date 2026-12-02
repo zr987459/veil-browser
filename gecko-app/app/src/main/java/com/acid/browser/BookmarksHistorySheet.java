@@ -52,35 +52,6 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         void onExportBookmarksRequested();
     }
 
-    public static final class ContainerInfo {
-        public final String id;
-        public final String label;
-        public final String color;
-
-        public ContainerInfo(String id, String label, String color) {
-            this.id = id != null ? id : "default";
-            this.label = label != null ? label : "Default";
-            this.color = color != null ? color : "#64748B";
-        }
-    }
-
-    public interface Host {
-        String getActiveContainerId();
-        boolean isLocalHomeUrl(String url);
-        List<ContainerInfo> listContainers();
-        ContainerInfo getContainer(String containerId);
-        boolean hasContainer(String containerId);
-        void openNewTabInContainer(String url, String containerId, boolean switchTo);
-    }
-
-    private static final String DEFAULT_CONTAINER_ID = "default";
-
-    private static String normalizeContainerId(String id) {
-        if (id == null) return DEFAULT_CONTAINER_ID;
-        String t = id.trim();
-        return t.isEmpty() ? DEFAULT_CONTAINER_ID : t;
-    }
-
     public static final int TAB_BOOKMARKS = 0;
     public static final int TAB_HISTORY = 1;
     public static final int INITIAL_BATCH_SIZE = 40;
@@ -121,7 +92,7 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
     }
 
     private final BrowserDataStore mDataStore;
-    private final Host mHost;
+    private final BrowserController mController;
     private final OnNavigateListener mNavigateListener;
     private BookmarkIoListener mBookmarkIoListener = null;
 
@@ -161,12 +132,12 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
     public BookmarksHistorySheet(
         Context context,
         BrowserDataStore dataStore,
-        Host host,
+        BrowserController controller,
         OnNavigateListener navigateListener
     ) {
         super(context);
         mDataStore = dataStore;
-        mHost = host;
+        mController = controller;
         mNavigateListener = navigateListener;
         setOnScrollNearBottomListener(new OnScrollNearBottomListener() {
             @Override
@@ -218,13 +189,13 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
     }
 
     private String resolveDefaultHistoryContainerFilter() {
-        if (mHost != null) {
-            String activeCid = mHost.getActiveContainerId();
-            if (activeCid != null && !activeCid.trim().isEmpty()) {
-                return normalizeContainerId(activeCid);
+        if (mController != null) {
+            BrowserController.TabSession active = mController.getActiveTab();
+            if (active != null && active.containerId != null && !active.containerId.trim().isEmpty()) {
+                return VeilContainerManager.normalizeContainerId(active.containerId);
             }
         }
-        return DEFAULT_CONTAINER_ID;
+        return VeilContainerManager.DEFAULT_CONTAINER_ID;
     }
 
     private boolean isAllHistoryFilter() {
@@ -521,14 +492,14 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         LinearLayout pinned,
         final LinearLayout container
     ) {
-        if (mHost == null) {
+        if (mController == null || mController.getContainerManager() == null) {
             return;
         }
-        List<ContainerInfo> all = mHost.listContainers();
+        List<VeilContainerManager.Container> all = mController.getContainerManager().listContainers();
         if (all == null || all.isEmpty()) return;
 
         final String activeCid = resolveDefaultHistoryContainerFilter();
-        if (!isAllHistoryFilter() && !mHost.hasContainer(mActiveHistoryContainerFilter)) {
+        if (!isAllHistoryFilter() && !mController.getContainerManager().hasContainer(mActiveHistoryContainerFilter)) {
             mActiveHistoryContainerFilter = activeCid;
             mCachedTabEntries = loadFilteredHistoryEntries();
         }
@@ -538,14 +509,14 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         final List<String> labels = new ArrayList<String>(all.size() + 1);
         final List<Integer> dotColors = new ArrayList<Integer>(all.size() + 1);
 
-        ContainerInfo activeObj = mHost.getContainer(activeCid);
+        VeilContainerManager.Container activeObj = mController.getContainerManager().getContainer(activeCid);
         if (activeObj != null) {
             filterValues.add(activeObj.id);
             labels.add(AcidLocale.tr(activeObj.label));
             dotColors.add(Integer.valueOf(parseColorSafe(activeObj.color, AcidTheme.accent(mIsDarkMode))));
         }
         for (int i = 0; i < all.size(); i++) {
-            ContainerInfo c = all.get(i);
+            VeilContainerManager.Container c = all.get(i);
             if (c == null || (activeObj != null && activeObj.id.equals(c.id))) continue;
             filterValues.add(c.id);
             labels.add(AcidLocale.tr(c.label));
@@ -571,7 +542,7 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             @Override
             public void run() {
                 int accent = AcidTheme.accent(mIsDarkMode);
-                String cur = isAllHistoryFilter() ? "*" : normalizeContainerId(mActiveHistoryContainerFilter);
+                String cur = isAllHistoryFilter() ? "*" : VeilContainerManager.normalizeContainerId(mActiveHistoryContainerFilter);
                 for (int i = 0; i < chipViews.length; i++) {
                     String val = filterValues.get(i);
                     boolean sel = val.equals(cur);
@@ -633,7 +604,7 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             chip.setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    String cur = isAllHistoryFilter() ? "*" : normalizeContainerId(mActiveHistoryContainerFilter);
+                    String cur = isAllHistoryFilter() ? "*" : VeilContainerManager.normalizeContainerId(mActiveHistoryContainerFilter);
                     if (!targetCid.equals(cur)) {
                         resetMultiSelectState();
                         mActiveHistoryContainerFilter = targetCid;
@@ -671,7 +642,7 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
 
     private boolean isCurrentPageBookmarkable() {
         return !TextUtils.isEmpty(mCurrentPageUrl)
-            && !(mHost != null && mHost.isLocalHomeUrl(mCurrentPageUrl))
+            && !BrowserController.isLocalHomeUrl(mCurrentPageUrl)
             && NetscapeBookmarkCodec.isSafeBookmarkUrl(mCurrentPageUrl);
     }
 
@@ -977,7 +948,7 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             }
         }));
         if (!isAllHistoryFilter()) {
-            final String targetCid = normalizeContainerId(mActiveHistoryContainerFilter);
+            final String targetCid = VeilContainerManager.normalizeContainerId(mActiveHistoryContainerFilter);
             actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_TRASH, "清空当前容器历史", true, new Runnable() {
                 @Override
                 public void run() {
@@ -1413,10 +1384,11 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         } else {
             checkIndicator = null;
             if (!isBookmarks) {
-                boolean showContainerBadge = isAllHistoryFilter() && mHost != null;
+                boolean showContainerBadge = isAllHistoryFilter()
+                    && mController != null && mController.getContainerManager() != null;
                 if (showContainerBadge) {
-                    String itemCid = normalizeContainerId(item.containerId);
-                    ContainerInfo c = mHost.getContainer(itemCid);
+                    String itemCid = VeilContainerManager.normalizeContainerId(item.containerId);
+                    VeilContainerManager.Container c = mController.getContainerManager().getContainer(itemCid);
                     if (c != null) {
                         int cColor = parseColorSafe(c.color, AcidTheme.accent(mIsDarkMode));
                         LinearLayout trail = new LinearLayout(ctx);
@@ -1448,9 +1420,9 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
                     rowBuilder.trailingText(ctx, mIsDarkMode, formatTimestamp(item.time));
                 }
             } else if (isBookmarks && item.containerId != null && !item.containerId.isEmpty()
-                    && !DEFAULT_CONTAINER_ID.equals(item.containerId)
-                    && mHost != null) {
-                ContainerInfo c = mHost.getContainer(item.containerId);
+                    && !VeilContainerManager.DEFAULT_CONTAINER_ID.equals(item.containerId)
+                    && mController != null && mController.getContainerManager() != null) {
+                VeilContainerManager.Container c = mController.getContainerManager().getContainer(item.containerId);
                 if (c != null) {
                     int cColor;
                     try {
@@ -1524,10 +1496,31 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         final BrowserDataStore.EntryItem item,
         boolean allowNetworkProbe
     ) {
+        FaviconManager fm = FaviconManager.getInstance(ctx);
+        Bitmap memBmp = fm.getFaviconInMemory(item.url);
         final FrameLayout avatar = AcidWidgets.createFaviconAvatar(
-            ctx, mIsDarkMode, null, item.title, item.url
+            ctx, mIsDarkMode, memBmp, item.title, item.url
         );
         rowBuilder.leadingCustomView(avatar);
+
+        if (memBmp == null) {
+            final int gen = mRenderGeneration;
+            FaviconManager.FaviconCallback cb = new FaviconManager.FaviconCallback() {
+                @Override
+                public void onFaviconLoaded(String host, Bitmap bitmap) {
+                    if (gen == mRenderGeneration && isShowing() && bitmap != null && !bitmap.isRecycled()) {
+                        AcidWidgets.updateFaviconAvatarView(
+                            avatar, ctx, mIsDarkMode, bitmap, item.title, item.url
+                        );
+                    }
+                }
+            };
+            if (allowNetworkProbe) {
+                fm.loadFaviconAsync(item.url, cb);
+            } else {
+                fm.loadCachedFaviconAsync(item.url, cb);
+            }
+        }
     }
 
     private static long getStartOfDay(long timeMillis) {
@@ -1553,25 +1546,26 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
     }
 
     private String defaultContainerForAdd() {
-        if (mHost == null) return "";
-        String activeCid = mHost.getActiveContainerId();
-        if (activeCid == null || activeCid.isEmpty() || DEFAULT_CONTAINER_ID.equals(activeCid)) {
+        if (mController == null) return "";
+        BrowserController.TabSession active = mController.getActiveTab();
+        if (active == null || active.containerId == null || active.containerId.isEmpty()
+                || VeilContainerManager.DEFAULT_CONTAINER_ID.equals(active.containerId)) {
             return "";
         }
-        return activeCid;
+        return active.containerId;
     }
 
     private String resolveTargetContainerForNewTab(String boundContainerId) {
-        if (mHost != null
+        if (mController != null && mController.getContainerManager() != null
                 && boundContainerId != null && !boundContainerId.trim().isEmpty()
-                && mHost.hasContainer(boundContainerId.trim())) {
+                && mController.getContainerManager().hasContainer(boundContainerId.trim())) {
             return boundContainerId.trim();
         }
-        String activeCid = mHost != null ? mHost.getActiveContainerId() : null;
-        if (activeCid != null && !activeCid.isEmpty()) {
-            return activeCid;
+        BrowserController.TabSession active = mController != null ? mController.getActiveTab() : null;
+        if (active != null && active.containerId != null && !active.containerId.isEmpty()) {
+            return active.containerId;
         }
-        return DEFAULT_CONTAINER_ID;
+        return VeilContainerManager.DEFAULT_CONTAINER_ID;
     }
 
     private void showBookmarkContextMenu(View anchor, final int index, final BrowserDataStore.EntryItem item) {
@@ -1581,8 +1575,8 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             @Override
             public void run() {
                 closeEntireModalFlow();
-                if (mHost != null) {
-                    mHost.openNewTabInContainer(item.url, resolveTargetContainerForNewTab(item.containerId), true);
+                if (mController != null) {
+                    mController.openNewTabInContainer(item.url, resolveTargetContainerForNewTab(item.containerId), true);
                 }
             }
         }));
@@ -1590,8 +1584,8 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             @Override
             public void run() {
                 closeEntireModalFlow();
-                if (mHost != null) {
-                    mHost.openNewTabInContainer(item.url, resolveTargetContainerForNewTab(item.containerId), false);
+                if (mController != null) {
+                    mController.openNewTabInContainer(item.url, resolveTargetContainerForNewTab(item.containerId), false);
                 }
                 AcidFeedback.info(ctx, "已在后台打开新标签");
             }
@@ -1625,21 +1619,21 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
             @Override
             public void run() {
                 closeEntireModalFlow();
-                if (mHost != null) mHost.openNewTabInContainer(item.url, targetCid, true);
+                if (mController != null) mController.openNewTabInContainer(item.url, targetCid, true);
             }
         }));
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_PLUS, "后台打开", new Runnable() {
             @Override
             public void run() {
                 closeEntireModalFlow();
-                if (mHost != null) mHost.openNewTabInContainer(item.url, targetCid, false);
+                if (mController != null) mController.openNewTabInContainer(item.url, targetCid, false);
                 AcidFeedback.info(ctx, "已在后台打开新标签");
             }
         }));
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_BOOKMARK, "添加到书签", new Runnable() {
             @Override
             public void run() {
-                String bound = DEFAULT_CONTAINER_ID.equals(targetCid) ? "" : targetCid;
+                String bound = VeilContainerManager.DEFAULT_CONTAINER_ID.equals(targetCid) ? "" : targetCid;
                 showBookmarkFormDialog(-1, item.title, item.url, "", bound);
             }
         }));
@@ -1726,13 +1720,13 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         LinearLayout layout,
         final String[] selectedContainerId
     ) {
-        if (mHost == null) return;
-        final List<ContainerInfo> containers = mHost.listContainers();
+        if (mController == null || mController.getContainerManager() == null) return;
+        final List<VeilContainerManager.Container> containers = mController.getContainerManager().listContainers();
         if (containers == null || containers.isEmpty()) return;
 
         // If previously bound container no longer exists, display as unbound by default
         String cur = selectedContainerId[0] != null ? selectedContainerId[0].trim() : "";
-        if (!cur.isEmpty() && !mHost.hasContainer(cur)) {
+        if (!cur.isEmpty() && !mController.getContainerManager().hasContainer(cur)) {
             cur = "";
             selectedContainerId[0] = "";
         }
@@ -1753,7 +1747,7 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
         pillIds.add("");
         pillColors.add(Integer.valueOf(AcidTheme.accent(mIsDarkMode)));
         for (int i = 0; i < containers.size(); i++) {
-            ContainerInfo c = containers.get(i);
+            VeilContainerManager.Container c = containers.get(i);
             pillIds.add(c.id);
             int cColor;
             try {
@@ -2136,8 +2130,8 @@ public class BookmarksHistorySheet extends AcidBottomSheetView {
     private void confirmClearContainerHistory(final String containerId) {
         final Context ctx = getContext();
         String label = containerId;
-        if (mHost != null) {
-            ContainerInfo c = mHost.getContainer(containerId);
+        if (mController != null && mController.getContainerManager() != null) {
+            VeilContainerManager.Container c = mController.getContainerManager().getContainer(containerId);
             if (c != null) label = AcidLocale.tr(c.label);
         }
         AcidDialogs.confirmDanger(

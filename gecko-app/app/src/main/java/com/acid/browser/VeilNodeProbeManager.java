@@ -301,15 +301,15 @@ public final class VeilNodeProbeManager {
         if ("US".equals(cc)) {
             if (tz.contains("los_angeles") || tz.contains("phoenix") || tz.contains("denver")
                 || tz.contains("anchorage") || tz.contains("pacific")) {
-                return "us_west";
+                return VeilContainerEnv.PRESET_US_WEST;
             }
-            return "us_en";
+            return VeilContainerEnv.PRESET_US_EN;
         }
-        if ("GB".equals(cc) || "UK".equals(cc)) return "uk_en";
-        if ("JP".equals(cc)) return "jp_ja";
-        if ("CA".equals(cc)) return "ca_en";
-        if ("AU".equals(cc)) return "au_en";
-        if ("CN".equals(cc)) return "cn_zh";
+        if ("GB".equals(cc) || "UK".equals(cc)) return VeilContainerEnv.PRESET_UK_EN;
+        if ("JP".equals(cc)) return VeilContainerEnv.PRESET_JP_JA;
+        if ("CA".equals(cc)) return VeilContainerEnv.PRESET_CA_EN;
+        if ("AU".equals(cc)) return VeilContainerEnv.PRESET_AU_EN;
+        if ("CN".equals(cc)) return VeilContainerEnv.PRESET_CN_ZH;
         return null;
     }
 
@@ -646,6 +646,56 @@ public final class VeilNodeProbeManager {
         }
         node.checkedAt = System.currentTimeMillis();
         return ok;
+    }
+
+    /**
+     * Runs a synchronous connectivity &amp; exit-IP probe for a {@link VeilProxySubscriptionManager.ProxyNode},
+     * used by {@link VeilProxyManager#testProxyAsync(String, VeilProxyManager.TestCallback)}.
+     */
+    public static VeilProxyManager.TestResult probeNodeAsProxyTestSync(
+        VeilProxySubscriptionManager.ProxyNode node,
+        VeilMihomoEngine engine
+    ) {
+        if (node == null) {
+            return new VeilProxyManager.TestResult(false, 0, 0L, "", "", "", "订阅节点不存在");
+        }
+        if (node.isDirectTunnelSupported()) {
+            VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(node.rawProxyUrl);
+            return VeilProxyManager.runProxyProbeSync(ep);
+        }
+        if (engine == null || !engine.isBinaryAvailable()) {
+            return new VeilProxyManager.TestResult(false, 0, 0L, "", "", "", "Mihomo 内核不可用");
+        }
+        long t0 = System.currentTimeMillis();
+        try (VeilMihomoEngine.BatchProbeSession session =
+                 engine.startBatchProbeSession(Collections.singletonList(node))) {
+            int port = session.getPortForNode(node.id);
+            PurityResult pr = probePurityThroughLocalPort(port);
+            long ms = System.currentTimeMillis() - t0;
+            if (pr.ok) {
+                node.purityScore = pr.score;
+                node.purityLabel = pr.label;
+                node.exitIp = pr.exitIp;
+                node.countryCode = pr.countryCode;
+                node.city = pr.city;
+                node.isp = pr.isp;
+                node.timezone = pr.timezone;
+                node.riskSummary = pr.riskSummary;
+                node.latencyMs = ms;
+                node.checkedAt = System.currentTimeMillis();
+                return new VeilProxyManager.TestResult(true, 200, ms, pr.exitIp, pr.countryCode, URL_IPQUERY, "");
+            }
+            long lat = measureLatencyThroughLocalPort(port);
+            if (lat >= 0) {
+                node.latencyMs = lat;
+                node.checkedAt = System.currentTimeMillis();
+                return new VeilProxyManager.TestResult(true, 204, lat, "", "", URL_CF_204, "");
+            }
+            return new VeilProxyManager.TestResult(false, 0, ms, "", "", URL_IPQUERY, pr.error);
+        } catch (Throwable t) {
+            long ms = System.currentTimeMillis() - t0;
+            return new VeilProxyManager.TestResult(false, 0, ms, "", "", "", describeThrowable(t));
+        }
     }
 
     private static void invokeAllQuietly(ExecutorService pool, List<Callable<Void>> tasks) {

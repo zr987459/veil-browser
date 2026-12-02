@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Veil Gecko</string>
+
+    <!-- Language Settings -->
+    <string name="setting_language_title">界面语言</string>
+    <string name="setting_language_dialog_title">选择界面语言</string>
+    <string name="lang_follow_system">跟随系统</string>
+    <string name="lang_zh_cn">简体中文</string>
+    <string name="lang_en">English</string>
+    <string name="toast_language_switched">界面语言已切换为: %1$s</string>
+
+    <!-- Main Menu Tiles -->
+    <string name="menu_title">功能</string>
+    <string name="menu_day_mode">日间模式</string>
+    <string name="menu_night_mode">夜间模式</string>
+    <string name="menu_incognito">无痕模式</string>
+    <string name="menu_bookmarks">书签收藏</string>
+    <string name="menu_history">历史浏览</string>
+    <string name="menu_desktop_mode">电脑模式</string>
+    <string name="menu_mobile_mode">手机模式</string>
+    <string name="menu_downloads">下载管理</string>
+    <string name="menu_settings">设置</string>
+    <string name="menu_model_config">模型配置</string>
+    <string name="menu_adblock">广告拦截</string>
+    <string name="menu_stealth">防指纹</string>
+    <string name="menu_containers">容器隔离</string>
+    <string name="menu_userscripts">脚本管理</string>
+    <string name="menu_skills">技能管理</string>
+    <string name="menu_fullscreen">全屏模式</string>
+    <string name="menu_add_to_home">添加到桌面</string>
+    <string name="menu_about">关于</string>
+
+    <!-- PWA & Desktop Shortcut -->
+    <string name="pwa_dialog_title">添加到桌面</string>
+    <string name="pwa_name_hint">快捷方式名称</string>
+    <string name="pwa_standalone_checkbox">以独立全屏应用打开 (PWA 模式)</string>
+    <string name="pwa_btn_add">添加</string>
+    <string name="pwa_unsupported_url">请先打开一个网页再添加到桌面</string>
+    <string name="pwa_shortcut_sent">已请求系统创建桌面快捷方式</string>
+    <string name="pwa_shortcut_failed">创建桌面快捷方式失败</string>
+    <string name="pwa_action_refresh">刷新页面</string>
+    <string name="pwa_action_open_in_veil">在 Veil 中打开</string>
+    <string name="pwa_action_exit">退出应用模式</string>
+
+    <!-- Address Bar & Takeover Banner -->
+    <string name="address_hint_normal">搜索或输入网址...</string>
+    <string name="address_hint_incognito">无痕模式 · 搜索或输入网址...</string>
+    <string name="takeover_request_title">AI 请求接管</string>
+    <string name="takeover_btn_return_ai">交还AI</string>
+    <string name="takeover_btn_takeover">点此接管</string>
+    <string name="takeover_btn_view">点击查看</string>
+    <string name="takeover_status_fg">自动化运行中 · 页面触控已锁定</string>
+    <string name="takeover_status_bg">后台自动化进行中 · 当前页可自由浏览</string>
+    <string name="takeover_resume_prompt">我已完成手动操作，请观察当前最新页面并继续完成任务。</string>
+
+    <!-- Agent Floating Drawer & Quick Samples -->
+    <string name="agent_new_session">新对话</string>
+    <string name="agent_sessions">会话</string>
+    <string name="agent_input_hint">输入任务指令...</string>
+    <string name="agent_btn_send">发送</string>
+    <string name="agent_btn_stop">停止</string>
+    <string name="agent_btn_continue">继续</string>
+    <string name="agent_welcome_title">Acid Agent</string>
+    <string name="agent_welcome_desc">支持网页操控、信息检索、编写脚本与处理本地文件。</string>
+    <string name="agent_sample_1">帮我下载网盘里的这个文件</string>
+    <string name="agent_sample_2">帮我做一个贪吃蛇游戏并直接展示在页面上</string>
+    <string name="agent_sample_3">帮我去掉当前页面上的广告</string>
+    <string name="agent_sample_4">帮我下载当前页面上的媒体内容</string>
+
+    <!-- Veil Stealth & Anti-Detect Console -->
+    <string name="stealth_sheet_title">隐身防指纹控制台</string>
+    <string name="stealth_status_active">防指纹隐身已激活</string>
+    <string name="stealth_status_native">原机直出模式（未隔离）</string>
+    <string name="stealth_section_presets">区域与语言预设</string>
+    <string name="stealth_section_webrtc">WebRTC 泄漏防护</string>
+    <string name="stealth_webrtc_sanitize">仅中继 (防泄漏)</string>
+    <string name="stealth_webrtc_block">彻底禁用</string>
+    <string name="stealth_webrtc_off">原机直连</string>
+    <string name="stealth_btn_randomize">一键轮换新指纹</string>
+    <string name="stealth_section_verify">检测页验证</string>
+    <string name="stealth_btn_browserleaks">BrowserLeaks WebRTC 检测</string>
+    <string name="stealth_btn_pixelscan">PixelScan 全项指纹检测</string>
+
+    <!-- Veil Phase 3A: Multi-Container & Proxy Isolation -->
+    <string name="container_sheet_title">多容器与代理隔离</string>
+    <string name="container_default_label">默认容器</string>
+    <string name="container_new_button">+ 新建容器</string>
+    <string name="container_edit_title">编辑容器配置</string>
+    <string name="container_create_title">新建隔离容器</string>
+    <string name="container_open_tab">新标签打开</string>
+    <string name="container_proxy_direct">直连</string>
+    <string name="container_proxy_test">测试代理连通性 (6s)</string>
+    <string name="pwa_bind_container">绑定当前容器</string>
+
+    <!-- Veil Phase 3A.2: Account Switch Strip, Cookie Vault & Session Keep-Alive -->
+    <string name="account_strip_setting">显示底部账号快捷切换条</string>
+    <string name="menu_cookie_keepalive">Cookie 与保活</string>
+    <string name="cookie_keepalive_title">Cookie 与登录态保活</string>
+    <string name="cookie_tab_extract">Cookie 提取与导入</string>
+    <string name="cookie_tab_keepalive">登录态保活</string>
+    <string name="keepalive_bg_service">后台锁屏持续保活</string>
+
+    <!-- Veil Phase 3A.3: Proxy Subscriptions & IP Purity -->
+    <string name="menu_proxy_subscriptions">代理订阅</string>
+    <string name="proxy_sub_title">代理订阅与节点纯净度</string>
+    <string name="proxy_sub_pick_node">从订阅选择节点</string>
+
+    <!-- Veil Phase 3A.4: Bookmark Container Binding & Bottom Strip UX -->
+    <string name="bookmark_container_binding">容器绑定</string>
+    <string name="bookmark_container_unbound">不绑定容器</string>
+    <string name="container_open_current_page">在此容器打开当前网页</string>
+    <string name="account_strip_show">显示底部容器条</string>
+    <string name="account_strip_collapsed_toast">已收起底部容器条，长按地址栏容器角标或标签键可随时展开</string>
+
+    <!-- Veil Phase 3A.5: Privacy, Permissions & Container History -->
+    <string name="menu_privacy_center">隐私与权限</string>
+    <string name="privacy_center_title">隐私与权限中心</string>
+    <string name="privacy_tab_site">当前网站</string>
+    <string name="privacy_tab_switches">权限与开关</string>
+    <string name="privacy_tab_data">网站数据</string>
+    <string name="clear_capsule_site_data_remove">清除本网站数据并移出</string>
+    <string name="clear_capsule_site_data">清除本网站数据</string>
+    <string name="clear_current_container_history">清空当前容器历史</string>
+
+    <!-- Veil Phase 3A.6: Dual-Store Extensions Hub & Userscripts -->
+    <string name="menu_extensions_hub">扩展应用</string>
+    <string name="extensions_hub_title">扩展与工具</string>
+    <string name="extensions_section_installed">已安装扩展</string>
+    <string name="extensions_section_tools">快捷工具</string>
+    <string name="extensions_section_stores">扩展商店</string>
+    <string name="extensions_manage_btn">管理扩展</string>
+    <string name="extensions_install_store_btn">商店下载</string>
+    <string name="extensions_import_local_btn">本地导入</string>
+    <string name="userscript_allow_stealth">允许隐身</string>
+    <string name="userscript_new_script">+ 新建脚本</string>
+    <string name="userscript_url_install">URL 安装</string>
+    <string name="userscript_markets">脚本市场</string>
+    <string name="userscript_check_updates">全部更新</string>
+
+    <!-- Veil Phase 3A.7 / beta.8: Google Sign-In 3-Tier Compat & Extension Async Messaging -->
+    <string name="google_signin_compat_title">Google 登录兼容模式</string>
+    <string name="google_signin_compat_desc">登录期间自动切换真实同源 Chromium 身份并暂停隔离 JS Hook，离开后自动恢复原容器指纹</string>
+    <string name="google_signin_mode_edge">Edge 兼容(推荐)</string>
+    <string name="google_signin_mode_clean_chrome">纯净 Chrome</string>
+    <string name="google_signin_mode_off">关闭</string>
+    <string name="google_signin_clear_hint">共享高风险 IP 易触发 Google 异常验证，建议优先切换干净住宅/低风险代理节点并先清一次 accounts.google.com 数据</string>
+    <string name="extension_popup_protected_page">当前为受保护页面，请在普通网页使用</string>
+
+    <!-- Common Dialog Actions -->
+    <string name="action_confirm">确定</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_save">保存</string>
+    <string name="action_delete">删除</string>
+    <string name="action_close">关闭</string>
+</resources>

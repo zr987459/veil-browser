@@ -396,7 +396,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
             dataStore != null && dataStore.isFullscreenEnabled()
         );
         mAdBlockState = new StateSource.MutableBoolState(
-            dataStore != null && dataStore.isAdBlockEnabled()
+            dataStore != null ? dataStore.isAdBlockEnabled() : AdBlockManager.getInstance(context).isEnabled()
         );
         mStealthState = new StateSource.MutableBoolState(false);
         mContainerState = new StateSource.MutableBoolState(false);
@@ -763,7 +763,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         mIncognitoState.syncExternal(isIncognito);
         mDesktopState.syncExternal(isDesktop);
         mFullscreenState.syncExternal(isFullscreen);
-        mAdBlockState.syncExternal(true);
+        mAdBlockState.syncExternal(AdBlockManager.getInstance(getContext()).isEnabled());
         mStealthState.syncExternal(isStealthActive);
         mContainerState.syncExternal(isContainerActive);
         mMcpState.syncExternal(isMcpRunning);

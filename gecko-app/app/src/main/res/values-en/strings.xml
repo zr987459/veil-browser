@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Veil Gecko</string>
+
+    <!-- Language Settings -->
+    <string name="setting_language_title">Language</string>
+    <string name="setting_language_dialog_title">Select Language</string>
+    <string name="lang_follow_system">Follow System</string>
+    <string name="lang_zh_cn">简体中文</string>
+    <string name="lang_en">English</string>
+    <string name="toast_language_switched">Language switched to: %1$s</string>
+
+    <!-- Main Menu Tiles -->
+    <string name="menu_title">Menu</string>
+    <string name="menu_day_mode">Light Mode</string>
+    <string name="menu_night_mode">Dark Mode</string>
+    <string name="menu_incognito">Incognito</string>
+    <string name="menu_bookmarks">Bookmarks</string>
+    <string name="menu_history">History</string>
+    <string name="menu_desktop_mode">Desktop Site</string>
+    <string name="menu_mobile_mode">Mobile Site</string>
+    <string name="menu_downloads">Downloads</string>
+    <string name="menu_settings">Settings</string>
+    <string name="menu_model_config">Models</string>
+    <string name="menu_adblock">AdBlock</string>
+    <string name="menu_stealth">Stealth</string>
+    <string name="menu_containers">Containers</string>
+    <string name="menu_userscripts">Userscripts</string>
+    <string name="menu_skills">Skills</string>
+    <string name="menu_fullscreen">Fullscreen</string>
+    <string name="menu_add_to_home">Add to Home Screen</string>
+    <string name="menu_about">About</string>
+
+    <!-- PWA & Desktop Shortcut -->
+    <string name="pwa_dialog_title">Add to Home Screen</string>
+    <string name="pwa_name_hint">Shortcut name</string>
+    <string name="pwa_standalone_checkbox">Open as standalone app (PWA mode)</string>
+    <string name="pwa_btn_add">Add</string>
+    <string name="pwa_unsupported_url">Open a web page before adding to Home Screen</string>
+    <string name="pwa_shortcut_sent">Home screen shortcut request sent</string>
+    <string name="pwa_shortcut_failed">Failed to create home screen shortcut</string>
+    <string name="pwa_action_refresh">Refresh</string>
+    <string name="pwa_action_open_in_veil">Open in Veil</string>
+    <string name="pwa_action_exit">Exit App Mode</string>
+
+    <!-- Address Bar & Takeover Banner -->
+    <string name="address_hint_normal">Search or enter URL...</string>
+    <string name="address_hint_incognito">Incognito · Search or enter URL...</string>
+    <string name="takeover_request_title">AI Takeover Requested</string>
+    <string name="takeover_btn_return_ai">Return to AI</string>
+    <string name="takeover_btn_takeover">Take Over</string>
+    <string name="takeover_btn_view">View Tab</string>
+    <string name="takeover_status_fg">Agent running · Touch locked</string>
+    <string name="takeover_status_bg">Agent running in background · Free to browse</string>
+    <string name="takeover_resume_prompt">I have completed the manual action. Please observe the current page and continue the task.</string>
+
+    <!-- Agent Floating Drawer & Quick Samples -->
+    <string name="agent_new_session">New Chat</string>
+    <string name="agent_sessions">Chats</string>
+    <string name="agent_input_hint">Enter task...</string>
+    <string name="agent_btn_send">Send</string>
+    <string name="agent_btn_stop">Stop</string>
+    <string name="agent_btn_continue">Resume</string>
+    <string name="agent_welcome_title">Acid Agent</string>
+    <string name="agent_welcome_desc">Browse pages, automate actions, write scripts, and process local files.</string>
+    <string name="agent_sample_1">Download this file from the cloud drive</string>
+    <string name="agent_sample_2">Build a Snake game and display it on the page</string>
+    <string name="agent_sample_3">Remove ads on the current page</string>
+    <string name="agent_sample_4">Download media from the current page</string>
+
+    <!-- Veil Stealth & Anti-Detect Console -->
+    <string name="stealth_sheet_title">Stealth &amp; Anti-Detect</string>
+    <string name="stealth_status_active">Stealth Protection Active</string>
+    <string name="stealth_status_native">Native Mode (Unisolated)</string>
+    <string name="stealth_section_presets">Region &amp; Locale Presets</string>
+    <string name="stealth_section_webrtc">WebRTC Leak Protection</string>
+    <string name="stealth_webrtc_sanitize">Relay Only (Safe)</string>
+    <string name="stealth_webrtc_block">Block All</string>
+    <string name="stealth_webrtc_off">Native</string>
+    <string name="stealth_btn_randomize">Randomize Fingerprint</string>
+    <string name="stealth_section_verify">Fingerprint Verification</string>
+    <string name="stealth_btn_browserleaks">Test BrowserLeaks WebRTC</string>
+    <string name="stealth_btn_pixelscan">Test PixelScan Fingerprint</string>
+
+    <!-- Veil Phase 3A: Multi-Container & Proxy Isolation -->
+    <string name="container_sheet_title">Containers &amp; Proxy</string>
+    <string name="container_default_label">Default Container</string>
+    <string name="container_new_button">+ New Container</string>
+    <string name="container_edit_title">Edit Container</string>
+    <string name="container_create_title">New Container</string>
+    <string name="container_open_tab">Open Tab</string>
+    <string name="container_proxy_direct">Direct</string>
+    <string name="container_proxy_test">Test Proxy (6s)</string>
+    <string name="pwa_bind_container">Bind to container</string>
+
+    <!-- Veil Phase 3A.2: Account Switch Strip, Cookie Vault & Session Keep-Alive -->
+    <string name="account_strip_setting">Show Bottom Account Switch Strip</string>
+    <string name="menu_cookie_keepalive">Cookies &amp; Keep-Alive</string>
+    <string name="cookie_keepalive_title">Cookies &amp; Session Keep-Alive</string>
+    <string name="cookie_tab_extract">Extract &amp; Import Cookies</string>
+    <string name="cookie_tab_keepalive">Session Keep-Alive</string>
+    <string name="keepalive_bg_service">Background &amp; Lock-Screen Keep-Alive</string>
+
+    <!-- Veil Phase 3A.3: Proxy Subscriptions & IP Purity -->
+    <string name="menu_proxy_subscriptions">Subscriptions</string>
+    <string name="proxy_sub_title">Proxy Subscriptions &amp; Purity</string>
+    <string name="proxy_sub_pick_node">Pick from Subscription</string>
+
+    <!-- Veil Phase 3A.4: Bookmark Container Binding & Bottom Strip UX -->
+    <string name="bookmark_container_binding">Container</string>
+    <string name="bookmark_container_unbound">Unbound (Follow Current)</string>
+    <string name="container_open_current_page">Open Current Page in This Container</string>
+    <string name="account_strip_show">Show Bottom Container Strip</string>
+    <string name="account_strip_collapsed_toast">Container strip collapsed. Long-press the address bar container badge or Tabs button to expand.</string>
+
+    <!-- Veil Phase 3A.5: Privacy, Permissions & Container History -->
+    <string name="menu_privacy_center">Privacy &amp; Perms</string>
+    <string name="privacy_center_title">Privacy &amp; Permissions</string>
+    <string name="privacy_tab_site">Current Site</string>
+    <string name="privacy_tab_switches">Switches</string>
+    <string name="privacy_tab_data">Site Data</string>
+    <string name="clear_capsule_site_data_remove">Clear Site Data &amp; Remove</string>
+    <string name="clear_capsule_site_data">Clear Site Data</string>
+    <string name="clear_current_container_history">Clear Current Container History</string>
+
+    <!-- Veil Phase 3A.6: Dual-Store Extensions Hub & Userscripts -->
+    <string name="menu_extensions_hub">Extensions</string>
+    <string name="extensions_hub_title">Extensions &amp; Tools</string>
+    <string name="extensions_section_installed">Installed Extensions</string>
+    <string name="extensions_section_tools">Quick Tools</string>
+    <string name="extensions_section_stores">Extension Stores</string>
+    <string name="extensions_manage_btn">Manage</string>
+    <string name="extensions_install_store_btn">Install URL</string>
+    <string name="extensions_import_local_btn">Import File</string>
+    <string name="userscript_allow_stealth">Stealth</string>
+    <string name="userscript_new_script">+ New Script</string>
+    <string name="userscript_url_install">URL Install</string>
+    <string name="userscript_markets">Markets</string>
+    <string name="userscript_check_updates">Check Updates</string>
+
+    <!-- Veil Phase 3A.7 / beta.8: Google Sign-In 3-Tier Compat & Extension Async Messaging -->
+    <string name="google_signin_compat_title">Google Sign-In Compatibility</string>
+    <string name="google_signin_compat_desc">Switches to native Chromium identity and pauses anti-detect JS hooks during sign-in, then restores your container profile</string>
+    <string name="google_signin_mode_edge">Edge (Rec.)</string>
+    <string name="google_signin_mode_clean_chrome">Clean Chrome</string>
+    <string name="google_signin_mode_off">Off</string>
+    <string name="google_signin_clear_hint">Shared/high-risk IPs often trigger Google verification. Use a clean residential/low-risk proxy node and clear accounts.google.com data first if sign-in previously failed.</string>
+    <string name="extension_popup_protected_page">Protected page; use on normal websites</string>
+
+    <!-- Common Dialog Actions -->
+    <string name="action_confirm">OK</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_close">Close</string>
+</resources>

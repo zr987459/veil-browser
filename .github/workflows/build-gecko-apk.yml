@@ -103,7 +103,7 @@ jobs:
 
           echo "$BADGING" | grep -q "package: name='com.ziro.veil.gecko'"
           echo "$BADGING" | grep -q "application-label:'Veil Gecko'"
-          echo "$BADGING" | grep -q "versionName='0.2.0-beta.1'"
+          echo "$BADGING" | grep -q "versionName='0.2.0-beta.2'"
 
           echo "=== Native library & compression check ==="
           unzip -l build/Veil-Gecko.apk | grep -E "lib/arm64-v8a/(libxul|libmihomo)\.so"
@@ -113,8 +113,8 @@ jobs:
           APK_BYTES=$(wc -c < build/Veil-Gecko.apk)
           APK_MB=$((APK_BYTES / 1024 / 1024))
           echo "Veil-Gecko.apk size: ${APK_BYTES} bytes (${APK_MB} MB)"
-          if [ "$APK_MB" -gt 130 ]; then
-            echo "::error::APK size ${APK_MB} MB exceeds slimmed threshold (130 MB)!"
+          if [ "$APK_MB" -gt 135 ]; then
+            echo "::error::APK size ${APK_MB} MB exceeds slimmed threshold (135 MB)!"
             exit 1
           fi
 

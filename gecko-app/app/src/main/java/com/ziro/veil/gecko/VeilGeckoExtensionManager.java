@@ -1,23 +1,27 @@
 package com.ziro.veil.gecko;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import com.google.android.material.bottomsheet.BottomSheetBehavior;
-import com.google.android.material.bottomsheet.BottomSheetDialog;
-import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.acid.browser.AcidTheme;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -116,7 +120,7 @@ public class VeilGeckoExtensionManager {
   private final List<WebExtension> userExtensions = new ArrayList<>();
   private final Map<String, WebExtension.Action> defaultActions = new HashMap<>();
   private int autoApproveCount = 0;
-  private BottomSheetDialog activePopupDialog;
+  private Dialog activePopupDialog;
 
   public VeilGeckoExtensionManager(
       @NonNull Activity activity,
@@ -182,7 +186,7 @@ public class VeilGeckoExtensionManager {
             String name =
                 extension.metaData.name != null ? extension.metaData.name : extension.id;
             int permCount = permissions.length + origins.length;
-            new MaterialAlertDialogBuilder(activity)
+            new AlertDialog.Builder(activity)
                 .setTitle("安装 Firefox 扩展")
                 .setMessage(
                     "确认将「"
@@ -314,6 +318,17 @@ public class VeilGeckoExtensionManager {
         });
   }
 
+  public void setTabActive(@Nullable GeckoSession session, boolean active) {
+    if (session == null) return;
+    try {
+      controller.setTabActive(session, active);
+    } catch (Throwable ignored) {}
+  }
+
+  public boolean hasExtensionAction(@Nullable String extensionId) {
+    return extensionId != null && defaultActions.containsKey(extensionId);
+  }
+
   private GeckoResult<GeckoSession> openExtensionPopupSheet(
       @NonNull WebExtension extension, @NonNull WebExtension.Action action) {
     if (activePopupDialog != null && activePopupDialog.isShowing()) {
@@ -325,14 +340,21 @@ public class VeilGeckoExtensionManager {
             new GeckoSessionSettings.Builder().useTrackingProtection(true).build());
     popupSession.open(runtime);
 
-    BottomSheetDialog dialog = new BottomSheetDialog(activity);
+    Dialog dialog = new Dialog(activity);
+    dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
     activePopupDialog = dialog;
+
+    float density = activity.getResources().getDisplayMetrics().density;
+    boolean dark = AcidTheme.isDarkMode();
 
     LinearLayout root = new LinearLayout(activity);
     root.setOrientation(LinearLayout.VERTICAL);
-    root.setBackgroundColor(Color.WHITE);
+    GradientDrawable sheetBg = new GradientDrawable();
+    sheetBg.setColor(dark ? 0xFF1E222A : Color.WHITE);
+    float r = 16f * density;
+    sheetBg.setCornerRadii(new float[] {r, r, r, r, 0f, 0f, 0f, 0f});
+    root.setBackground(sheetBg);
 
-    float density = activity.getResources().getDisplayMetrics().density;
     int padH = (int) (16 * density);
     int padV = (int) (12 * density);
 
@@ -340,7 +362,7 @@ public class VeilGeckoExtensionManager {
     header.setOrientation(LinearLayout.HORIZONTAL);
     header.setGravity(Gravity.CENTER_VERTICAL);
     header.setPadding(padH, padV, padH, padV);
-    header.setBackgroundColor(0xFFF9FAFB);
+    header.setBackgroundColor(dark ? 0xFF252A34 : 0xFFF9FAFB);
 
     TextView titleView = new TextView(activity);
     String titleText =
@@ -348,7 +370,7 @@ public class VeilGeckoExtensionManager {
     titleView.setText("🧩 " + titleText);
     titleView.setTextSize(15);
     titleView.setTypeface(null, Typeface.BOLD);
-    titleView.setTextColor(0xFF111827);
+    titleView.setTextColor(dark ? 0xFFF3F4F6 : 0xFF111827);
     LinearLayout.LayoutParams titleLp =
         new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     header.addView(titleView, titleLp);
@@ -390,6 +412,12 @@ public class VeilGeckoExtensionManager {
         });
 
     dialog.setContentView(root);
+    Window w = dialog.getWindow();
+    if (w != null) {
+      w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+      w.setGravity(Gravity.BOTTOM);
+      w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT);
+    }
     dialog.setOnDismissListener(
         d -> {
           geckoView.releaseSession();
@@ -398,11 +426,6 @@ public class VeilGeckoExtensionManager {
             activePopupDialog = null;
           }
         });
-
-    BottomSheetBehavior<?> behavior = dialog.getBehavior();
-    behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
-    behavior.setSkipCollapsed(true);
-    behavior.setDraggable(false);
 
     dialog.show();
     return GeckoResult.fromValue(popupSession);

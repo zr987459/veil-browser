@@ -25,15 +25,6 @@ public class TabSessionRepository {
     private static final String TAG = "AcidTabSessionRepo";
     public static final String PREF_SAVED_TABS = "saved_tabs_session";
     public static final String PREF_NAME = BrowserDataStore.PREF_NAME;
-    public static final String DEFAULT_CONTAINER_ID = "default";
-    public static final String HOME_URL = "resource://android/assets/home.html";
-    public static final int MAX_TABS = 20;
-
-    private static String normalizeContainerId(String id) {
-        if (id == null) return DEFAULT_CONTAINER_ID;
-        String cleaned = id.trim().replaceAll("[^a-zA-Z0-9_-]", "");
-        return cleaned.isEmpty() ? DEFAULT_CONTAINER_ID : cleaned;
-    }
 
     public static final class SavedTabEntry {
         public final String url;
@@ -42,14 +33,14 @@ public class TabSessionRepository {
         public final String containerId;
 
         public SavedTabEntry(String url, String title, boolean isDesktopMode) {
-            this(url, title, isDesktopMode, DEFAULT_CONTAINER_ID);
+            this(url, title, isDesktopMode, VeilContainerManager.DEFAULT_CONTAINER_ID);
         }
 
         public SavedTabEntry(String url, String title, boolean isDesktopMode, String containerId) {
             this.url = url != null ? url : "";
             this.title = title != null ? title : "";
             this.isDesktopMode = isDesktopMode;
-            this.containerId = normalizeContainerId(containerId);
+            this.containerId = VeilContainerManager.normalizeContainerId(containerId);
         }
     }
 
@@ -116,11 +107,11 @@ public class TabSessionRepository {
 
         String fallbackHome = (effectiveHomeUrl != null && !effectiveHomeUrl.isEmpty())
             ? effectiveHomeUrl
-            : HOME_URL;
+            : BrowserController.HOME_URL;
 
         if ("acid://home".equals(lower)
             || "about:home".equals(lower)
-            || HOME_URL.equals(trimmed)) {
+            || BrowserController.HOME_URL.equals(trimmed)) {
             return fallbackHome;
         }
 
@@ -223,13 +214,13 @@ public class TabSessionRepository {
         }
         int active = Math.max(0, mappedActive);
         List<SavedTabEntry> capped = validList;
-        if (validList.size() > MAX_TABS) {
-            if (active < MAX_TABS) {
-                capped = new ArrayList<SavedTabEntry>(validList.subList(0, MAX_TABS));
+        if (validList.size() > BrowserController.MAX_TABS) {
+            if (active < BrowserController.MAX_TABS) {
+                capped = new ArrayList<SavedTabEntry>(validList.subList(0, BrowserController.MAX_TABS));
             } else {
-                int start = active - MAX_TABS + 1;
+                int start = active - BrowserController.MAX_TABS + 1;
                 capped = new ArrayList<SavedTabEntry>(validList.subList(start, active + 1));
-                active = MAX_TABS - 1;
+                active = BrowserController.MAX_TABS - 1;
             }
         }
         return new SavedTabSession(capped, active);
@@ -321,7 +312,7 @@ public class TabSessionRepository {
                             o.optString("url", ""),
                             o.optString("title", ""),
                             o.optBoolean("desktop", false),
-                            o.optString("containerId", DEFAULT_CONTAINER_ID)
+                            o.optString("containerId", VeilContainerManager.DEFAULT_CONTAINER_ID)
                         );
                     }
                 } catch (Exception e) {
