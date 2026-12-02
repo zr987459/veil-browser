@@ -35,8 +35,12 @@ import android.widget.TextView;
 import com.ziro.veil.gecko.VeilGeckoExtensionManager;
 import com.ziro.veil.gecko.VeilGeckoUrlUtils;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Thin Browser Activity Orchestrator:
@@ -296,9 +300,43 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     }
 
     private BroadcastReceiver mDownloadReceiver;
+    private static final AtomicBoolean sCrashRecorderInstalled = new AtomicBoolean(false);
+    private static final int MAX_CRASH_LOG_BYTES = 16 * 1024;
+
+    private static void installCrashRecorder(Context context) {
+        if (context == null || !sCrashRecorderInstalled.compareAndSet(false, true)) return;
+        final Context appCtx = context.getApplicationContext();
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread thread, Throwable throwable) {
+                try {
+                    File out = new File(appCtx.getFilesDir(), "last_crash.txt");
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("ts=").append(System.currentTimeMillis())
+                      .append(" sdk=").append(Build.VERSION.SDK_INT)
+                      .append(" ver=").append(BuildInfo.VERSION_NAME)
+                      .append(" thread=").append(thread != null ? thread.getName() : "unknown")
+                      .append('\n')
+                      .append(Log.getStackTraceString(throwable));
+                    byte[] raw = sb.toString().getBytes(StandardCharsets.UTF_8);
+                    int len = Math.min(raw.length, MAX_CRASH_LOG_BYTES);
+                    try (FileOutputStream fos = new FileOutputStream(out, false)) {
+                        fos.write(raw, 0, len);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (prev != null) {
+                        prev.uncaughtException(thread, throwable);
+                    }
+                }
+            }
+        });
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        installCrashRecorder(this);
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -342,7 +380,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
         });
 
-        if (Build.VERSION.SDK_INT >= 23) {
+        if (Build.VERSION.SDK_INT >= 23 && Build.VERSION.SDK_INT <= 32) {
             if (checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{
@@ -399,7 +437,16 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 }
             }
         };
-        registerReceiver(mDownloadReceiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+        IntentFilter dlFilter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(mDownloadReceiver, dlFilter, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(mDownloadReceiver, dlFilter);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to register download receiver", t);
+        }
 
         applyTheme(mIsDarkMode);
         if (mDataStore != null && mDataStore.isFullscreenEnabled()) {
@@ -1826,14 +1873,36 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets insets) {
                     boolean activeFullscreen = mIsFullscreenMode
                         || (mController != null && mController.isCustomViewShowing());
+                    int leftPad = 0;
+                    int topPad = 0;
+                    int rightPad = 0;
                     int bottomPad = 0;
-                    if (activeFullscreen && mCustomViewContainer.getVisibility() != View.VISIBLE) {
-                        bottomPad = extractImeBottomInset(insets);
+                    if (activeFullscreen) {
+                        if (mCustomViewContainer.getVisibility() != View.VISIBLE) {
+                            bottomPad = extractImeBottomInset(insets);
+                        }
+                    } else {
+                        android.graphics.Insets sys = insets.getInsets(
+                            android.view.WindowInsets.Type.systemBars()
+                                | android.view.WindowInsets.Type.displayCutout()
+                        );
+                        android.graphics.Insets ime = insets.getInsets(
+                            android.view.WindowInsets.Type.ime()
+                        );
+                        leftPad = sys.left;
+                        topPad = sys.top;
+                        rightPad = sys.right;
+                        bottomPad = Math.max(sys.bottom, ime.bottom);
                     }
-                    if (v.getPaddingBottom() != bottomPad || v.getPaddingTop() != 0) {
-                        v.setPadding(0, 0, 0, bottomPad);
+                    if (v.getPaddingLeft() != leftPad
+                        || v.getPaddingTop() != topPad
+                        || v.getPaddingRight() != rightPad
+                        || v.getPaddingBottom() != bottomPad) {
+                        v.setPadding(leftPad, topPad, rightPad, bottomPad);
                     }
-                    return v.onApplyWindowInsets(insets);
+                    return v.onApplyWindowInsets(
+                        insets.inset(leftPad, topPad, rightPad, bottomPad)
+                    );
                 }
             });
         }
@@ -2685,6 +2754,16 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             Window window = getWindow();
             window.setStatusBarColor(bar);
             window.setNavigationBarColor(bar);
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    android.view.WindowInsetsController ic = window.getInsetsController();
+                    if (ic != null) {
+                        int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        ic.setSystemBarsAppearance(dark ? 0 : mask, mask);
+                    }
+                } catch (Throwable ignored) {}
+            }
             if (Build.VERSION.SDK_INT >= 23) {
                 int flags = window.getDecorView().getSystemUiVisibility();
                 if (!dark) {
@@ -2704,7 +2783,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
         }
 
-        getWindow().setBackgroundDrawable(new ColorDrawable(bg));
+        getWindow().setBackgroundDrawable(new ColorDrawable(bar));
+        if (mRootContainer != null) mRootContainer.setBackgroundColor(bar);
         mMainContentLayout.setBackgroundColor(bg);
         if (mCenterFrame != null) mCenterFrame.setBackgroundColor(bg);
         if (mWebViewContainer != null) mWebViewContainer.setBackgroundColor(bg);

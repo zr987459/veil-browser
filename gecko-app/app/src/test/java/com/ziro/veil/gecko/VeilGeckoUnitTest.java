@@ -18,7 +18,9 @@ import com.acid.browser.VeilProxyTunnel;
 import com.acid.browser.VeilSitePrivacyManager;
 import com.acid.browser.WebAppShortcutManager;
 import com.acid.browser.download.DownloadCoordinator;
+import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -267,5 +269,45 @@ public class VeilGeckoUnitTest {
     assertEquals(
         VeilSitePrivacyManager.PERM_NOTIFICATIONS,
         VeilSitePrivacyManager.normalizePermissionType("notifications"));
+  }
+
+  @Test
+  public void targetSdk35ManifestAndReceiverGuardsPresent() throws Exception {
+    File manifest = resolveGeckoAppFile("src/main/AndroidManifest.xml");
+    String manifestXml = new String(Files.readAllBytes(manifest.toPath()), StandardCharsets.UTF_8);
+    assertTrue(
+        "AndroidManifest.xml must declare FOREGROUND_SERVICE_DATA_SYNC",
+        manifestXml.contains("android.permission.FOREGROUND_SERVICE_DATA_SYNC"));
+    assertTrue(
+        "AndroidManifest.xml must declare POST_NOTIFICATIONS",
+        manifestXml.contains("android.permission.POST_NOTIFICATIONS"));
+    assertTrue(
+        "VeilKeepAliveService must declare foregroundServiceType=\"dataSync\"",
+        manifestXml.contains("android:foregroundServiceType=\"dataSync\""));
+
+    File browserActivity = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserActivity.java");
+    String activitySrc =
+        new String(Files.readAllBytes(browserActivity.toPath()), StandardCharsets.UTF_8);
+    assertTrue(
+        "BrowserActivity must specify Context.RECEIVER_EXPORTED on API 33+",
+        activitySrc.contains("Context.RECEIVER_EXPORTED"));
+
+    File keepAliveSvc =
+        resolveGeckoAppFile("src/main/java/com/acid/browser/VeilKeepAliveService.java");
+    String svcSrc = new String(Files.readAllBytes(keepAliveSvc.toPath()), StandardCharsets.UTF_8);
+    assertTrue(
+        "VeilKeepAliveService must pass FOREGROUND_SERVICE_TYPE_DATA_SYNC on API 29+",
+        svcSrc.contains("FOREGROUND_SERVICE_TYPE_DATA_SYNC"));
+  }
+
+  private static File resolveGeckoAppFile(String relativeToApp) {
+    String[] prefixes = new String[] {"", "app/", "gecko-app/app/"};
+    for (String prefix : prefixes) {
+      File candidate = new File(prefix + relativeToApp);
+      if (candidate.isFile()) {
+        return candidate;
+      }
+    }
+    throw new AssertionError("Cannot locate " + relativeToApp + " from " + new File(".").getAbsolutePath());
   }
 }

@@ -83,7 +83,15 @@ public class VeilKeepAliveService extends Service {
         int count = intent != null ? intent.getIntExtra(EXTRA_RULE_COUNT, 0) : 0;
         try {
             Notification notification = buildNotification(count);
-            startForeground(NOTIFICATION_ID, notification);
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                );
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "Failed to enter foreground mode", t);
         }

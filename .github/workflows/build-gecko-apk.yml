@@ -102,9 +102,21 @@ jobs:
           BADGING="$("$AAPT" dump badging build/Veil-Gecko.apk)"
           echo "$BADGING" | head -n 15
 
+          EXPECTED_VER="$(sed -n 's/.*versionName[[:space:]]*"\([^"]*\)".*/\1/p' gecko-app/app/build.gradle | head -n 1)"
+          if [ -z "$EXPECTED_VER" ]; then
+            echo "::error::Could not extract versionName from gecko-app/app/build.gradle!"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF#refs/tags/v}"
+            if [ "$EXPECTED_VER" != "$TAG_VER" ]; then
+              echo "::error::Tag version '$TAG_VER' does not match build.gradle versionName '$EXPECTED_VER'!"
+              exit 1
+            fi
+          fi
           echo "$BADGING" | grep -q "package: name='com.ziro.veil.gecko'"
           echo "$BADGING" | grep -q "application-label:'Veil Gecko'"
-          echo "$BADGING" | grep -q "versionName='0.2.0-beta.3'"
+          echo "$BADGING" | grep -q "versionName='${EXPECTED_VER}'"
 
           echo "=== Native library & compression check ==="
           unzip -l build/Veil-Gecko.apk | grep -E "lib/arm64-v8a/(libxul|libmihomo)\.so"
