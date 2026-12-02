@@ -233,7 +233,7 @@ public final class VeilAntiDetectJs {
             "          defineGetter(navProto, 'webdriver', function() { return false; }, navType);",
             "          if (C.gpc) {",
             "            defineGetter(navProto, 'globalPrivacyControl', function() { return true; }, navType);",
-            "          }",,
+            "          }",
             "          if (C.locale) {",
             "            defineGetter(navProto, 'language', function() { return C.locale; }, navType);",
             "          }",
