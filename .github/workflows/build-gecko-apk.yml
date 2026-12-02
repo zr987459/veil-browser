@@ -50,6 +50,17 @@ jobs:
             "$SDKMANAGER" "platforms;android-37.2"
           fi
 
+      - name: Cache Mihomo core binary (v1.19.34 arm64-v8a)
+        uses: actions/cache@v4
+        with:
+          path: gecko-app/app/src/main/jniLibs/arm64-v8a/libmihomo.so
+          key: mihomo-v1.19.34-arm64-v8a
+
+      - name: Fetch Mihomo v1.19.34 native binary
+        run: |
+          MIHOMO_OUT_DIR=gecko-app/app/src/main/jniLibs/arm64-v8a bash scripts/fetch-mihomo.sh
+          ls -lh gecko-app/app/src/main/jniLibs/arm64-v8a/libmihomo.so
+
       - name: Prepare signing keystore (release secret or debug fallback)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -76,7 +87,7 @@ jobs:
         run: |
           gradle -p gecko-app testDebugUnitTest assembleRelease --no-daemon
 
-      - name: Verify APK package, label, and signature
+      - name: Verify APK package, native libs, slim size, and signature
         run: |
           mkdir -p build
           ls -la gecko-app/app/build/outputs/apk/release/
@@ -92,6 +103,20 @@ jobs:
 
           echo "$BADGING" | grep -q "package: name='com.ziro.veil.gecko'"
           echo "$BADGING" | grep -q "application-label:'Veil Gecko'"
+          echo "$BADGING" | grep -q "versionName='0.2.0-beta.1'"
+
+          echo "=== Native library & compression check ==="
+          unzip -l build/Veil-Gecko.apk | grep -E "lib/arm64-v8a/(libxul|libmihomo)\.so"
+          unzip -l build/Veil-Gecko.apk | grep -q "lib/arm64-v8a/libxul.so"
+          unzip -l build/Veil-Gecko.apk | grep -q "lib/arm64-v8a/libmihomo.so"
+
+          APK_BYTES=$(wc -c < build/Veil-Gecko.apk)
+          APK_MB=$((APK_BYTES / 1024 / 1024))
+          echo "Veil-Gecko.apk size: ${APK_BYTES} bytes (${APK_MB} MB)"
+          if [ "$APK_MB" -gt 130 ]; then
+            echo "::error::APK size ${APK_MB} MB exceeds slimmed threshold (130 MB)!"
+            exit 1
+          fi
 
           echo "=== apksigner verify ==="
           "$APKSIGNER" verify --verbose --print-certs build/Veil-Gecko.apk

@@ -11,6 +11,17 @@ let tabIdToContext = Object.create(null);
 let activeContextId = "veil_default";
 let expectedContextId = null;
 
+function isLoopbackRequest(details) {
+  if (!details || !details.url) return false;
+  try {
+    const parsed = new URL(details.url);
+    const host = (parsed.hostname || "").toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch (e) {
+    return false;
+  }
+}
+
 function normalizeProxySpec(raw) {
   if (!raw || typeof raw !== "object") {
     return { type: "direct" };
@@ -45,7 +56,6 @@ function normalizeProxySpec(raw) {
       type: type,
       host: String(raw.host),
       port: portNum,
-      proxyDNS: raw.proxyDNS !== false,
       username: raw.username ? String(raw.username) : "",
       password: raw.password ? String(raw.password) : ""
     };
@@ -100,8 +110,7 @@ function toFirefoxProxyResponse(raw) {
     return {
       type: spec.type,
       host: spec.host,
-      port: spec.port,
-      proxyDNS: spec.proxyDNS
+      port: spec.port
     };
   }
   return spec;
@@ -173,6 +182,9 @@ if (browser.proxy && browser.proxy.onRequest) {
   browser.proxy.onRequest.addListener(
     (details) => {
       try {
+        if (isLoopbackRequest(details)) {
+          return { type: "direct" };
+        }
         const raw = resolveRawSpec(details);
         return toFirefoxProxyResponse(raw);
       } catch (e) {

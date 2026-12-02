@@ -1,22 +1,32 @@
 package com.ziro.veil.gecko;
 
+import com.acid.browser.VeilProxySubscriptionManager;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Isolated browser container profile backed by GeckoView's native contextId
- * and per-container proxy routing.
+ * Isolated browser container profile backed by GeckoView's native contextId,
+ * per-container proxy / Mihomo node routing, and smart same-site host tracking.
  */
 public class VeilGeckoContainer {
   public static final String DEFAULT_ID = "default";
   public static final String PROXY_DIRECT = "direct";
   public static final String PROXY_HTTP = "http";
   public static final String PROXY_SOCKS5 = "socks5";
+  public static final String PROXY_MIHOMO = "mihomo";
+
+  public static final int MAX_KNOWN_SITE_HOSTS = 256;
 
   public static final int[] PALETTE = new int[] {
     0xFF0F766E, // Teal
@@ -24,7 +34,9 @@ public class VeilGeckoContainer {
     0xFF7C3AED, // Purple
     0xFFD97706, // Amber
     0xFFDC2626, // Red
-    0xFFDB2777  // Pink
+    0xFFDB2777, // Pink
+    0xFF0891B2, // Cyan
+    0xFF65A30D  // Lime
   };
 
   public final String id;
@@ -35,7 +47,11 @@ public class VeilGeckoContainer {
   public int proxyPort;
   public String proxyUser;
   public String proxyPass;
+  public String proxyUri;
+  public String proxyNodeName;
   public boolean desktopMode;
+  public boolean trackingProtection;
+  private final Set<String> knownSiteHosts = new LinkedHashSet<>();
 
   public VeilGeckoContainer(String id, String name, int color) {
     this.id = sanitizeId(id);
@@ -46,13 +62,20 @@ public class VeilGeckoContainer {
     this.proxyPort = 0;
     this.proxyUser = "";
     this.proxyPass = "";
+    this.proxyUri = "";
+    this.proxyNodeName = "";
     this.desktopMode = false;
+    this.trackingProtection = true;
   }
 
   public static String sanitizeId(String raw) {
     if (raw == null) return DEFAULT_ID;
     String cleaned = raw.trim().replaceAll("[^a-zA-Z0-9_-]", "");
     return cleaned.isEmpty() ? DEFAULT_ID : cleaned;
+  }
+
+  public boolean isDefault() {
+    return DEFAULT_ID.equals(id);
   }
 
   public String getContextId() {
@@ -73,7 +96,15 @@ public class VeilGeckoContainer {
         .toLowerCase(Locale.ROOT);
   }
 
+  public boolean isMihomoNodeBound() {
+    return PROXY_MIHOMO.equalsIgnoreCase(proxyType)
+        || (proxyUri != null && VeilProxySubscriptionManager.isVeilNodeUri(proxyUri));
+  }
+
   public boolean hasActiveProxy() {
+    if (isMihomoNodeBound()) {
+      return proxyUri != null && !proxyUri.trim().isEmpty();
+    }
     return !PROXY_DIRECT.equalsIgnoreCase(proxyType)
         && proxyHost != null
         && !proxyHost.trim().isEmpty()
@@ -85,26 +116,63 @@ public class VeilGeckoContainer {
     if (!hasActiveProxy()) {
       return "直连";
     }
+    if (isMihomoNodeBound()) {
+      if (proxyNodeName != null && !proxyNodeName.trim().isEmpty()) {
+        return proxyNodeName.trim();
+      }
+      return VeilProxySubscriptionManager.resolveMaskedDisplay(proxyUri);
+    }
     String scheme = PROXY_SOCKS5.equalsIgnoreCase(proxyType) ? "socks5" : "http";
     return scheme + "://" + proxyHost.trim() + ":" + proxyPort;
   }
 
-  public void applyProxyUrl(String rawUrl) {
-    if (rawUrl == null || rawUrl.trim().isEmpty()) {
-      proxyType = PROXY_DIRECT;
+  public void clearProxy() {
+    proxyType = PROXY_DIRECT;
+    proxyHost = "";
+    proxyPort = 0;
+    proxyUser = "";
+    proxyPass = "";
+    proxyUri = "";
+    proxyNodeName = "";
+  }
+
+  public void bindSubscriptionNode(VeilProxySubscriptionManager.ProxyNode node) {
+    if (node == null) {
+      clearProxy();
+      return;
+    }
+    if (node.isDirectTunnelSupported() && node.directProxyUri != null && !node.directProxyUri.isEmpty()) {
+      applyProxyUrl(node.directProxyUri);
+      proxyNodeName = node.name != null ? node.name : "";
+    } else {
+      proxyType = PROXY_MIHOMO;
       proxyHost = "";
       proxyPort = 0;
       proxyUser = "";
       proxyPass = "";
+      proxyUri = node.toVeilNodeUri();
+      proxyNodeName = node.name != null ? node.name : VeilProxySubscriptionManager.resolveMaskedDisplay(proxyUri);
+    }
+  }
+
+  public void applyProxyUrl(String rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty()) {
+      clearProxy();
       return;
     }
     String trimmed = rawUrl.trim();
     if ("direct".equalsIgnoreCase(trimmed)) {
-      proxyType = PROXY_DIRECT;
+      clearProxy();
+      return;
+    }
+    if (VeilProxySubscriptionManager.isVeilNodeUri(trimmed)) {
+      proxyType = PROXY_MIHOMO;
       proxyHost = "";
       proxyPort = 0;
       proxyUser = "";
       proxyPass = "";
+      proxyUri = trimmed;
+      proxyNodeName = VeilProxySubscriptionManager.resolveMaskedDisplay(trimmed);
       return;
     }
     if (!trimmed.contains("://")) {
@@ -126,6 +194,8 @@ public class VeilGeckoContainer {
     }
     proxyHost = host.trim();
     proxyPort = port;
+    proxyUri = trimmed;
+    proxyNodeName = "";
     String userInfo = uri.getRawUserInfo();
     if (userInfo != null && !userInfo.isEmpty()) {
       int colon = userInfo.indexOf(':');
@@ -150,9 +220,60 @@ public class VeilGeckoContainer {
     }
   }
 
+  public synchronized void addKnownSiteHost(String host) {
+    if (host == null) return;
+    String norm = host.trim().toLowerCase(Locale.ROOT);
+    if (norm.isEmpty()) return;
+    if (knownSiteHosts.size() >= MAX_KNOWN_SITE_HOSTS && !knownSiteHosts.contains(norm)) {
+      String first = knownSiteHosts.iterator().next();
+      knownSiteHosts.remove(first);
+    }
+    knownSiteHosts.add(norm);
+  }
+
+  public synchronized void removeKnownSiteHost(String host) {
+    if (host == null) return;
+    knownSiteHosts.remove(host.trim().toLowerCase(Locale.ROOT));
+  }
+
+  public synchronized void clearKnownSiteHosts() {
+    knownSiteHosts.clear();
+  }
+
+  public synchronized boolean hasKnownSiteHost(String host) {
+    if (host == null || knownSiteHosts.isEmpty()) return false;
+    return knownSiteHosts.contains(host.trim().toLowerCase(Locale.ROOT));
+  }
+
+  public synchronized Set<String> getKnownSiteHosts() {
+    return Collections.unmodifiableSet(new LinkedHashSet<>(knownSiteHosts));
+  }
+
+  public synchronized void setKnownSiteHosts(Collection<String> hosts) {
+    knownSiteHosts.clear();
+    if (hosts != null) {
+      for (String h : hosts) {
+        addKnownSiteHost(h);
+      }
+    }
+  }
+
   public JSONObject toProxyRouterSpec() throws JSONException {
+    return toProxyRouterSpec(null);
+  }
+
+  public JSONObject toProxyRouterSpec(Map<String, Integer> mihomoContainerPorts) throws JSONException {
     JSONObject obj = new JSONObject();
-    if (!hasActiveProxy()) {
+    if (mihomoContainerPorts != null) {
+      Integer mihomoPort = mihomoContainerPorts.get(id);
+      if (mihomoPort != null && mihomoPort > 0 && mihomoPort <= 65535) {
+        obj.put("type", "http");
+        obj.put("host", "127.0.0.1");
+        obj.put("port", mihomoPort.intValue());
+        return obj;
+      }
+    }
+    if (!hasActiveProxy() || isMihomoNodeBound()) {
       obj.put("type", "direct");
       return obj;
     }
@@ -180,13 +301,25 @@ public class VeilGeckoContainer {
     obj.put("proxyPort", proxyPort);
     obj.put("proxyUser", proxyUser == null ? "" : proxyUser);
     obj.put("proxyPass", proxyPass == null ? "" : proxyPass);
+    obj.put("proxyUri", proxyUri == null ? "" : proxyUri);
+    obj.put("proxyNodeName", proxyNodeName == null ? "" : proxyNodeName);
     obj.put("desktopMode", desktopMode);
+    obj.put("trackingProtection", trackingProtection);
+    synchronized (this) {
+      if (!knownSiteHosts.isEmpty()) {
+        JSONArray arr = new JSONArray();
+        for (String h : knownSiteHosts) {
+          arr.put(h);
+        }
+        obj.put("knownSiteHosts", arr);
+      }
+    }
     return obj;
   }
 
   public static VeilGeckoContainer fromJson(JSONObject obj) {
     String id = obj.optString("id", DEFAULT_ID);
-    String name = obj.optString("name", "默认容器");
+    String name = obj.optString("name", "默认");
     int color = obj.optInt("color", PALETTE[0]);
     VeilGeckoContainer c = new VeilGeckoContainer(id, name, color);
     String pt = obj.optString("proxyType", PROXY_DIRECT);
@@ -194,6 +327,8 @@ public class VeilGeckoContainer {
       c.proxyType = PROXY_SOCKS5;
     } else if (PROXY_HTTP.equalsIgnoreCase(pt)) {
       c.proxyType = PROXY_HTTP;
+    } else if (PROXY_MIHOMO.equalsIgnoreCase(pt)) {
+      c.proxyType = PROXY_MIHOMO;
     } else {
       c.proxyType = PROXY_DIRECT;
     }
@@ -201,7 +336,16 @@ public class VeilGeckoContainer {
     c.proxyPort = obj.optInt("proxyPort", 0);
     c.proxyUser = obj.optString("proxyUser", "");
     c.proxyPass = obj.optString("proxyPass", "");
+    c.proxyUri = obj.optString("proxyUri", "");
+    c.proxyNodeName = obj.optString("proxyNodeName", "");
     c.desktopMode = obj.optBoolean("desktopMode", false);
+    c.trackingProtection = obj.optBoolean("trackingProtection", true);
+    JSONArray arr = obj.optJSONArray("knownSiteHosts");
+    if (arr != null) {
+      for (int i = 0; i < arr.length(); i++) {
+        c.addKnownSiteHost(arr.optString(i, ""));
+      }
+    }
     return c;
   }
 }

@@ -1,10 +1,13 @@
 package com.ziro.veil.gecko;
 
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import com.acid.browser.BrowserDataStore;
 
 /**
  * URL normalization, search fallback, and Mozilla AMO addon URL parsing utilities.
@@ -25,6 +28,10 @@ public final class VeilGeckoUrlUtils {
   private VeilGeckoUrlUtils() {}
 
   public static String resolveInputToUrl(String raw) {
+    return resolveInputToUrl(raw, null);
+  }
+
+  public static String resolveInputToUrl(String raw, BrowserDataStore dataStore) {
     if (raw == null) return HOME_ASSET_URL;
     String trimmed = raw.trim();
     if (trimmed.isEmpty()) return HOME_ASSET_URL;
@@ -47,12 +54,25 @@ public final class VeilGeckoUrlUtils {
       }
     }
 
+    if (dataStore != null) {
+      return dataStore.buildSearchUrl(trimmed);
+    }
     try {
       return "https://www.google.com/search?q="
           + URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name());
     } catch (Exception e) {
       return "https://www.google.com/search?q=" + trimmed.replace(" ", "+");
     }
+  }
+
+  public static String extractDisplayHost(String url) {
+    if (url == null || url.trim().isEmpty()) return "";
+    try {
+      URI u = URI.create(url.trim());
+      String host = u.getHost();
+      if (host != null && !host.isEmpty()) return host;
+    } catch (Throwable ignored) {}
+    return url.trim();
   }
 
   public static String extractAmoSlug(String url) {

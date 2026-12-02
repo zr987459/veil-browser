@@ -1,197 +1,448 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Veil Gecko</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Veil</title>
   <style>
     :root {
-      --bg: #f6f8fa;
-      --card: #ffffff;
-      --border: #e5e7eb;
-      --text: #111827;
-      --muted: #6b7280;
-      --primary: #0f766e;
-      --accent: #10b981;
+      --bg: linear-gradient(180deg, #F8FAFC 0%, #EFF4F9 100%);
+      --text: #0F172A;
+      --muted: #64748B;
+      --card: rgba(255, 255, 255, 0.92);
+      --card-border: rgba(226, 232, 240, 0.9);
+      --shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.08);
+      --search-bg: #FFFFFF;
+      --accent: #0F766E;
+      --accent-soft: rgba(15, 118, 110, 0.10);
+      --tile-bg: #FFFFFF;
     }
-    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    body {
-      margin: 0;
-      padding: 28px 18px 40px;
-      background: linear-gradient(180deg, #eefbf7 0%, var(--bg) 38%);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    html.dark {
+      --bg: linear-gradient(180deg, #090D14 0%, #0F172A 100%);
+      --text: #F1F5F9;
+      --muted: #94A3B8;
+      --card: rgba(30, 41, 59, 0.78);
+      --card-border: rgba(51, 65, 85, 0.75);
+      --shadow: 0 4px 20px -4px rgba(0, 0, 0, 0.45);
+      --search-bg: rgba(30, 41, 59, 0.88);
+      --accent: #10B981;
+      --accent-soft: rgba(16, 185, 129, 0.14);
+      --tile-bg: rgba(30, 41, 59, 0.9);
+    }
+    @media (prefers-color-scheme: dark) {
+      html:not(.light) {
+        --bg: linear-gradient(180deg, #090D14 0%, #0F172A 100%);
+        --text: #F1F5F9;
+        --muted: #94A3B8;
+        --card: rgba(30, 41, 59, 0.78);
+        --card-border: rgba(51, 65, 85, 0.75);
+        --shadow: 0 4px 20px -4px rgba(0, 0, 0, 0.45);
+        --search-bg: rgba(30, 41, 59, 0.88);
+        --accent: #10B981;
+        --accent-soft: rgba(16, 185, 129, 0.14);
+        --tile-bg: rgba(30, 41, 59, 0.9);
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      height: 100%; width: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+      user-select: none;
+      overflow-x: hidden;
+    }
+    .page {
+      max-width: 560px; margin: 0 auto;
+      padding: 34px 16px 28px;
+      display: flex; flex-direction: column; align-items: center;
     }
     .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin-bottom: 18px;
+      display: flex; flex-direction: column; align-items: center;
+      margin-bottom: 20px;
     }
-    .logo {
-      width: 44px;
-      height: 44px;
-      border-radius: 14px;
-      background: linear-gradient(135deg, #0f766e, #10b981);
-      color: #fff;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-weight: 800;
-      font-size: 20px;
-      box-shadow: 0 6px 18px rgba(15, 118, 110, 0.22);
+    .logo-ring {
+      width: 66px; height: 66px; border-radius: 22px;
+      background: linear-gradient(135deg, #0F766E 0%, #10B981 100%);
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 10px 24px -6px rgba(16, 185, 129, 0.35);
+      margin-bottom: 10px;
     }
-    .brand-title { font-size: 20px; font-weight: 700; letter-spacing: -0.2px; }
-    .brand-sub { font-size: 12px; color: var(--primary); font-weight: 600; margin-top: 2px; }
+    .logo-ring svg { width: 36px; height: 36px; }
+    .brand-title {
+      font-size: 22px; font-weight: 800; letter-spacing: 0.4px;
+    }
+    .brand-sub {
+      font-size: 12px; color: var(--muted); margin-top: 3px; font-weight: 500;
+    }
+    .search-wrap {
+      width: 100%; margin-bottom: 20px;
+    }
     .search-box {
-      display: flex;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 6px 8px 6px 14px;
-      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
-      margin-bottom: 22px;
+      width: 100%; height: 48px;
+      display: flex; align-items: center; gap: 10px;
+      padding: 0 14px 0 16px;
+      background: var(--search-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 24px;
+      box-shadow: var(--shadow);
     }
-    .search-box input {
-      flex: 1;
-      border: none;
-      outline: none;
-      font-size: 15px;
-      background: transparent;
-      color: var(--text);
+    .search-box svg { width: 18px; height: 18px; stroke: var(--muted); fill: none; stroke-width: 2; flex-shrink: 0; }
+    .search-input {
+      flex: 1; border: none; outline: none; background: transparent;
+      color: var(--text); font-size: 14.5px;
     }
-    .search-box button {
-      border: none;
-      background: var(--primary);
-      color: #fff;
-      padding: 9px 16px;
-      border-radius: 11px;
-      font-size: 14px;
-      font-weight: 600;
+    .search-input::placeholder { color: var(--muted); }
+    .search-go {
+      width: 32px; height: 32px; border-radius: 16px; border: none;
+      background: var(--accent); color: #fff;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer; flex-shrink: 0;
+    }
+    .search-go svg { stroke: #fff; width: 16px; height: 16px; }
+
+    .section {
+      width: 100%; margin-bottom: 18px;
+    }
+    .section-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 4px 10px;
     }
     .section-title {
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.6px;
-      margin: 18px 4px 10px;
+      font-size: 12.5px; font-weight: 700; color: var(--muted); letter-spacing: 0.3px;
     }
-    .grid {
+    .section-actions {
+      display: flex; gap: 8px;
+    }
+    .chip-btn {
+      font-size: 11.5px; font-weight: 600; color: var(--accent);
+      background: var(--accent-soft); border: none;
+      padding: 4px 10px; border-radius: 999px; cursor: pointer;
+    }
+
+    .shortcuts-grid {
       display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 10px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px 8px;
     }
-    .card {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 12px;
+    .tile {
+      display: flex; flex-direction: column; align-items: center;
+      text-decoration: none; color: var(--text);
+      padding: 6px 4px; border-radius: 14px;
+      position: relative;
+    }
+    .tile:active { transform: scale(0.95); opacity: 0.85; }
+    .tile-icon {
+      width: 48px; height: 48px; border-radius: 15px;
+      background: var(--tile-bg);
+      border: 1px solid var(--card-border);
+      box-shadow: var(--shadow);
+      display: flex; align-items: center; justify-content: center;
+      position: relative; margin-bottom: 6px;
+    }
+    .tile-avatar {
+      width: 30px; height: 30px; border-radius: 10px;
+      color: #fff; font-size: 15px; font-weight: 800;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .tile-add {
+      background: var(--accent-soft);
+      border: 1px dashed var(--accent);
+      color: var(--accent);
+      font-size: 22px; font-weight: 600;
+    }
+    .c-dot {
+      position: absolute; right: -3px; bottom: -3px;
+      width: 12px; height: 12px; border-radius: 6px;
+      border: 2px solid var(--tile-bg);
+    }
+    .tile-label {
+      font-size: 11.5px; font-weight: 600; text-align: center;
+      max-width: 72px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    .bookmarks-panel {
       background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      text-decoration: none;
-      color: var(--text);
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      padding: 10px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
     }
-    .card:active { transform: scale(0.98); background: #f9fafb; }
-    .icon {
-      width: 34px;
-      height: 34px;
-      border-radius: 10px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 16px;
-      font-weight: 700;
+    .bm-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px; border-radius: 11px;
+      background: var(--tile-bg);
+      border: 1px solid var(--card-border);
+      text-decoration: none; color: var(--text);
+      min-width: 0;
+    }
+    .bm-item:active { opacity: 0.78; }
+    .bm-badge {
+      width: 24px; height: 24px; border-radius: 7px;
+      color: #fff; font-size: 11px; font-weight: 800;
+      display: flex; align-items: center; justify-content: center;
       flex-shrink: 0;
     }
-    .card-name { font-size: 14px; font-weight: 600; line-height: 1.25; }
-    .card-desc { font-size: 11px; color: var(--muted); margin-top: 2px; }
-    .pill-info {
-      margin-top: 22px;
-      padding: 12px 14px;
-      background: #ecfdf5;
-      border: 1px solid #a7f3d0;
-      border-radius: 14px;
-      font-size: 12px;
-      color: #065f46;
-      line-height: 1.5;
+    .bm-info { min-width: 0; flex: 1; }
+    .bm-title {
+      font-size: 12.5px; font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .bm-sub {
+      font-size: 10.5px; color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      display: flex; align-items: center; gap: 4px;
+    }
+    .bm-cdot { width: 6px; height: 6px; border-radius: 3px; display: inline-block; flex-shrink: 0; }
+    .empty-hint {
+      grid-column: 1 / -1; text-align: center;
+      color: var(--muted); font-size: 12px; padding: 12px 6px;
     }
   </style>
 </head>
 <body>
-  <div class="brand">
-    <div class="logo">V</div>
-    <div>
-      <div class="brand-title">Veil Gecko</div>
-      <div class="brand-sub">Mozilla GeckoView 161 · 原生多容器 &amp; Firefox 扩展</div>
+  <div class="page">
+    <div class="brand">
+      <div class="logo-ring">
+        <svg viewBox="0 0 64 64" fill="none">
+          <path d="M14 18 L32 49 L50 18 L41.5 18 L32 35 L22.5 18 Z" fill="#FFFFFF"/>
+          <circle cx="32" cy="14" r="4" fill="#A7F3D0"/>
+        </svg>
+      </div>
+      <div class="brand-title">Veil</div>
+      <div class="brand-sub" id="brand-sub">GeckoView 多容器隔离 · 原生扩展浏览器</div>
+    </div>
+
+    <form class="search-wrap" onsubmit="return submitSearch(event)">
+      <div class="search-box">
+        <svg viewBox="0 0 24 24">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input id="q" class="search-input" type="text" placeholder="搜索或输入网址..." autocomplete="off" autocapitalize="none" />
+        <button class="search-go" type="submit" aria-label="Go">
+          <svg viewBox="0 0 24 24">
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+            <polyline points="12 5 19 12 12 19"></polyline>
+          </svg>
+        </button>
+      </div>
+    </form>
+
+    <div class="section">
+      <div class="section-head">
+        <span class="section-title" id="sec-shortcuts">快捷方式（长按编辑）</span>
+        <div class="section-actions">
+          <button class="chip-btn" type="button" onclick="navAction('veil-action://open-extensions')">🧩 扩展</button>
+          <button class="chip-btn" type="button" onclick="navAction('veil-action://open-proxy')">🌐 节点</button>
+        </div>
+      </div>
+      <div class="shortcuts-grid" id="shortcuts-grid"></div>
+    </div>
+
+    <div class="section">
+      <div class="section-head">
+        <span class="section-title" id="sec-bookmarks">最近书签与常用站点</span>
+        <div class="section-actions">
+          <button class="chip-btn" type="button" id="btn-bm" onclick="navAction('veil-action://open-bookmarks')">书签</button>
+          <button class="chip-btn" type="button" id="btn-hist" onclick="navAction('veil-action://open-history')">历史</button>
+        </div>
+      </div>
+      <div class="bookmarks-panel" id="bookmarks-panel"></div>
     </div>
   </div>
 
-  <form class="search-box" onsubmit="return goSearch(event)">
-    <input id="q" type="text" placeholder="搜索 Google 或输入网址..." autocomplete="off" />
-    <button type="submit">前往</button>
-  </form>
-
-  <div class="section-title">常用入口</div>
-  <div class="grid">
-    <a class="card" href="https://www.google.com">
-      <div class="icon" style="background:#e0f2fe;color:#0369a1;">G</div>
-      <div><div class="card-name">Google</div><div class="card-desc">搜索引擎</div></div>
-    </a>
-    <a class="card" href="https://accounts.google.com">
-      <div class="icon" style="background:#dcfce7;color:#15803d;">🔑</div>
-      <div><div class="card-name">登录 Google</div><div class="card-desc">原生 Gecko 直登</div></div>
-    </a>
-    <a class="card" href="https://m.youtube.com">
-      <div class="icon" style="background:#fee2e2;color:#b91c1c;">▶</div>
-      <div><div class="card-name">YouTube</div><div class="card-desc">视频流媒体</div></div>
-    </a>
-    <a class="card" href="https://github.com">
-      <div class="icon" style="background:#f3f4f6;color:#111827;">🐙</div>
-      <div><div class="card-name">GitHub</div><div class="card-desc">开源代码托管</div></div>
-    </a>
-  </div>
-
-  <div class="section-title">Firefox 扩展商店 (AMO)</div>
-  <div class="grid">
-    <a class="card" href="https://addons.mozilla.org/zh-CN/firefox/">
-      <div class="icon" style="background:#fef3c7;color:#b45309;">🧩</div>
-      <div><div class="card-name">Firefox 扩展商店</div><div class="card-desc">浏览即支持一键安装</div></div>
-    </a>
-    <a class="card" href="https://addons.mozilla.org/zh-CN/firefox/addon/immersive-translate/">
-      <div class="icon" style="background:#ede9fe;color:#6d28d9;">译</div>
-      <div><div class="card-name">沉浸式翻译</div><div class="card-desc">双语对照网页翻译</div></div>
-    </a>
-    <a class="card" href="https://addons.mozilla.org/zh-CN/firefox/addon/ublock-origin/">
-      <div class="icon" style="background:#ffe4e6;color:#be123c;">🛡</div>
-      <div><div class="card-name">uBlock Origin</div><div class="card-desc">广告与追踪拦截</div></div>
-    </a>
-    <a class="card" href="https://addons.mozilla.org/zh-CN/firefox/addon/tampermonkey/">
-      <div class="icon" style="background:#e0e7ff;color:#3730a3;">🐒</div>
-      <div><div class="card-name">Tampermonkey</div><div class="card-desc">油猴用户脚本</div></div>
-    </a>
-  </div>
-
-  <div class="pill-info">
-    提示：点击顶部栏 🧩 可打开内置扩展中心与精选直装；底部容器条可为不同容器配置独立 HTTP / SOCKS5 代理并实现数据强隔离。
-  </div>
-
   <script>
-    function goSearch(e) {
+    const PALETTE = ['#2563EB', '#0F766E', '#7C3AED', '#D97706', '#DC2626', '#EC4899', '#0891B2'];
+    function colorFor(str) {
+      let h = 0;
+      for (let i = 0; i < (str || '').length; i++) h = str.charCodeAt(i) + ((h << 5) - h);
+      return PALETTE[Math.abs(h) % PALETTE.length];
+    }
+    function navAction(url) {
+      window.location.href = url;
+    }
+    function submitSearch(e) {
       e.preventDefault();
-      var v = (document.getElementById('q').value || '').trim();
-      if (!v) return false;
-      if (/^https?:\/\//i.test(v)) {
-        location.href = v;
-      } else if (/^[^\s]+\.[^\s]+$/.test(v)) {
-        location.href = 'https://' + v;
-      } else {
-        location.href = 'https://www.google.com/search?q=' + encodeURIComponent(v);
-      }
+      const val = (document.getElementById('q').value || '').trim();
+      if (!val) return false;
+      navAction('veil-action://search?q=' + encodeURIComponent(val));
       return false;
     }
+    function hostOf(u) {
+      try { return new URL(u).hostname; } catch (e) { return u; }
+    }
+
+    function applyThemeAndLang(state) {
+      const html = document.documentElement;
+      if (state.dark) {
+        html.classList.add('dark'); html.classList.remove('light');
+      } else {
+        html.classList.add('light'); html.classList.remove('dark');
+      }
+      const isEn = state.lang === 'en';
+      document.getElementById('brand-sub').textContent = isEn
+        ? 'GeckoView Multi-Container · Native WebExtensions'
+        : 'GeckoView 多容器隔离 · 原生扩展浏览器';
+      document.getElementById('q').placeholder = isEn ? 'Search or enter URL...' : '搜索或输入网址...';
+      document.getElementById('sec-shortcuts').textContent = isEn ? 'Shortcuts (long-press to edit)' : '快捷方式（长按编辑）';
+      document.getElementById('sec-bookmarks').textContent = isEn ? 'Bookmarks & Frequent Sites' : '最近书签与常用站点';
+      document.getElementById('btn-bm').textContent = isEn ? 'Bookmarks' : '书签';
+      document.getElementById('btn-hist').textContent = isEn ? 'History' : '历史';
+    }
+
+    function renderShortcuts(list, isEn) {
+      const grid = document.getElementById('shortcuts-grid');
+      grid.innerHTML = '';
+      (list || []).forEach((s) => {
+        const a = document.createElement('a');
+        a.className = 'tile';
+        a.href = '#';
+        let timer = null;
+        let longPressed = false;
+        a.addEventListener('touchstart', () => {
+          longPressed = false;
+          timer = setTimeout(() => {
+            longPressed = true;
+            navAction('veil-action://edit-shortcut?id=' + encodeURIComponent(s.id));
+          }, 480);
+        }, { passive: true });
+        a.addEventListener('touchend', () => { if (timer) clearTimeout(timer); });
+        a.addEventListener('touchmove', () => { if (timer) clearTimeout(timer); });
+        a.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          navAction('veil-action://edit-shortcut?id=' + encodeURIComponent(s.id));
+        });
+        a.addEventListener('click', (e) => {
+          e.preventDefault();
+          if (longPressed) return;
+          let target = 'veil-action://open?url=' + encodeURIComponent(s.url);
+          if (s.containerId) target += '&containerId=' + encodeURIComponent(s.containerId);
+          navAction(target);
+        });
+
+        const icon = document.createElement('div');
+        icon.className = 'tile-icon';
+        const av = document.createElement('div');
+        av.className = 'tile-avatar';
+        av.style.background = s.color || colorFor(s.title);
+        av.textContent = ((s.title || 'V').trim()[0] || 'V').toUpperCase();
+        icon.appendChild(av);
+        if (s.containerColor) {
+          const dot = document.createElement('span');
+          dot.className = 'c-dot';
+          dot.style.background = s.containerColor;
+          icon.appendChild(dot);
+        }
+        const lbl = document.createElement('div');
+        lbl.className = 'tile-label';
+        lbl.textContent = s.title;
+        a.appendChild(icon);
+        a.appendChild(lbl);
+        grid.appendChild(a);
+      });
+
+      const addTile = document.createElement('a');
+      addTile.className = 'tile';
+      addTile.href = '#';
+      addTile.onclick = (e) => { e.preventDefault(); navAction('veil-action://add-shortcut'); };
+      const addIcon = document.createElement('div');
+      addIcon.className = 'tile-icon tile-add';
+      addIcon.textContent = '+';
+      const addLbl = document.createElement('div');
+      addLbl.className = 'tile-label';
+      addLbl.textContent = isEn ? 'Add' : '添加';
+      addTile.appendChild(addIcon);
+      addTile.appendChild(addLbl);
+      grid.appendChild(addTile);
+    }
+
+    function renderBookmarksAndRecent(bookmarks, recent, isEn) {
+      const panel = document.getElementById('bookmarks-panel');
+      panel.innerHTML = '';
+      const combined = [];
+      const seen = new Set();
+      (bookmarks || []).forEach((b) => {
+        const key = (b.url || '') + '|' + (b.containerId || '');
+        if (!seen.has(key)) { seen.add(key); combined.push(b); }
+      });
+      (recent || []).forEach((r) => {
+        const key = (r.url || '') + '|' + (r.containerId || '');
+        if (!seen.has(key) && combined.length < 10) { seen.add(key); combined.push(r); }
+      });
+      if (combined.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-hint';
+        empty.textContent = isEn ? 'Bookmarks and recent sites will appear here.' : '收藏的书签与常访问站点将显示在这里';
+        panel.appendChild(empty);
+        return;
+      }
+      combined.slice(0, 10).forEach((item) => {
+        const a = document.createElement('a');
+        a.className = 'bm-item';
+        a.href = '#';
+        a.onclick = (e) => {
+          e.preventDefault();
+          let target = 'veil-action://open?url=' + encodeURIComponent(item.url);
+          if (item.containerId) target += '&containerId=' + encodeURIComponent(item.containerId);
+          navAction(target);
+        };
+        const badge = document.createElement('div');
+        badge.className = 'bm-badge';
+        badge.style.background = colorFor(item.title || item.url);
+        badge.textContent = ((item.title || hostOf(item.url) || 'V').trim()[0] || 'V').toUpperCase();
+        const info = document.createElement('div');
+        info.className = 'bm-info';
+        const title = document.createElement('div');
+        title.className = 'bm-title';
+        title.textContent = item.title || hostOf(item.url);
+        const sub = document.createElement('div');
+        sub.className = 'bm-sub';
+        if (item.containerColor && item.containerName) {
+          const dot = document.createElement('span');
+          dot.className = 'bm-cdot';
+          dot.style.background = item.containerColor;
+          sub.appendChild(dot);
+          const cname = document.createElement('span');
+          cname.textContent = item.containerName + ' · ';
+          sub.appendChild(cname);
+        }
+        const hostSpan = document.createElement('span');
+        hostSpan.textContent = hostOf(item.url);
+        sub.appendChild(hostSpan);
+        info.appendChild(title);
+        info.appendChild(sub);
+        a.appendChild(badge);
+        a.appendChild(info);
+        panel.appendChild(a);
+      });
+    }
+
+    async function loadState() {
+      try {
+        const resp = await fetch('/api/state?_=' + Date.now(), { cache: 'no-store' });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const state = await resp.json();
+        applyThemeAndLang(state);
+        renderShortcuts(state.shortcuts, state.lang === 'en');
+        renderBookmarksAndRecent(state.bookmarks, state.recent, state.lang === 'en');
+      } catch (e) {
+        renderShortcuts([
+          { id: 'f1', title: 'Google', url: 'https://www.google.com', color: '#2563EB' },
+          { id: 'f2', title: 'GitHub', url: 'https://github.com', color: '#1F2937' },
+          { id: 'f3', title: 'Firefox 扩展', url: 'https://addons.mozilla.org/zh-CN/firefox/', color: '#0F766E' },
+          { id: 'f4', title: 'ChatGPT', url: 'https://chatgpt.com', color: '#10B981' }
+        ], false);
+        renderBookmarksAndRecent([], [], false);
+      }
+    }
+
+    loadState();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) loadState(); });
+    window.addEventListener('focus', loadState);
   </script>
 </body>
 </html>

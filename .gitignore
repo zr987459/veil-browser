@@ -4,6 +4,9 @@ build/
 gecko-app/.gradle/
 gecko-app/build/
 gecko-app/app/build/
+gecko-app/app/src/main/jniLibs/
+native-libs/
+*.so
 *.apk
 *.idsig
 *.dex

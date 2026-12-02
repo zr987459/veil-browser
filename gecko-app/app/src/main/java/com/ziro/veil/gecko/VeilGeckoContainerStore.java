@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -90,6 +91,14 @@ public class VeilGeckoContainerStore {
 
   public synchronized JSONObject buildProxyRouterPayload(
       String activeContextId, String expectedContextId) throws JSONException {
+    return buildProxyRouterPayload(activeContextId, expectedContextId, null);
+  }
+
+  public synchronized JSONObject buildProxyRouterPayload(
+      String activeContextId,
+      String expectedContextId,
+      Map<String, Integer> mihomoContainerPorts)
+      throws JSONException {
     JSONObject payload = new JSONObject();
     payload.put("type", "syncRoutes");
     if (activeContextId != null && !activeContextId.isEmpty()) {
@@ -104,7 +113,7 @@ public class VeilGeckoContainerStore {
     for (VeilGeckoContainer c : containers) {
       String ctxId = c.getContextId();
       String safeCtxId = c.getSafeContextId();
-      JSONObject spec = c.toProxyRouterSpec();
+      JSONObject spec = c.toProxyRouterSpec(mihomoContainerPorts);
       proxies.put(ctxId, spec);
       if (safeCtxId != null) {
         proxies.put(safeCtxId, spec);

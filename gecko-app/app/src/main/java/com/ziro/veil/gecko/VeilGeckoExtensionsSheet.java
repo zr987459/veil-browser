@@ -1,408 +1,398 @@
 package com.ziro.veil.gecko;
 
-import android.app.Activity;
+import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
+
 import androidx.annotation.NonNull;
 import androidx.appcompat.widget.SwitchCompat;
-import com.google.android.material.bottomsheet.BottomSheetBehavior;
-import com.google.android.material.bottomsheet.BottomSheetDialog;
-import java.util.List;
+
+import com.acid.browser.AcidBottomSheetView;
+import com.acid.browser.AcidFeedback;
+import com.acid.browser.AcidIcons;
+import com.acid.browser.AcidLocale;
+import com.acid.browser.AcidTheme;
+import com.acid.browser.AcidWidgets;
+
 import org.mozilla.geckoview.WebExtension;
 
+import java.util.List;
+
 /**
- * Bottom sheet UI for Veil Gecko Extension Center:
- * - Installed extensions (open popup panel, enable/disable, uninstall)
- * - Featured curated addons 1-click install (Immersive Translate, uBlock Origin, etc.)
+ * Veil-styled Extension Center built on {@link AcidBottomSheetView} for GeckoView:
+ * - Installed WebExtensions (popup/options action, enable/disable, uninstall)
+ * - Curated Featured Add-ons 1-click XPI install
  * - Local .xpi file import & custom .xpi URL install
  */
-public class VeilGeckoExtensionsSheet {
-  public interface Actions {
-    void onPickLocalXpi();
-    void onOpenAmoStore();
-  }
+public class VeilGeckoExtensionsSheet extends AcidBottomSheetView {
 
-  private final Activity activity;
-  private final VeilGeckoExtensionManager extManager;
-  private final Actions actions;
-  private final float density;
-
-  private BottomSheetDialog dialog;
-  private LinearLayout installedListContainer;
-  private LinearLayout featuredListContainer;
-
-  private final VeilGeckoExtensionManager.Listener extListener = this::renderLists;
-
-  public VeilGeckoExtensionsSheet(
-      @NonNull Activity activity,
-      @NonNull VeilGeckoExtensionManager extManager,
-      @NonNull Actions actions) {
-    this.activity = activity;
-    this.extManager = extManager;
-    this.actions = actions;
-    this.density = activity.getResources().getDisplayMetrics().density;
-  }
-
-  private int dp(int v) {
-    return Math.round(v * density);
-  }
-
-  public void show() {
-    dialog = new BottomSheetDialog(activity);
-
-    LinearLayout root = new LinearLayout(activity);
-    root.setOrientation(LinearLayout.VERTICAL);
-    root.setBackgroundColor(0xFFF6F8FA);
-
-    // Header
-    LinearLayout header = new LinearLayout(activity);
-    header.setOrientation(LinearLayout.HORIZONTAL);
-    header.setGravity(Gravity.CENTER_VERTICAL);
-    header.setPadding(dp(16), dp(14), dp(16), dp(12));
-    header.setBackgroundColor(Color.WHITE);
-
-    TextView title = new TextView(activity);
-    title.setText("🧩 Firefox 扩展中心");
-    title.setTextSize(17);
-    title.setTypeface(null, Typeface.BOLD);
-    title.setTextColor(0xFF111827);
-    header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-    TextView amoBtn = new TextView(activity);
-    amoBtn.setText("AMO 商店");
-    amoBtn.setTextSize(13);
-    amoBtn.setTypeface(null, Typeface.BOLD);
-    amoBtn.setTextColor(0xFF0F766E);
-    amoBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
-    amoBtn.setOnClickListener(
-        v -> {
-          dialog.dismiss();
-          actions.onOpenAmoStore();
-        });
-    header.addView(amoBtn);
-
-    TextView closeBtn = new TextView(activity);
-    closeBtn.setText("关闭");
-    closeBtn.setTextSize(13);
-    closeBtn.setTextColor(0xFF6B7280);
-    closeBtn.setPadding(dp(8), dp(6), dp(2), dp(6));
-    closeBtn.setOnClickListener(v -> dialog.dismiss());
-    header.addView(closeBtn);
-
-    root.addView(header);
-
-    ScrollView scroll = new ScrollView(activity);
-    LinearLayout body = new LinearLayout(activity);
-    body.setOrientation(LinearLayout.VERTICAL);
-    body.setPadding(dp(14), dp(12), dp(14), dp(24));
-
-    // Installed section
-    body.addView(buildSectionLabel("已安装扩展"));
-    installedListContainer = new LinearLayout(activity);
-    installedListContainer.setOrientation(LinearLayout.VERTICAL);
-    body.addView(installedListContainer);
-
-    // Featured section
-    body.addView(buildSectionLabel("精选推荐 · 官方 XPI 一键直装"));
-    featuredListContainer = new LinearLayout(activity);
-    featuredListContainer.setOrientation(LinearLayout.VERTICAL);
-    body.addView(featuredListContainer);
-
-    // Custom URL & Local XPI section
-    body.addView(buildSectionLabel("本地导入 / 自定义 .xpi URL"));
-    body.addView(buildCustomInstallCard());
-
-    scroll.addView(body);
-    root.addView(
-        scroll,
-        new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.78f)));
-
-    dialog.setContentView(root);
-    dialog.setOnDismissListener(d -> extManager.removeListener(extListener));
-    extManager.addListener(extListener);
-    renderLists();
-
-    BottomSheetBehavior<?> behavior = dialog.getBehavior();
-    behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
-    behavior.setSkipCollapsed(true);
-
-    dialog.show();
-  }
-
-  private TextView buildSectionLabel(String text) {
-    TextView tv = new TextView(activity);
-    tv.setText(text);
-    tv.setTextSize(12);
-    tv.setTypeface(null, Typeface.BOLD);
-    tv.setTextColor(0xFF6B7280);
-    tv.setPadding(dp(4), dp(10), dp(4), dp(8));
-    return tv;
-  }
-
-  private GradientDrawable cardBg() {
-    GradientDrawable gd = new GradientDrawable();
-    gd.setColor(Color.WHITE);
-    gd.setCornerRadius(dp(14));
-    gd.setStroke(dp(1), 0xFFE5E7EB);
-    return gd;
-  }
-
-  private GradientDrawable pillBg(int fill, int stroke) {
-    GradientDrawable gd = new GradientDrawable();
-    gd.setColor(fill);
-    gd.setCornerRadius(dp(10));
-    if (stroke != 0) gd.setStroke(dp(1), stroke);
-    return gd;
-  }
-
-  private void renderLists() {
-    if (installedListContainer == null || featuredListContainer == null) return;
-    installedListContainer.removeAllViews();
-    featuredListContainer.removeAllViews();
-
-    List<WebExtension> installed = extManager.getUserExtensions();
-    if (installed.isEmpty()) {
-      TextView empty = new TextView(activity);
-      empty.setText("暂无已安装的扩展，点击下方精选扩展或浏览 Firefox AMO 即可一键安装。");
-      empty.setTextSize(13);
-      empty.setTextColor(0xFF6B7280);
-      empty.setPadding(dp(14), dp(14), dp(14), dp(14));
-      empty.setBackground(cardBg());
-      installedListContainer.addView(empty);
-    } else {
-      for (WebExtension ext : installed) {
-        installedListContainer.addView(buildInstalledRow(ext));
-      }
+    public interface Actions {
+        void onPickLocalXpi();
+        void onOpenAmoStore();
     }
 
-    for (VeilGeckoExtensionManager.FeaturedAddon addon :
-        VeilGeckoExtensionManager.FEATURED_ADDONS) {
-      featuredListContainer.addView(buildFeaturedRow(addon));
-    }
-  }
+    private final VeilGeckoExtensionManager extManager;
+    private final Actions actions;
 
-  private View buildInstalledRow(@NonNull WebExtension ext) {
-    LinearLayout card = new LinearLayout(activity);
-    card.setOrientation(LinearLayout.VERTICAL);
-    card.setBackground(cardBg());
-    card.setPadding(dp(12), dp(12), dp(12), dp(10));
-    LinearLayout.LayoutParams cardLp =
-        new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    cardLp.bottomMargin = dp(8);
-    card.setLayoutParams(cardLp);
+    private final VeilGeckoExtensionManager.Listener extListener = new VeilGeckoExtensionManager.Listener() {
+        @Override
+        public void onExtensionsChanged() {
+            if (isShowing()) {
+                refreshActivePage();
+            }
+        }
+    };
 
-    LinearLayout topRow = new LinearLayout(activity);
-    topRow.setOrientation(LinearLayout.HORIZONTAL);
-    topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-    ImageView icon = new ImageView(activity);
-    LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(36), dp(36));
-    iconLp.rightMargin = dp(10);
-    icon.setBackground(pillBg(0xFFF3F4F6, 0));
-    VeilGeckoExtensionManager.loadExtensionIcon(ext, icon, dp(36));
-    topRow.addView(icon, iconLp);
-
-    LinearLayout info = new LinearLayout(activity);
-    info.setOrientation(LinearLayout.VERTICAL);
-    TextView nameTv = new TextView(activity);
-    String name = ext.metaData.name != null ? ext.metaData.name : ext.id;
-    nameTv.setText(name + "  v" + ext.metaData.version);
-    nameTv.setTextSize(14);
-    nameTv.setTypeface(null, Typeface.BOLD);
-    nameTv.setTextColor(0xFF111827);
-    nameTv.setMaxLines(1);
-    nameTv.setEllipsize(TextUtils.TruncateAt.END);
-    info.addView(nameTv);
-
-    if (ext.metaData.description != null && !ext.metaData.description.isEmpty()) {
-      TextView descTv = new TextView(activity);
-      descTv.setText(ext.metaData.description);
-      descTv.setTextSize(12);
-      descTv.setTextColor(0xFF6B7280);
-      descTv.setMaxLines(2);
-      descTv.setEllipsize(TextUtils.TruncateAt.END);
-      info.addView(descTv);
-    }
-    topRow.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-    SwitchCompat toggle = new SwitchCompat(activity);
-    toggle.setChecked(ext.metaData.enabled);
-    toggle.setOnCheckedChangeListener(
-        (btn, checked) -> extManager.setExtensionEnabled(ext, checked));
-    topRow.addView(toggle);
-    card.addView(topRow);
-
-    // Action buttons row
-    LinearLayout actionsRow = new LinearLayout(activity);
-    actionsRow.setOrientation(LinearLayout.HORIZONTAL);
-    actionsRow.setGravity(Gravity.END);
-    actionsRow.setPadding(0, dp(8), 0, 0);
-
-    boolean hasActionOrOptions =
-        extManager.getDefaultAction(ext.id) != null
-            || (ext.metaData.optionsPageUrl != null && !ext.metaData.optionsPageUrl.isEmpty());
-    if (ext.metaData.enabled) {
-      TextView openBtn = new TextView(activity);
-      openBtn.setText(hasActionOrOptions ? "打开面板 / 设置" : "触发扩展");
-      openBtn.setTextSize(12);
-      openBtn.setTypeface(null, Typeface.BOLD);
-      openBtn.setTextColor(0xFF0F766E);
-      openBtn.setBackground(pillBg(0xFFECFDF5, 0xFFA7F3D0));
-      openBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
-      openBtn.setOnClickListener(
-          v -> {
-            dialog.dismiss();
-            extManager.triggerExtension(ext);
-          });
-      LinearLayout.LayoutParams openLp =
-          new LinearLayout.LayoutParams(
-              ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-      openLp.rightMargin = dp(8);
-      actionsRow.addView(openBtn, openLp);
+    public VeilGeckoExtensionsSheet(
+        @NonNull Context context,
+        @NonNull VeilGeckoExtensionManager extManager,
+        @NonNull Actions actions
+    ) {
+        super(context);
+        this.extManager = extManager;
+        this.actions = actions;
+        setRootPage(buildRootPage());
     }
 
-    TextView uninstallBtn = new TextView(activity);
-    uninstallBtn.setText("卸载");
-    uninstallBtn.setTextSize(12);
-    uninstallBtn.setTextColor(0xFFDC2626);
-    uninstallBtn.setBackground(pillBg(0xFFFEF2F2, 0xFFFECACA));
-    uninstallBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
-    uninstallBtn.setOnClickListener(v -> extManager.uninstallExtension(ext));
-    actionsRow.addView(uninstallBtn);
+    @Override
+    protected void onResetToRootPage() {
+        setRootPage(buildRootPage());
+    }
 
-    card.addView(actionsRow);
-    return card;
-  }
+    @Override
+    public void show() {
+        extManager.addListener(extListener);
+        setRootPage(buildRootPage());
+        super.show();
+    }
 
-  private View buildFeaturedRow(@NonNull VeilGeckoExtensionManager.FeaturedAddon addon) {
-    LinearLayout card = new LinearLayout(activity);
-    card.setOrientation(LinearLayout.HORIZONTAL);
-    card.setGravity(Gravity.CENTER_VERTICAL);
-    card.setBackground(cardBg());
-    card.setPadding(dp(12), dp(11), dp(12), dp(11));
-    LinearLayout.LayoutParams cardLp =
-        new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    cardLp.bottomMargin = dp(8);
-    card.setLayoutParams(cardLp);
+    @Override
+    public void dismiss() {
+        extManager.removeListener(extListener);
+        super.dismiss();
+    }
 
-    TextView badge = new TextView(activity);
-    badge.setText(addon.badge);
-    badge.setTextSize(15);
-    badge.setTypeface(null, Typeface.BOLD);
-    badge.setTextColor(0xFF0F766E);
-    badge.setGravity(Gravity.CENTER);
-    badge.setBackground(pillBg(0xFFECFDF5, 0xFFA7F3D0));
-    LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-    badgeLp.rightMargin = dp(10);
-    card.addView(badge, badgeLp);
+    private SheetPage buildRootPage() {
+        return new SheetPage("Firefox 扩展中心", new PageRenderer() {
+            @Override
+            public void render(LinearLayout pinned, LinearLayout container) {
+                final Context ctx = getContext();
+                final boolean dark = mIsDarkMode;
+                final int accent = AcidTheme.accent(dark);
 
-    LinearLayout info = new LinearLayout(activity);
-    info.setOrientation(LinearLayout.VERTICAL);
-    TextView titleTv = new TextView(activity);
-    titleTv.setText(addon.title);
-    titleTv.setTextSize(14);
-    titleTv.setTypeface(null, Typeface.BOLD);
-    titleTv.setTextColor(0xFF111827);
-    info.addView(titleTv);
+                // Hero Card
+                LinearLayout hero = AcidWidgets.heroCard(ctx, dark, accent);
+                LinearLayout heroRow = new LinearLayout(ctx);
+                heroRow.setOrientation(LinearLayout.HORIZONTAL);
+                heroRow.setGravity(Gravity.CENTER_VERTICAL);
 
-    TextView descTv = new TextView(activity);
-    descTv.setText(addon.description);
-    descTv.setTextSize(12);
-    descTv.setTextColor(0xFF6B7280);
-    info.addView(descTv);
-    card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                TextView heroTitle = new TextView(ctx);
+                heroTitle.setText(AcidLocale.tr("GeckoView 原生 WebExtension 引擎"));
+                heroTitle.setTextColor(AcidTheme.text(dark));
+                heroTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_HERO);
+                heroTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                heroRow.addView(heroTitle, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ));
 
-    boolean installed = extManager.isSlugInstalled(addon.slug);
-    TextView btn = new TextView(activity);
-    btn.setText(installed ? "已安装" : "安装");
-    btn.setTextSize(12);
-    btn.setTypeface(null, Typeface.BOLD);
-    if (installed) {
-      btn.setTextColor(0xFF6B7280);
-      btn.setBackground(pillBg(0xFFF3F4F6, 0xFFE5E7EB));
-    } else {
-      btn.setTextColor(Color.WHITE);
-      btn.setBackground(pillBg(0xFF0F766E, 0));
-      btn.setOnClickListener(
-          v -> {
-            btn.setEnabled(false);
-            btn.setText("安装中");
-            extManager.installFromUrl(
-                addon.getXpiUrl(),
-                addon.title,
-                true,
-                () -> {
-                  btn.setEnabled(true);
-                  renderLists();
+                TextView amoBtn = new TextView(ctx);
+                amoBtn.setText(AcidLocale.tr("AMO 商店"));
+                amoBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+                amoBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                amoBtn.setTextColor(AcidTheme.onColor(accent));
+                amoBtn.setBackground(AcidTheme.interactiveBg(
+                    ctx, accent, AcidTheme.adjustPressFill(accent, dark), 0, AcidTheme.RADIUS_PILL
+                ));
+                amoBtn.setPadding(AcidTheme.dp(ctx, 11), AcidTheme.dp(ctx, 5), AcidTheme.dp(ctx, 11), AcidTheme.dp(ctx, 5));
+                amoBtn.setOnClickListener(new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        dismiss();
+                        actions.onOpenAmoStore();
+                    }
                 });
-          });
+                heroRow.addView(amoBtn);
+                hero.addView(heroRow);
+
+                TextView heroSub = new TextView(ctx);
+                heroSub.setText(AcidLocale.tr("支持官方 .xpi 安装、扩展 Popup 弹窗、Tampermonkey 油猴脚本与容器上下文隔离。"));
+                heroSub.setTextColor(AcidTheme.muted(dark));
+                heroSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+                heroSub.setPadding(0, AcidTheme.dp(ctx, 5), 0, 0);
+                hero.addView(heroSub);
+                container.addView(hero);
+
+                // Installed Extensions
+                List<WebExtension> installed = extManager.getUserExtensions();
+                container.addView(AcidWidgets.sectionHeader(
+                    ctx, dark, AcidLocale.tr("已安装扩展") + " (" + installed.size() + ")"
+                ));
+                if (installed.isEmpty()) {
+                    LinearLayout empty = AcidWidgets.contentCard(ctx, dark);
+                    TextView tv = new TextView(ctx);
+                    tv.setText(AcidLocale.tr("暂无已安装扩展，点击下方精选推荐或浏览 Firefox AMO 即可一键直装。"));
+                    tv.setTextColor(AcidTheme.muted(dark));
+                    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+                    empty.addView(tv);
+                    container.addView(empty);
+                } else {
+                    for (WebExtension ext : installed) {
+                        container.addView(buildInstalledCard(ctx, dark, accent, ext));
+                    }
+                }
+
+                // Featured Add-ons
+                container.addView(AcidWidgets.sectionHeader(ctx, dark, "精选推荐 · 官方 XPI 一键直装"));
+                for (VeilGeckoExtensionManager.FeaturedAddon addon : VeilGeckoExtensionManager.FEATURED_ADDONS) {
+                    container.addView(buildFeaturedCard(ctx, dark, accent, addon));
+                }
+
+                // Custom URL / Local .xpi import
+                container.addView(AcidWidgets.sectionHeader(ctx, dark, "本地导入 / 自定义 .xpi URL"));
+                LinearLayout customCard = AcidWidgets.contentCard(ctx, dark);
+
+                final EditText urlInput = new EditText(ctx);
+                urlInput.setSingleLine(true);
+                urlInput.setHint("https://addons.mozilla.org/.../latest.xpi");
+                urlInput.setHintTextColor(AcidTheme.muted(dark));
+                urlInput.setTextColor(AcidTheme.text(dark));
+                urlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+                urlInput.setPadding(AcidTheme.dp(ctx, 10), AcidTheme.dp(ctx, 8), AcidTheme.dp(ctx, 10), AcidTheme.dp(ctx, 8));
+                urlInput.setBackground(AcidTheme.pillBg(
+                    ctx, AcidTheme.formInputBg(dark), AcidTheme.border(dark), AcidTheme.RADIUS_CONTROL
+                ));
+                customCard.addView(urlInput);
+
+                LinearLayout btnRow = new LinearLayout(ctx);
+                btnRow.setOrientation(LinearLayout.HORIZONTAL);
+                btnRow.setPadding(0, AcidTheme.dp(ctx, 10), 0, 0);
+
+                TextView installUrlBtn = makePillButton(ctx, dark, "安装直链", accent, true);
+                installUrlBtn.setOnClickListener(new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String raw = urlInput.getText() != null ? urlInput.getText().toString().trim() : "";
+                        if (raw.isEmpty()) {
+                            AcidFeedback.error(ctx, AcidLocale.tr("请输入 .xpi 链接"));
+                            return;
+                        }
+                        AcidTheme.hideKeyboard(VeilGeckoExtensionsSheet.this);
+                        String slug = VeilGeckoUrlUtils.extractAmoSlug(raw);
+                        String targetUrl = slug != null ? VeilGeckoUrlUtils.buildAmoLatestXpiUrl(slug) : raw;
+                        extManager.installFromUrl(targetUrl, slug != null ? slug : "自定义扩展", true, null);
+                    }
+                });
+                btnRow.addView(installUrlBtn, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ));
+
+                TextView localBtn = makePillButton(ctx, dark, "导入本地 .xpi", AcidTheme.COLOR_BLUE, false);
+                localBtn.setOnClickListener(new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        dismiss();
+                        actions.onPickLocalXpi();
+                    }
+                });
+                LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                );
+                lLp.leftMargin = AcidTheme.dp(ctx, 8);
+                btnRow.addView(localBtn, lLp);
+                customCard.addView(btnRow);
+                container.addView(customCard);
+            }
+        });
     }
-    btn.setPadding(dp(14), dp(7), dp(14), dp(7));
-    card.addView(btn);
-    return card;
-  }
 
-  private View buildCustomInstallCard() {
-    LinearLayout card = new LinearLayout(activity);
-    card.setOrientation(LinearLayout.VERTICAL);
-    card.setBackground(cardBg());
-    card.setPadding(dp(12), dp(12), dp(12), dp(12));
+    private LinearLayout buildInstalledCard(
+        final Context ctx,
+        final boolean dark,
+        final int accent,
+        final WebExtension ext
+    ) {
+        LinearLayout card = AcidWidgets.contentCard(ctx, dark);
 
-    EditText urlInput = new EditText(activity);
-    urlInput.setHint("输入 .xpi 直链（https://.../*.xpi）");
-    urlInput.setTextSize(13);
-    urlInput.setSingleLine(true);
-    card.addView(urlInput);
+        LinearLayout top = new LinearLayout(ctx);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
 
-    LinearLayout row = new LinearLayout(activity);
-    row.setOrientation(LinearLayout.HORIZONTAL);
-    row.setPadding(0, dp(8), 0, 0);
+        ImageView icon = new ImageView(ctx);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(AcidTheme.dp(ctx, 36), AcidTheme.dp(ctx, 36));
+        iconLp.rightMargin = AcidTheme.dp(ctx, 10);
+        icon.setBackground(AcidTheme.pillBg(ctx, AcidTheme.subtle(dark), AcidTheme.border(dark), AcidTheme.RADIUS_CONTROL));
+        VeilGeckoExtensionManager.loadExtensionIcon(ext, icon, AcidTheme.dp(ctx, 36));
+        top.addView(icon, iconLp);
 
-    Button installUrlBtn = new Button(activity);
-    installUrlBtn.setText("安装直链");
-    installUrlBtn.setTextSize(12);
-    installUrlBtn.setOnClickListener(
-        v -> {
-          String raw = urlInput.getText().toString().trim();
-          if (raw.isEmpty()) {
-            Toast.makeText(activity, "请输入 .xpi 链接", Toast.LENGTH_SHORT).show();
-            return;
-          }
-          String slug = VeilGeckoUrlUtils.extractAmoSlug(raw);
-          String targetUrl = slug != null ? VeilGeckoUrlUtils.buildAmoLatestXpiUrl(slug) : raw;
-          extManager.installFromUrl(targetUrl, slug != null ? slug : "自定义扩展", true, null);
+        LinearLayout info = new LinearLayout(ctx);
+        info.setOrientation(LinearLayout.VERTICAL);
+        TextView nameTv = new TextView(ctx);
+        String name = ext.metaData.name != null ? ext.metaData.name : ext.id;
+        nameTv.setText(name + "  v" + ext.metaData.version);
+        nameTv.setTextColor(AcidTheme.text(dark));
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+        nameTv.setTypeface(Typeface.DEFAULT_BOLD);
+        nameTv.setMaxLines(1);
+        nameTv.setEllipsize(TextUtils.TruncateAt.END);
+        info.addView(nameTv);
+
+        if (ext.metaData.description != null && !ext.metaData.description.isEmpty()) {
+            TextView descTv = new TextView(ctx);
+            descTv.setText(ext.metaData.description);
+            descTv.setTextColor(AcidTheme.muted(dark));
+            descTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+            descTv.setMaxLines(2);
+            descTv.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(descTv);
+        }
+        top.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        SwitchCompat toggle = new SwitchCompat(ctx);
+        toggle.setChecked(ext.metaData.enabled);
+        toggle.setOnCheckedChangeListener((btn, checked) -> extManager.setExtensionEnabled(ext, checked));
+        top.addView(toggle);
+        card.addView(top);
+
+        LinearLayout actionsRow = new LinearLayout(ctx);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionsRow.setGravity(Gravity.END);
+        actionsRow.setPadding(0, AcidTheme.dp(ctx, 10), 0, 0);
+
+        boolean hasActionOrOptions = extManager.getDefaultAction(ext.id) != null
+            || (ext.metaData.optionsPageUrl != null && !ext.metaData.optionsPageUrl.isEmpty());
+        if (ext.metaData.enabled) {
+            TextView openBtn = makePillButton(
+                ctx, dark, hasActionOrOptions ? "打开面板 / 设置" : "触发扩展", accent, false
+            );
+            openBtn.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dismiss();
+                    extManager.triggerExtension(ext);
+                }
+            });
+            LinearLayout.LayoutParams oLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            oLp.rightMargin = AcidTheme.dp(ctx, 8);
+            actionsRow.addView(openBtn, oLp);
+        }
+
+        TextView uninstallBtn = makePillButton(ctx, dark, "卸载", AcidTheme.COLOR_RED, false);
+        uninstallBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                extManager.uninstallExtension(ext);
+            }
         });
-    row.addView(installUrlBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        actionsRow.addView(uninstallBtn);
+        card.addView(actionsRow);
+        return card;
+    }
 
-    View spacer = new View(activity);
-    row.addView(spacer, new LinearLayout.LayoutParams(dp(8), 1));
+    private LinearLayout buildFeaturedCard(
+        final Context ctx,
+        final boolean dark,
+        final int accent,
+        final VeilGeckoExtensionManager.FeaturedAddon addon
+    ) {
+        LinearLayout card = AcidWidgets.contentCard(ctx, dark);
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
 
-    Button localBtn = new Button(activity);
-    localBtn.setText("导入本地 .xpi");
-    localBtn.setTextSize(12);
-    localBtn.setOnClickListener(
-        v -> {
-          dialog.dismiss();
-          actions.onPickLocalXpi();
-        });
-    row.addView(localBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView badge = new TextView(ctx);
+        badge.setText(addon.badge);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(accent);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(AcidTheme.pillBg(
+            ctx, AcidTheme.softTint(accent, dark ? 42 : 24), accent, AcidTheme.RADIUS_CONTROL
+        ));
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(AcidTheme.dp(ctx, 38), AcidTheme.dp(ctx, 38));
+        bLp.rightMargin = AcidTheme.dp(ctx, 10);
+        row.addView(badge, bLp);
 
-    card.addView(row);
-    return card;
-  }
+        LinearLayout info = new LinearLayout(ctx);
+        info.setOrientation(LinearLayout.VERTICAL);
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText(addon.title);
+        titleTv.setTextColor(AcidTheme.text(dark));
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        info.addView(titleTv);
+
+        TextView descTv = new TextView(ctx);
+        descTv.setText(addon.description);
+        descTv.setTextColor(AcidTheme.muted(dark));
+        descTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+        info.addView(descTv);
+        row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final boolean installed = extManager.isSlugInstalled(addon.slug);
+        final TextView btn = makePillButton(
+            ctx, dark, installed ? "已安装" : "安装",
+            installed ? AcidTheme.muted(dark) : accent, !installed
+        );
+        if (!installed) {
+            btn.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    btn.setEnabled(false);
+                    btn.setText(AcidLocale.tr("安装中"));
+                    extManager.installFromUrl(addon.getXpiUrl(), addon.title, true, new Runnable() {
+                        @Override
+                        public void run() {
+                            btn.setEnabled(true);
+                            refreshActivePage();
+                        }
+                    });
+                }
+            });
+        }
+        row.addView(btn);
+        card.addView(row);
+        return card;
+    }
+
+    private static TextView makePillButton(
+        Context ctx,
+        boolean dark,
+        String label,
+        int color,
+        boolean solid
+    ) {
+        TextView tv = new TextView(ctx);
+        tv.setText(AcidLocale.tr(label));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(AcidTheme.dp(ctx, 12), AcidTheme.dp(ctx, 7), AcidTheme.dp(ctx, 12), AcidTheme.dp(ctx, 7));
+        if (solid) {
+            tv.setTextColor(AcidTheme.onColor(color));
+            tv.setBackground(AcidTheme.interactiveBg(
+                ctx, color, AcidTheme.adjustPressFill(color, dark), 0, AcidTheme.RADIUS_CONTROL
+            ));
+        } else {
+            tv.setTextColor(color);
+            tv.setBackground(AcidTheme.interactiveBg(
+                ctx,
+                AcidTheme.softTint(color, dark ? 34 : 18),
+                AcidTheme.rowPressed(dark),
+                AcidTheme.softTint(color, dark ? 75 : 55),
+                AcidTheme.RADIUS_CONTROL
+            ));
+        }
+        return tv;
+    }
 }

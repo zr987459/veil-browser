@@ -4,8 +4,17 @@ import android.content.Context;
 import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import com.acid.browser.AcidAsync;
+import com.acid.browser.AcidLocale;
+import com.acid.browser.BrowserDataStore;
+import com.acid.browser.VeilMihomoEngine;
+import com.acid.browser.VeilNodeProbeManager;
+import com.acid.browser.VeilProxySubscriptionManager;
 import java.io.File;
 import java.io.IOException;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.mozilla.geckoview.ContentBlocking;
@@ -15,8 +24,9 @@ import org.mozilla.geckoview.GeckoRuntimeSettings;
 import org.mozilla.geckoview.WebExtension;
 
 /**
- * Process-wide singleton managing GeckoRuntime, container persistence, and
- * the built-in veil-proxy-router WebExtension native port.
+ * Process-wide singleton managing GeckoRuntime, container persistence,
+ * BrowserDataStore (bookmarks/history/settings), Mihomo multi-container parallel engine,
+ * proxy subscriptions, node probe manager, and the built-in veil-proxy-router WebExtension.
  */
 public final class VeilGeckoRuntime {
   private static final String TAG = "VeilGeckoRuntime";
@@ -30,16 +40,33 @@ public final class VeilGeckoRuntime {
   private final GeckoRuntime runtime;
   private final VeilGeckoContainerStore containerStore;
   private final File storeFile;
+  private final BrowserDataStore dataStore;
+  private final VeilProxySubscriptionManager subscriptionManager;
+  private final VeilMihomoEngine mihomoEngine;
+  private final VeilNodeProbeManager nodeProbeManager;
+  private final VeilHomeShortcutStore homeShortcutStore;
+  private final VeilHomeServer homeServer;
 
   private WebExtension.Port proxyPort;
   private String activeContextId = "veil_default";
   private String expectedContextId = null;
+  private volatile Map<String, Integer> activeMihomoPorts = Collections.emptyMap();
 
   private VeilGeckoRuntime(@NonNull Context context) {
     this.appContext = context.getApplicationContext();
     this.storeFile = new File(appContext.getFilesDir(), VeilGeckoContainerStore.STORE_FILENAME);
     this.containerStore = new VeilGeckoContainerStore();
     this.containerStore.loadFromFile(storeFile);
+
+    this.dataStore = new BrowserDataStore(appContext);
+    AcidLocale.syncFromDataStore(appContext, dataStore);
+
+    this.subscriptionManager = new VeilProxySubscriptionManager(appContext);
+    this.mihomoEngine = new VeilMihomoEngine(appContext);
+    this.nodeProbeManager = new VeilNodeProbeManager(mihomoEngine);
+    this.homeShortcutStore = new VeilHomeShortcutStore(appContext);
+    this.homeServer = new VeilHomeServer(appContext, containerStore, homeShortcutStore, dataStore);
+    this.homeServer.start();
 
     ContentBlocking.Settings cbSettings =
         new ContentBlocking.Settings.Builder()
@@ -54,11 +81,38 @@ public final class VeilGeckoRuntime {
             .consoleOutput(true)
             .extensionsProcessEnabled(true)
             .extensionsWebAPIEnabled(true)
+            .remoteDebuggingEnabled(dataStore.isWebDebuggingEnabled())
             .contentBlocking(cbSettings)
             .build();
 
     this.runtime = GeckoRuntime.create(appContext, runtimeSettings);
+    applyEngineSettings();
     installBuiltInProxyRouter();
+    syncProxyRoutesAsync();
+  }
+
+  public void applyEngineSettings() {
+    if (runtime == null || dataStore == null) return;
+    GeckoRuntimeSettings settings = runtime.getSettings();
+    settings.setRemoteDebuggingEnabled(dataStore.isWebDebuggingEnabled());
+    ContentBlocking.Settings cb = settings.getContentBlocking();
+    if (cb != null) {
+      cb.setEnhancedTrackingProtectionLevel(
+          dataStore.isAdBlockEnabled()
+              ? ContentBlocking.EtpLevel.STRICT
+              : ContentBlocking.EtpLevel.NONE);
+    }
+  }
+
+  public int getLocalProxyPortForContainer(@Nullable String containerId) {
+    if (containerId == null) return 0;
+    Integer port = activeMihomoPorts.get(containerId);
+    if (port != null && port > 0) return port;
+    VeilGeckoContainer c = containerStore.findById(containerId);
+    if (c != null && !c.isMihomoNodeBound() && c.hasActiveProxy()) {
+      return c.proxyPort;
+    }
+    return 0;
   }
 
   public static synchronized VeilGeckoRuntime getInstance(@NonNull Context context) {
@@ -76,19 +130,50 @@ public final class VeilGeckoRuntime {
     return containerStore;
   }
 
+  public BrowserDataStore getDataStore() {
+    return dataStore;
+  }
+
+  public VeilProxySubscriptionManager getSubscriptionManager() {
+    return subscriptionManager;
+  }
+
+  public VeilMihomoEngine getMihomoEngine() {
+    return mihomoEngine;
+  }
+
+  public VeilNodeProbeManager getNodeProbeManager() {
+    return nodeProbeManager;
+  }
+
+  public VeilHomeShortcutStore getHomeShortcutStore() {
+    return homeShortcutStore;
+  }
+
+  public VeilHomeServer getHomeServer() {
+    return homeServer;
+  }
+
+  public Map<String, Integer> getActiveMihomoPorts() {
+    return activeMihomoPorts;
+  }
+
   public void saveContainers() {
     try {
       containerStore.saveToFile(storeFile);
     } catch (IOException e) {
       Log.e(TAG, "Failed to save containers", e);
     }
-    syncProxyRoutes();
+    syncProxyRoutesAsync();
   }
 
   public void setActiveContextId(@Nullable String contextId) {
     if (contextId != null && !contextId.isEmpty()) {
       this.activeContextId = contextId;
-      syncProxyRoutes();
+      if (contextId.startsWith("veil_")) {
+        homeServer.setActiveContainerId(contextId.substring("veil_".length()));
+      }
+      pushRouterPayload();
     }
   }
 
@@ -107,10 +192,43 @@ public final class VeilGeckoRuntime {
   }
 
   public void syncProxyRoutes() {
+    syncProxyRoutesAsync();
+  }
+
+  public void syncProxyRoutesAsync() {
+    AcidAsync.runSerialized(
+        () -> {
+          Map<String, VeilProxySubscriptionManager.ProxyNode> mihomoBindings =
+              new LinkedHashMap<>();
+          for (VeilGeckoContainer c : containerStore.getAll()) {
+            if (c.isMihomoNodeBound() && c.proxyUri != null && !c.proxyUri.isEmpty()) {
+              VeilProxySubscriptionManager.ProxyNode node =
+                  subscriptionManager.resolveNodeByUri(c.proxyUri);
+              if (node != null && !node.isDirectTunnelSupported()) {
+                mihomoBindings.put(c.id, node);
+              }
+            }
+          }
+          try {
+            if (mihomoBindings.isEmpty()) {
+              mihomoEngine.stopMultiContainerRouting();
+              activeMihomoPorts = Collections.emptyMap();
+            } else {
+              activeMihomoPorts = mihomoEngine.startMultiContainerRouting(mihomoBindings);
+            }
+          } catch (Throwable t) {
+            Log.e(TAG, "Failed starting multi-container Mihomo routing", t);
+          }
+          pushRouterPayload();
+        });
+  }
+
+  private void pushRouterPayload() {
     if (proxyPort == null) return;
     try {
       JSONObject payload =
-          containerStore.buildProxyRouterPayload(activeContextId, expectedContextId);
+          containerStore.buildProxyRouterPayload(
+              activeContextId, expectedContextId, activeMihomoPorts);
       proxyPort.postMessage(payload);
     } catch (JSONException e) {
       Log.e(TAG, "Failed to build proxy payload", e);
@@ -143,7 +261,7 @@ public final class VeilGeckoRuntime {
                             @Override
                             public void onPortMessage(
                                 @NonNull Object message, @NonNull WebExtension.Port p) {
-                              syncProxyRoutes();
+                              pushRouterPayload();
                             }
 
                             @Override
@@ -153,7 +271,7 @@ public final class VeilGeckoRuntime {
                               }
                             }
                           });
-                      syncProxyRoutes();
+                      pushRouterPayload();
                     }
                   },
                   NATIVE_APP_PROXY);
