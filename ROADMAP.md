@@ -71,11 +71,17 @@
 
 ---
 
-## Phase 3A.7：Google 登录兼容模式 + 零原生桥隔离 + 大型扩展流式解包（当前阶段）
-- [x] 全容器 `UserAgentMetadata` 净化（`VeilContainerEnv`）：默认容器手机模式下消除 `"Android WebView"` 品牌标识并替换为 `"Google Chrome"`；新增 `UA_GOOGLE_SIGNIN_FIREFOX` 与 `applyGoogleSignInCompatToWebSettings`
+## Phase 3A.7：Google 登录兼容模式 + 零原生桥隔离 + 大型扩展流式解包（已完成）
+- [x] 全容器 `UserAgentMetadata` 净化（`VeilContainerEnv`）：默认容器手机模式下消除 `"Android WebView"` 品牌标识并替换为 `"Google Chrome"`
 - [x] Google 认证域精准识别与零原生桥隔离（`VeilContainerEnv.isGoogleAuthUrl` / `UserscriptManager` / `VeilExtensionRuntime`）：`accounts.google.com`、`*.accounts.google.com`、`accounts.youtube.com` 与 `consent.google.com` 强制卸载 `__acid_gm_host__` 与 `__veil_ext_host__`；`VeilExtensionRuntime` 在普通页面亦改为仅在存在匹配启用扩展时按需挂载桥
-- [x] 无感 Google 登录兼容模式与开关（`BrowserController` + `VeilAntiDetectJs.buildGoogleAuthCompatScript` + `VeilSitePrivacyManager` + `VeilPrivacyCenterSheet`）：支持请求前切换与 302 重定向即时回退、离开认证域自动恢复原容器指纹、隐私中心开关与失败缓存清理提示
-- [x] 大型扩展限额扩容与流式直落盘解包（`VeilExtensionManager` + `VeilExtensionsHubSheet` + `BrowserActivity`）：下载上限提升至 80 MB（超时 45s）、解压上限提升至 200 MB / 10,000 文件；CRX 下载与本地导入全程走临时文件 + 流式 CRX 头跳过（`openZipStreamFromCrx` / `unpackCrxFileSafely`）彻底消除大包 OOM，并纳入 `TestRunner` 第 42–43 项回归验证
+- [x] 大型扩展限额扩容与流式直落盘解包（`VeilExtensionManager` + `VeilExtensionsHubSheet` + `BrowserActivity`）：下载上限提升至 80 MB（超时 45s）、解压上限提升至 200 MB / 10,000 文件；CRX 下载与本地导入全程走临时文件 + 流式 CRX 头跳过（`openZipStreamFromCrx` / `unpackCrxFileSafely`）彻底消除大包 OOM
+
+---
+
+## Phase 3A.8：Google 登录三档同源兼容修复 + MV3 异步扩展消息与受保护页提示（当前阶段）
+- [x] Google 登录同源 WebView 绕过与三档热切换（`VeilSitePrivacyManager` + `VeilContainerEnv` + `VeilAntiDetectJs` + `BrowserController` + `VeilPrivacyCenterSheet`）：淘汰易穿帮的 Firefox UA 与 `window.chrome` 删除补丁，提供「Edge 兼容(推荐)」(`EdgA/` + `[GREASE, Chromium, Microsoft Edge]`)、「纯净 Chrome」(`[GREASE, Chromium, Google Chrome]`) 与「关闭」三档策略（含旧版布尔配置迁移），认证期间完整暂停 `VeilAntiDetectJs` Hook 并支持已开标签页热生效与刷新
+- [x] MV3 扩展异步消息通道与常用垫片补全（`VeilExtensionRuntime`）：支持 `chrome.tabs.sendMessage` / `chrome.runtime.sendMessage` ↔ `onMessageAsync` 异步 `sendResponse`、`return true` 与 `Promise` 返回（`AsyncMessageWaiter` / 1800ms 等待 + 防死锁轮询回传），补全 `chrome.i18n`、`chrome.tabs.get`、`chrome.windows.getCurrent`、`chrome.runtime.getPlatformInfo` 与 `chrome.runtime.lastError`
+- [x] 扩展弹窗受保护页友好提示与回归测试（`VeilExtensionPopupDialog` + `TestRunner` + `test_veil_antidetect.js`）：在 `accounts.google.com`、`chromewebstore.google.com`、`microsoftedge.microsoft.com` 与 `acid://` 等受保护页面展示明确副标题提示，更新 Test #43 并新增 Test #44 回归验证
 
 ---
 

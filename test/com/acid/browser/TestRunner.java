@@ -268,9 +268,14 @@ public final class TestRunner {
             @Override public void execute() throws Exception { testPhase3a6DualStoreExtensionsAndUserscripts(); }
         });
 
-        // 43. Phase 3A.7: Google Sign-In Compatibility, Clean UserAgentMetadata, Zero-Bridge Auth Isolation & Large Extension Limits
-        run("43. Phase 3A.7: Google Sign-In Compat, Sanitized UserAgentMetadata, Zero-Bridge Auth Isolation & Privacy Switch", new TestCase() {
+        // 43. Phase 3A.7 / 3A.8: Google Sign-In 3-Tier Compat, Edge/Chrome UserAgentMetadata & Zero-Bridge Auth Isolation
+        run("43. Phase 3A.7/3A.8: Google Sign-In 3-Tier Compat, Edge/Chrome UserAgentMetadata & Zero-Bridge Auth Isolation", new TestCase() {
             @Override public void execute() throws Exception { testPhase3a7GoogleSignInCompatAndCleanMetadata(); }
+        });
+
+        // 44. Phase 3A.8: MV3 Async Extension Messaging, i18n/tabs/windows/lastError Shims & Protected Page Popup Notice
+        run("44. Phase 3A.8: MV3 Async Extension Messaging, Shims & Protected Page Popup Notice", new TestCase() {
+            @Override public void execute() throws Exception { testPhase3a8Mv3AsyncMessagingAndProtectedPageNotice(); }
         });
 
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
@@ -8074,12 +8079,14 @@ public final class TestRunner {
         assertTrue(VeilContainerEnv.isSensitiveAuthUrl("https://accounts.google.com/ServiceLogin"),
             "isSensitiveAuthUrl covers Google auth");
 
-        // 2. Default container UserAgentMetadata sanitization + Firefox Sign-In UA check
-        assertTrue(VeilContainerEnv.UA_GOOGLE_SIGNIN_FIREFOX.contains("Firefox/136.0")
-            && VeilContainerEnv.UA_GOOGLE_SIGNIN_FIREFOX.contains("Android 14; Mobile")
-            && !VeilContainerEnv.UA_GOOGLE_SIGNIN_FIREFOX.contains("Chrome")
-            && !VeilContainerEnv.UA_GOOGLE_SIGNIN_FIREFOX.contains("; wv"),
-            "UA_GOOGLE_SIGNIN_FIREFOX format valid");
+        // 2. Default container UserAgentMetadata sanitization + Edge Mobile UA/Metadata checks
+        String rawWvUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.200 Mobile Safari/537.36";
+        String edgeUa = VeilContainerEnv.buildEdgeMobileUserAgent(rawWvUa, "131.0.6778.200");
+        assertTrue(edgeUa.contains("EdgA/131.0.6778.200")
+            && edgeUa.contains("Chrome/131.0.6778.200")
+            && !edgeUa.contains("; wv")
+            && !edgeUa.contains("Version/4.0"),
+            "Edge Mobile UA valid and stripped WebView tokens: " + edgeUa);
 
         java.util.List<androidx.webkit.UserAgentMetadata.BrandVersion> origBrands =
             new java.util.ArrayList<androidx.webkit.UserAgentMetadata.BrandVersion>();
@@ -8121,6 +8128,27 @@ public final class TestRunner {
             "Android WebView replaced by Google Chrome while retaining Chromium");
         assertEquals("Pixel 8", sanitized.getModel(), "Real device model preserved in sanitized metadata");
         assertTrue(sanitized.isMobile(), "Mobile flag preserved");
+
+        androidx.webkit.UserAgentMetadata edgeMeta = VeilContainerEnv.buildEdgeMobileMetadata(
+            origMeta, new String[]{"Not_A Brand", "24", "24.0.0.0"}, "131", "131.0.6778.200"
+        );
+        assertTrue(edgeMeta != null && edgeMeta.getBrandVersionList().size() == 3,
+            "Edge metadata non-null with 3 brands");
+        boolean edgeSawMsEdge = false;
+        boolean edgeSawChromium = false;
+        boolean edgeSawWebView = false;
+        boolean edgeSawGrease = false;
+        for (androidx.webkit.UserAgentMetadata.BrandVersion bv : edgeMeta.getBrandVersionList()) {
+            if ("Microsoft Edge".equals(bv.getBrand())) edgeSawMsEdge = true;
+            if ("Chromium".equals(bv.getBrand())) edgeSawChromium = true;
+            if ("Android WebView".equals(bv.getBrand())) edgeSawWebView = true;
+            if ("Not_A Brand".equals(bv.getBrand())) edgeSawGrease = true;
+        }
+        assertTrue(edgeSawMsEdge && edgeSawChromium && edgeSawGrease && !edgeSawWebView,
+            "Edge metadata contains GREASE + Chromium + Microsoft Edge without Android WebView");
+        assertEquals("Pixel 8", edgeMeta.getModel(), "Real device model preserved in Edge metadata");
+        assertEquals("Android", edgeMeta.getPlatform(), "Platform preserved in Edge metadata");
+        assertTrue(edgeMeta.isMobile(), "Mobile flag preserved in Edge metadata");
 
         // 3. Zero-bridge isolation on sensitive auth URLs & on-demand extension bridge
         File p3a7Dir = File.createTempFile("acid_p3a7_", "_dir");
@@ -8177,35 +8205,140 @@ public final class TestRunner {
             assertTrue(!extRt.shouldAttachBridgeForPage("https://accounts.youtube.com/accounts/SetSID", true),
                 "Extension bridge blocked on accounts.youtube.com in stealth");
 
-            // 4. Minimal Google Auth Compat JS verification (must NOT touch Canvas/WebGL/Audio/WebRTC)
+            // 4. Minimal Google Auth Compat JS verification (must NOT touch userAgentData/chrome/Canvas/WebGL/Audio/WebRTC)
             String authJs = VeilAntiDetectJs.buildGoogleAuthCompatScript();
-            assertTrue(authJs.contains("userAgentData") && authJs.contains("webdriver") && authJs.contains("chrome"),
-                "Google auth compat JS hides userAgentData, webdriver, chrome");
-            assertTrue(!authJs.contains("toDataURL") && !authJs.contains("WebGLRenderingContext")
+            assertTrue(authJs.contains("webdriver"),
+                "Google auth compat JS sets webdriver=false if needed");
+            assertTrue(!authJs.contains("userAgentData") && !authJs.contains("W.chrome")
+                && !authJs.contains("toDataURL") && !authJs.contains("WebGLRenderingContext")
                 && !authJs.contains("getChannelData") && !authJs.contains("RTCPeerConnection"),
-                "Google auth compat JS does not interfere with Canvas/WebGL/Audio/WebRTC");
+                "Google auth compat JS preserves userAgentData/window.chrome and Canvas/WebGL/Audio/WebRTC");
 
-            // 5. VeilSitePrivacyManager googleSignInCompatEnabled persistence & locale
+            // 5. VeilSitePrivacyManager 3-tier googleSignInMode persistence, migration & locale
             File privFile = new File(p3a7Dir, "veil_site_privacy.json");
             VeilSitePrivacyManager pm1 = new VeilSitePrivacyManager(privFile);
-            assertTrue(pm1.isGoogleSignInCompatEnabled(), "googleSignInCompatEnabled defaults to true");
-            pm1.setGoogleSignInCompatEnabled(false);
+            assertEquals(VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_EDGE, pm1.getGoogleSignInMode(),
+                "googleSignInMode defaults to edge");
+            assertTrue(pm1.isGoogleSignInCompatEnabled(), "isGoogleSignInCompatEnabled defaults to true");
+
+            pm1.setGoogleSignInMode("invalid_mode_xyz");
+            assertEquals(VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_EDGE, pm1.getGoogleSignInMode(),
+                "invalid googleSignInMode normalized to edge");
+
+            pm1.setGoogleSignInMode(VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_CLEAN_CHROME);
             VeilSitePrivacyManager pm2 = new VeilSitePrivacyManager(privFile);
-            assertTrue(!pm2.isGoogleSignInCompatEnabled(), "googleSignInCompatEnabled=false persisted");
-            pm2.setGoogleSignInCompatEnabled(true);
+            assertEquals(VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_CLEAN_CHROME, pm2.getGoogleSignInMode(),
+                "clean_chrome persisted across reload");
+            assertTrue(pm2.isGoogleSignInCompatEnabled(), "clean_chrome counts as compat enabled");
+
+            pm2.setGoogleSignInMode(VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_OFF);
             VeilSitePrivacyManager pm3 = new VeilSitePrivacyManager(privFile);
-            assertTrue(pm3.isGoogleSignInCompatEnabled(), "googleSignInCompatEnabled=true persisted");
+            assertEquals(VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_OFF, pm3.getGoogleSignInMode(),
+                "off persisted across reload");
+            assertTrue(!pm3.isGoogleSignInCompatEnabled(), "off counts as compat disabled");
+
+            pm3.setGoogleSignInCompatEnabled(true);
+            assertEquals(VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_EDGE, pm3.getGoogleSignInMode(),
+                "legacy setGoogleSignInCompatEnabled(true) switches to edge");
+
+            // Legacy migration when googleSignInMode key is absent
+            File legacyPrivFile = new File(p3a7Dir, "legacy_privacy.json");
+            AcidIo.writeFileUtf8Safe(legacyPrivFile, "{\"googleSignInCompatEnabled\":false}");
+            VeilSitePrivacyManager pmLegacyOff = new VeilSitePrivacyManager(legacyPrivFile);
+            assertEquals(VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_OFF, pmLegacyOff.getGoogleSignInMode(),
+                "legacy googleSignInCompatEnabled=false migrates to off");
+
+            AcidIo.writeFileUtf8Safe(legacyPrivFile, "{\"googleSignInCompatEnabled\":true}");
+            VeilSitePrivacyManager pmLegacyOn = new VeilSitePrivacyManager(legacyPrivFile);
+            assertEquals(VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_EDGE, pmLegacyOn.getGoogleSignInMode(),
+                "legacy googleSignInCompatEnabled=true migrates to edge");
 
             boolean prevEn = AcidLocale.isEn();
             try {
                 AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
                 assertEquals("Google Sign-In Compatibility", AcidLocale.tr("Google 登录兼容模式"), "EN Google compat switch");
-                assertEquals("Google Sign-In compatibility enabled", AcidLocale.tr("已开启 Google 登录兼容模式"), "EN Google compat toast");
+                assertEquals("Edge (Rec.)", AcidLocale.tr("Edge 兼容(推荐)"), "EN Edge mode label");
+                assertEquals("Clean Chrome", AcidLocale.tr("纯净 Chrome"), "EN Clean Chrome mode label");
             } finally {
                 AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
             }
         } finally {
             SkillStorageVault.deleteRecursiveSafe(p3a7Dir);
+        }
+    }
+
+    private static void testPhase3a8Mv3AsyncMessagingAndProtectedPageNotice() throws Exception {
+        File p3a8Dir = File.createTempFile("acid_p3a8_", "_dir");
+        p3a8Dir.delete();
+        p3a8Dir.mkdirs();
+        try {
+            VeilExtensionManager extMgr = new VeilExtensionManager(p3a8Dir);
+            String mv3Manifest = "{\n"
+                + "  \"manifest_version\": 3,\n"
+                + "  \"name\": \"__MSG_appName__\",\n"
+                + "  \"version\": \"1.2.3\",\n"
+                + "  \"default_locale\": \"en\",\n"
+                + "  \"action\": {\"default_popup\": \"popup.html\"},\n"
+                + "  \"content_scripts\": [{\"matches\": [\"<all_urls>\"], \"js\": [\"content.js\"]}]\n"
+                + "}";
+            java.util.Map<String, String> extraFiles = new java.util.HashMap<String, String>();
+            extraFiles.put("_locales/en/messages.json", "{\"appName\":{\"message\":\"Test MV3 Ext\"},\"hello\":{\"message\":\"Hi $1\"}}");
+            extraFiles.put("popup.html", "<!doctype html><html><body>Popup</body></html>");
+            byte[] zipBytes = buildTestExtensionZipBytes(mv3Manifest, null, extraFiles, false);
+            VeilExtensionManager.PreparedInstall prep = extMgr.prepareFromLocalArchive("mv3_test.zip", zipBytes);
+            VeilExtensionManager.ExtensionRecord rec = extMgr.commitPreparedInstall(prep);
+
+            VeilExtensionRuntime rt = new VeilExtensionRuntime(null, extMgr);
+            String polyfillJs = rt.buildChromePolyfillJs(rec, true);
+            assertTrue(polyfillJs.contains("onMessageAsync"), "Polyfill exposes onMessageAsync");
+            assertTrue(polyfillJs.contains("getPlatformInfo"), "Polyfill exposes runtime.getPlatformInfo");
+            assertTrue(polyfillJs.contains("lastError"), "Polyfill exposes runtime.lastError");
+            assertTrue(polyfillJs.contains("windows:{") && polyfillJs.contains("getCurrent"), "Polyfill exposes windows.getCurrent");
+            assertTrue(polyfillJs.contains("tabsGet") && polyfillJs.contains("tabsSendMessage"), "Polyfill exposes tabs.get & tabs.sendMessage");
+            assertTrue(polyfillJs.contains("getUILanguage") && polyfillJs.contains("Hi $1"), "Polyfill embeds _locales i18n messages");
+
+            // AsyncMessageWaiter completion & pending map cleanup
+            final VeilExtensionRuntime.AsyncMessageWaiter waiter = new VeilExtensionRuntime.AsyncMessageWaiter();
+            rt.registerPendingMessageWaiter("msg_test_1", waiter);
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try { Thread.sleep(25); } catch (InterruptedException ignored) {}
+                    try {
+                        rt.completePendingMessageReply("msg_test_1", new JSONObject().put("hasReply", true).put("reply", "async-ok"));
+                    } catch (Exception ignored) {}
+                }
+            }).start();
+            assertTrue(waiter.latch.await(1500, TimeUnit.MILLISECONDS), "AsyncMessageWaiter unblocks upon reply");
+            JSONObject replyObj = new JSONObject(waiter.result.get());
+            assertTrue(replyObj.optBoolean("hasReply", false), "AsyncMessageWaiter captures hasReply");
+            assertEquals("async-ok", replyObj.optString("reply"), "AsyncMessageWaiter captures async reply payload");
+            assertTrue(!rt.completePendingMessageReply("msg_test_1", new JSONObject()),
+                "Pending waiter removed after first completion");
+
+            // Protected page URL detection for popup subtitle notice
+            assertTrue(VeilExtensionPopupDialog.isProtectedTabUrl("https://accounts.google.com/v3/signin"),
+                "accounts.google.com flagged as protected");
+            assertTrue(VeilExtensionPopupDialog.isProtectedTabUrl("https://chromewebstore.google.com/detail/abc"),
+                "chromewebstore.google.com flagged as protected");
+            assertTrue(VeilExtensionPopupDialog.isProtectedTabUrl("https://microsoftedge.microsoft.com/addons/detail/abc"),
+                "microsoftedge.microsoft.com flagged as protected");
+            assertTrue(VeilExtensionPopupDialog.isProtectedTabUrl("acid://home"),
+                "acid:// flagged as protected");
+            assertTrue(!VeilExtensionPopupDialog.isProtectedTabUrl("https://example.com/article"),
+                "Normal HTTPS webpage not flagged as protected");
+
+            boolean prevEn = AcidLocale.isEn();
+            try {
+                AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+                assertEquals(" · Protected page; use on normal websites",
+                    AcidLocale.tr(" · 当前为受保护页面，请在普通网页使用"),
+                    "EN protected page popup notice");
+            } finally {
+                AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
+            }
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(p3a8Dir);
         }
     }
 }

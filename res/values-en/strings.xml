@@ -138,10 +138,14 @@
     <string name="userscript_markets">Markets</string>
     <string name="userscript_check_updates">Check Updates</string>
 
-    <!-- Veil Phase 3A.7: Google Sign-In Compat & Large Extension Streaming -->
+    <!-- Veil Phase 3A.7 / beta.8: Google Sign-In 3-Tier Compat & Extension Async Messaging -->
     <string name="google_signin_compat_title">Google Sign-In Compatibility</string>
-    <string name="google_signin_compat_desc">Temporarily switches to a clean compatible UA on accounts.google.com to bypass "browser may not be secure" blocks, then restores container profile</string>
-    <string name="google_signin_clear_hint">Tip: If Google sign-in previously failed on an older version, clear the site cookies &amp; storage under Current Site before retrying.</string>
+    <string name="google_signin_compat_desc">Switches to native Chromium identity and pauses anti-detect JS hooks during sign-in, then restores your container profile</string>
+    <string name="google_signin_mode_edge">Edge (Rec.)</string>
+    <string name="google_signin_mode_clean_chrome">Clean Chrome</string>
+    <string name="google_signin_mode_off">Off</string>
+    <string name="google_signin_clear_hint">Shared/high-risk IPs often trigger Google verification. Use a clean residential/low-risk proxy node and clear accounts.google.com data first if sign-in previously failed.</string>
+    <string name="extension_popup_protected_page">Protected page; use on normal websites</string>
 
     <!-- Common Dialog Actions -->
     <string name="action_confirm">OK</string>

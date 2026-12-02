@@ -1874,8 +1874,16 @@ public final class AcidLocale {
         EN_MAP.put("已开启阻止媒体自动播放", "Media autoplay blocking enabled");
         EN_MAP.put("已允许媒体自动播放", "Media autoplay allowed");
         EN_MAP.put("Google 登录兼容模式", "Google Sign-In Compatibility");
-        EN_MAP.put("登录 accounts.google.com 时自动切换纯净兼容 UA 防「浏览器不安全」拦截，登录后自动恢复原容器指纹",
-            "Temporarily switches to a clean compatible UA on accounts.google.com to bypass \"browser may not be secure\" blocks, then restores container profile");
+        EN_MAP.put("登录 accounts.google.com 兼容策略", "accounts.google.com Sign-In Policy");
+        EN_MAP.put("登录期间自动切换真实同源 Chromium 身份并暂停隔离 JS Hook，离开后自动恢复原容器指纹",
+            "Switches to native Chromium identity and pauses anti-detect JS hooks during sign-in, then restores your container profile");
+        EN_MAP.put("Edge 兼容(推荐)", "Edge (Rec.)");
+        EN_MAP.put("纯净 Chrome", "Clean Chrome");
+        EN_MAP.put("关闭", "Off");
+        EN_MAP.put("已切换为 Edge 兼容登录模式", "Switched to Edge compatibility sign-in mode");
+        EN_MAP.put("已切换为纯净 Chrome 登录模式", "Switched to Clean Chrome sign-in mode");
+        EN_MAP.put("共享高风险 IP 易触发 Google 异常验证，建议优先切换干净住宅/低风险代理节点并先清一次 accounts.google.com 数据",
+            "Shared/high-risk IPs often trigger Google verification. Use a clean residential/low-risk proxy node and clear accounts.google.com data first if sign-in previously failed.");
         EN_MAP.put("已开启 Google 登录兼容模式", "Google Sign-In compatibility enabled");
         EN_MAP.put("已关闭 Google 登录兼容模式", "Google Sign-In compatibility disabled");
         EN_MAP.put("提示：若之前旧版曾在 Google 登录失败并被种下风控 Cookie，请先点击上方「清除当前网站 Cookie 与存储」后再重新登录。",
@@ -1983,5 +1991,6 @@ public final class AcidLocale {
         EN_MAP.put("确定要卸载扩展「", "Uninstall extension \"");
         EN_MAP.put("」吗？其本地存储也会被一并删除。", "\"? Local storage will also be removed.");
         EN_MAP.put("已卸载扩展", "Extension uninstalled");
+        EN_MAP.put(" · 当前为受保护页面，请在普通网页使用", " · Protected page; use on normal websites");
     }
 }

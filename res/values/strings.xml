@@ -138,10 +138,14 @@
     <string name="userscript_markets">脚本市场</string>
     <string name="userscript_check_updates">全部更新</string>
 
-    <!-- Veil Phase 3A.7: Google Sign-In Compat & Large Extension Streaming -->
+    <!-- Veil Phase 3A.7 / beta.8: Google Sign-In 3-Tier Compat & Extension Async Messaging -->
     <string name="google_signin_compat_title">Google 登录兼容模式</string>
-    <string name="google_signin_compat_desc">登录 accounts.google.com 时自动切换纯净兼容 UA 防「浏览器不安全」拦截，登录后自动恢复原容器指纹</string>
-    <string name="google_signin_clear_hint">提示：若旧版曾登录 Google 失败，建议先到「当前网站 → 清除当前网站 Cookie 与存储」清理失败缓存后再重试。</string>
+    <string name="google_signin_compat_desc">登录期间自动切换真实同源 Chromium 身份并暂停隔离 JS Hook，离开后自动恢复原容器指纹</string>
+    <string name="google_signin_mode_edge">Edge 兼容(推荐)</string>
+    <string name="google_signin_mode_clean_chrome">纯净 Chrome</string>
+    <string name="google_signin_mode_off">关闭</string>
+    <string name="google_signin_clear_hint">共享高风险 IP 易触发 Google 异常验证，建议优先切换干净住宅/低风险代理节点并先清一次 accounts.google.com 数据</string>
+    <string name="extension_popup_protected_page">当前为受保护页面，请在普通网页使用</string>
 
     <!-- Common Dialog Actions -->
     <string name="action_confirm">确定</string>

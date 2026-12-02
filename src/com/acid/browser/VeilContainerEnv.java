@@ -74,9 +74,6 @@ public final class VeilContainerEnv {
     public static final String WEBRTC_BLOCK = "block";
     public static final String WEBRTC_OFF = "off";
 
-    public static final String UA_GOOGLE_SIGNIN_FIREFOX =
-        "Mozilla/5.0 (Android 14; Mobile; rv:136.0) Gecko/136.0 Firefox/136.0";
-
     public static final int MOBILE_VIEWPORT_W = 390;
     public static final int MOBILE_VIEWPORT_H = 844;
     public static final int DESKTOP_VIEWPORT_W = 1280;
@@ -865,7 +862,8 @@ public final class VeilContainerEnv {
                                 String b = bv.getBrand();
                                 if (!"Android WebView".equalsIgnoreCase(b)
                                     && !"Chromium".equalsIgnoreCase(b)
-                                    && !"Google Chrome".equalsIgnoreCase(b)) {
+                                    && !"Google Chrome".equalsIgnoreCase(b)
+                                    && !"Microsoft Edge".equalsIgnoreCase(b)) {
                                     brand = b;
                                     major = bv.getMajorVersion() != null && !bv.getMajorVersion().isEmpty()
                                         ? bv.getMajorVersion() : "99";
@@ -1042,35 +1040,183 @@ public final class VeilContainerEnv {
             .build();
     }
 
+    public static String buildEdgeMobileUserAgent(String sanitizedChromeUa, String fullVer) {
+        String resolvedVer = (fullVer != null && !fullVer.trim().isEmpty()) ? fullVer.trim() : "";
+        String base = BrowserController.sanitizeDefaultUserAgent(sanitizedChromeUa);
+        if (sanitizedChromeUa == null || sanitizedChromeUa.trim().isEmpty()) {
+            String v = !resolvedVer.isEmpty() ? resolvedVer : "131.0.0.0";
+            base = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
+                + v + " Mobile Safari/537.36";
+        }
+        if (base.contains("EdgA/")) {
+            return base;
+        }
+        if (resolvedVer.isEmpty()) {
+            Matcher m = CHROME_VER_RE.matcher(base);
+            resolvedVer = m.find() ? m.group(1) : "131.0.0.0";
+        }
+        return base + " EdgA/" + resolvedVer;
+    }
+
+    public static UserAgentMetadata buildEdgeMobileMetadata(
+        UserAgentMetadata baseMeta,
+        String[] grease,
+        String majorVer,
+        String fullVer
+    ) {
+        String gBrand = (grease != null && grease.length > 0 && grease[0] != null && !grease[0].trim().isEmpty())
+            ? grease[0].trim() : null;
+        String gMajor = (grease != null && grease.length > 1 && grease[1] != null && !grease[1].trim().isEmpty())
+            ? grease[1].trim() : null;
+        String gFull = (grease != null && grease.length > 2 && grease[2] != null && !grease[2].trim().isEmpty())
+            ? grease[2].trim() : null;
+
+        if ((gBrand == null || gMajor == null || gFull == null)
+            && baseMeta != null && baseMeta.getBrandVersionList() != null) {
+            for (UserAgentMetadata.BrandVersion bv : baseMeta.getBrandVersionList()) {
+                if (bv == null || bv.getBrand() == null || bv.getBrand().trim().isEmpty()) continue;
+                String b = bv.getBrand().trim();
+                if (!"Android WebView".equalsIgnoreCase(b)
+                    && !"Chromium".equalsIgnoreCase(b)
+                    && !"Google Chrome".equalsIgnoreCase(b)
+                    && !"Microsoft Edge".equalsIgnoreCase(b)) {
+                    gBrand = b;
+                    gMajor = (bv.getMajorVersion() != null && !bv.getMajorVersion().trim().isEmpty())
+                        ? bv.getMajorVersion().trim() : "99";
+                    gFull = (bv.getFullVersion() != null && !bv.getFullVersion().trim().isEmpty())
+                        ? bv.getFullVersion().trim() : (gMajor + ".0.0.0");
+                    break;
+                }
+            }
+        }
+        if (gBrand == null) gBrand = "Not(A:Brand";
+        if (gMajor == null) gMajor = "99";
+        if (gFull == null) gFull = gMajor + ".0.0.0";
+
+        String resolvedFull = (fullVer != null && !fullVer.trim().isEmpty())
+            ? fullVer.trim()
+            : ((baseMeta != null && baseMeta.getFullVersion() != null && !baseMeta.getFullVersion().trim().isEmpty())
+                ? baseMeta.getFullVersion().trim() : "131.0.0.0");
+        int dot = resolvedFull.indexOf('.');
+        String resolvedMajor = (majorVer != null && !majorVer.trim().isEmpty())
+            ? majorVer.trim()
+            : (dot > 0 ? resolvedFull.substring(0, dot) : resolvedFull);
+
+        List<UserAgentMetadata.BrandVersion> edgeBrands = Arrays.asList(
+            new UserAgentMetadata.BrandVersion.Builder()
+                .setBrand(gBrand).setMajorVersion(gMajor).setFullVersion(gFull).build(),
+            new UserAgentMetadata.BrandVersion.Builder()
+                .setBrand("Chromium").setMajorVersion(resolvedMajor).setFullVersion(resolvedFull).build(),
+            new UserAgentMetadata.BrandVersion.Builder()
+                .setBrand("Microsoft Edge").setMajorVersion(resolvedMajor).setFullVersion(resolvedFull).build()
+        );
+
+        String platform = (baseMeta != null && baseMeta.getPlatform() != null && !baseMeta.getPlatform().trim().isEmpty())
+            ? baseMeta.getPlatform().trim() : "Android";
+        String platformVer = (baseMeta != null && baseMeta.getPlatformVersion() != null && !baseMeta.getPlatformVersion().trim().isEmpty())
+            ? baseMeta.getPlatformVersion().trim() : "14.0.0";
+        String arch = (baseMeta != null && baseMeta.getArchitecture() != null && !baseMeta.getArchitecture().trim().isEmpty())
+            ? baseMeta.getArchitecture().trim() : "arm";
+        int bitness = (baseMeta != null && baseMeta.getBitness() > 0) ? baseMeta.getBitness() : 64;
+        String model = (baseMeta != null && baseMeta.getModel() != null) ? baseMeta.getModel() : "";
+
+        return new UserAgentMetadata.Builder()
+            .setBrandVersionList(edgeBrands)
+            .setFullVersion(resolvedFull)
+            .setPlatform(platform)
+            .setPlatformVersion(platformVer)
+            .setArchitecture(arch)
+            .setBitness(bitness)
+            .setModel(model)
+            .setMobile(true)
+            .setWow64(false)
+            .build();
+    }
+
+    private static String resolveSanitizedBaseMobileChromeUa(Context ctx, String fullVer) {
+        if (ctx != null) {
+            try {
+                String defUa = WebSettings.getDefaultUserAgent(ctx);
+                if (defUa != null && !defUa.trim().isEmpty()) {
+                    return BrowserController.sanitizeDefaultUserAgent(defUa);
+                }
+            } catch (Throwable ignored) {}
+        }
+        String v = (fullVer != null && !fullVer.trim().isEmpty()) ? fullVer.trim() : "131.0.0.0";
+        return "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
+            + v + " Mobile Safari/537.36";
+    }
+
     @SuppressLint("RequiresFeature")
-    public static void applyGoogleSignInCompatToWebSettings(WebSettings ws) {
+    public static void applyGoogleSignInEdgeToWebSettings(Context ctx, WebSettings ws) {
         if (ws == null) return;
         try {
-            // Capture real device metadata & GREASE before overriding for auth flow
-            resolveGreaseBrand(ws);
             try {
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
                     WebSettingsCompat.setRequestedWithHeaderOriginAllowList(ws, Collections.<String>emptySet());
                 }
             } catch (Throwable ignored) {}
 
-            ws.setUserAgentString(UA_GOOGLE_SIGNIN_FIREFOX);
+            String[] grease = resolveGreaseBrand(ws);
+            String[] ver = resolveChromeVersion(ctx);
+            String fullVer = ver[0];
+            String majorVer = ver[1];
+
+            String baseChromeUa = resolveSanitizedBaseMobileChromeUa(ctx, fullVer);
+            String edgeUa = buildEdgeMobileUserAgent(baseChromeUa, fullVer);
+            ws.setUseWideViewPort(true);
+            ws.setLoadWithOverviewMode(false);
+            ws.setUserAgentString(edgeUa);
 
             try {
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
-                    UserAgentMetadata emptyBrandsMeta = new UserAgentMetadata.Builder()
-                        .setBrandVersionList(Collections.<UserAgentMetadata.BrandVersion>emptyList())
-                        .setPlatform("Android")
-                        .setPlatformVersion("14.0.0")
-                        .setMobile(true)
-                        .setWow64(false)
-                        .build();
-                    WebSettingsCompat.setUserAgentMetadata(ws, emptyBrandsMeta);
+                    UserAgentMetadata edgeMeta = buildEdgeMobileMetadata(
+                        sDefaultUserAgentMetadata, grease, majorVer, fullVer
+                    );
+                    WebSettingsCompat.setUserAgentMetadata(ws, edgeMeta);
                 }
             } catch (Throwable ignored) {}
         } catch (Throwable t) {
-            Log.w(TAG, "applyGoogleSignInCompatToWebSettings failed", t);
+            Log.w(TAG, "applyGoogleSignInEdgeToWebSettings failed", t);
         }
+    }
+
+    @SuppressLint("RequiresFeature")
+    public static void applyGoogleSignInCleanChromeToWebSettings(Context ctx, WebSettings ws) {
+        if (ws == null) return;
+        try {
+            try {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(ws, Collections.<String>emptySet());
+                }
+            } catch (Throwable ignored) {}
+
+            String[] grease = resolveGreaseBrand(ws);
+            String[] ver = resolveChromeVersion(ctx);
+            String fullVer = ver[0];
+            String majorVer = ver[1];
+
+            String cleanChromeUa = resolveSanitizedBaseMobileChromeUa(ctx, fullVer);
+            ws.setUseWideViewPort(true);
+            ws.setLoadWithOverviewMode(false);
+            ws.setUserAgentString(cleanChromeUa);
+
+            try {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+                    UserAgentMetadata chromeMeta = buildSanitizedMobileMetadata(
+                        sDefaultUserAgentMetadata, grease, majorVer, fullVer
+                    );
+                    WebSettingsCompat.setUserAgentMetadata(ws, chromeMeta);
+                }
+            } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Log.w(TAG, "applyGoogleSignInCleanChromeToWebSettings failed", t);
+        }
+    }
+
+    @SuppressLint("RequiresFeature")
+    public static void applyGoogleSignInCompatToWebSettings(WebSettings ws) {
+        applyGoogleSignInEdgeToWebSettings(null, ws);
     }
 
     // ------------------------------------------------------------------ UA & WebSettings Application

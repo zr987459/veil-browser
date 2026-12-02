@@ -175,12 +175,14 @@ async function runTests() {
   }).join('\n');
   new vm.Script(compatJs, { filename: 'veil_google_auth_compat.js' });
   const cAuth = makeRealm('https://accounts.google.com/v3/signin');
-  Object.defineProperty(cAuth.Navigator.prototype, 'userAgentData', { get: () => ({ brands: [] }), configurable: true });
-  cAuth.chrome = { runtime: {} };
+  const origUad = { brands: [{ brand: 'Microsoft Edge', version: '131' }] };
+  Object.defineProperty(cAuth.Navigator.prototype, 'userAgentData', { get: () => origUad, configurable: true });
+  const origChrome = { runtime: {} };
+  cAuth.chrome = origChrome;
   vm.runInNewContext(compatJs, cAuth);
-  assert.strictEqual(cAuth.navigator.userAgentData, undefined, 'userAgentData hidden in Google auth compat');
+  assert.strictEqual(cAuth.navigator.userAgentData, origUad, 'userAgentData preserved untouched in Google auth compat');
   assert.strictEqual(cAuth.navigator.webdriver, false, 'webdriver hidden in Google auth compat');
-  assert.strictEqual(cAuth.chrome, undefined, 'window.chrome hidden in Google auth compat');
+  assert.strictEqual(cAuth.chrome, origChrome, 'window.chrome preserved untouched in Google auth compat');
 
   console.log('[VeilTests] VeilAntiDetectJs VM behavioral checks passed!');
 }

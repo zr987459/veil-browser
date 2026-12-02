@@ -410,30 +410,84 @@ public class VeilPrivacyCenterSheet extends AcidBottomSheetView {
                         AcidFeedback.info(ctx, isChecked ? "已开启阻止媒体自动播放" : "已允许媒体自动播放");
                     }
                 }
-            ),
-            AcidWidgets.switchRow(
-                ctx,
-                mIsDarkMode,
-                AcidIcons.ICON_SHIELD,
-                AcidTheme.COLOR_GREEN,
-                "Google 登录兼容模式",
-                "登录 accounts.google.com 时自动切换纯净兼容 UA 防「浏览器不安全」拦截，登录后自动恢复原容器指纹",
-                pm.isGoogleSignInCompatEnabled(),
-                new AcidWidgets.OnToggleListener() {
-                    @Override
-                    public void onToggle(boolean isChecked) {
-                        pm.setGoogleSignInCompatEnabled(isChecked);
-                        mController.syncPrivacySettingsToTabs();
-                        AcidFeedback.info(ctx, isChecked ? "已开启 Google 登录兼容模式" : "已关闭 Google 登录兼容模式");
-                    }
-                }
             )
         ));
+
+        container.addView(AcidWidgets.sectionHeader(ctx, mIsDarkMode, "Google 登录兼容模式"));
+        LinearLayout googleCard = AcidWidgets.contentCard(ctx, mIsDarkMode);
+        LinearLayout gHeader = new LinearLayout(ctx);
+        gHeader.setOrientation(LinearLayout.HORIZONTAL);
+        gHeader.setGravity(Gravity.CENTER_VERTICAL);
+        gHeader.addView(new AcidIcons.SvgIconView(ctx, AcidIcons.ICON_SHIELD, AcidTheme.COLOR_GREEN, 18));
+        TextView gTitle = new TextView(ctx);
+        gTitle.setText(AcidLocale.tr("登录 accounts.google.com 兼容策略"));
+        gTitle.setTextColor(AcidTheme.text(mIsDarkMode));
+        gTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+        gTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams gtLp = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        );
+        gtLp.leftMargin = AcidTheme.dp(ctx, 8);
+        gHeader.addView(gTitle, gtLp);
+        googleCard.addView(gHeader);
+
+        TextView gDesc = new TextView(ctx);
+        gDesc.setText(AcidLocale.tr("登录期间自动切换真实同源 Chromium 身份并暂停隔离 JS Hook，离开后自动恢复原容器指纹"));
+        gDesc.setTextColor(AcidTheme.muted(mIsDarkMode));
+        gDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+        gDesc.setLineSpacing(AcidTheme.dp(ctx, 2f), 1f);
+        LinearLayout.LayoutParams gdLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        gdLp.topMargin = AcidTheme.dp(ctx, 4);
+        gdLp.bottomMargin = AcidTheme.dp(ctx, 10);
+        googleCard.addView(gDesc, gdLp);
+
+        final String curGoogleMode = pm.getGoogleSignInMode();
+        int modeIdx = 0;
+        if (VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_CLEAN_CHROME.equals(curGoogleMode)) {
+            modeIdx = 1;
+        } else if (VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_OFF.equals(curGoogleMode)) {
+            modeIdx = 2;
+        }
+        final String[] modeValues = new String[]{
+            VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_EDGE,
+            VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_CLEAN_CHROME,
+            VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_OFF
+        };
+        LinearLayout modeBar = AcidWidgets.segmentedTabs(
+            ctx,
+            mIsDarkMode,
+            new String[]{"Edge 兼容(推荐)", "纯净 Chrome", "关闭"},
+            modeIdx,
+            AcidTheme.COLOR_GREEN,
+            new AcidWidgets.OnTabSelectedListener() {
+                @Override
+                public void onTabSelected(int index) {
+                    if (index < 0 || index >= modeValues.length) return;
+                    String nextMode = modeValues[index];
+                    if (nextMode.equals(pm.getGoogleSignInMode())) return;
+                    pm.setGoogleSignInMode(nextMode);
+                    mController.syncPrivacySettingsToTabs();
+                    if (VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_OFF.equals(nextMode)) {
+                        AcidFeedback.info(ctx, "已关闭 Google 登录兼容模式");
+                    } else if (VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_CLEAN_CHROME.equals(nextMode)) {
+                        AcidFeedback.info(ctx, "已切换为纯净 Chrome 登录模式");
+                    } else {
+                        AcidFeedback.info(ctx, "已切换为 Edge 兼容登录模式");
+                    }
+                    refreshActivePage();
+                }
+            }
+        );
+        ((LinearLayout.LayoutParams) modeBar.getLayoutParams()).bottomMargin = 0;
+        googleCard.addView(modeBar);
+        container.addView(googleCard);
 
         container.addView(AcidWidgets.descriptionText(
             ctx,
             mIsDarkMode,
-            "提示：若旧版曾登录 Google 失败，建议先到「当前网站 → 清除当前网站 Cookie 与存储」清理失败缓存后再重试。"
+            "共享高风险 IP 易触发 Google 异常验证，建议优先切换干净住宅/低风险代理节点并先清一次 accounts.google.com 数据"
         ));
 
         container.addView(AcidWidgets.sectionHeader(ctx, mIsDarkMode, "默认硬件权限策略"));

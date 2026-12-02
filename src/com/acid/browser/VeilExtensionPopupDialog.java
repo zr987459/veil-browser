@@ -51,6 +51,28 @@ public final class VeilExtensionPopupDialog {
         void onExtensionStateChanged();
     }
 
+    public static boolean isProtectedTabUrl(String url) {
+        if (url == null) return false;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("acid://")
+            || lower.startsWith("about:")
+            || lower.startsWith("data:")
+            || lower.startsWith("javascript:")) {
+            return true;
+        }
+        if (VeilContainerEnv.isSensitiveAuthUrl(trimmed)) {
+            return true;
+        }
+        String host = VeilContainerEnv.extractHttpHost(trimmed);
+        return "chromewebstore.google.com".equals(host)
+            || host.endsWith(".chromewebstore.google.com")
+            || "microsoftedge.microsoft.com".equals(host)
+            || host.endsWith(".microsoftedge.microsoft.com")
+            || ("chrome.google.com".equals(host) && lower.contains("/webstore"));
+    }
+
     private VeilExtensionPopupDialog() {}
 
     public static void show(
@@ -127,10 +149,16 @@ public final class VeilExtensionPopupDialog {
         String cLabel = containerManager != null
             ? containerManager.resolveContainer(normCid).label
             : normCid;
-        tvSub.setText("v" + rec.version + " · " + cLabel);
+        String subText = "v" + rec.version + " · " + cLabel;
+        boolean protectedPage = isProtectedTabUrl(runtime.getActiveTabUrl());
+        if (protectedPage) {
+            subText += AcidLocale.tr(" · 当前为受保护页面，请在普通网页使用");
+        }
+        tvSub.setText(subText);
         tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_MICRO);
-        tvSub.setTextColor(AcidTheme.muted(isDarkMode));
-        tvSub.setSingleLine(true);
+        tvSub.setTextColor(protectedPage ? AcidTheme.COLOR_ORANGE : AcidTheme.muted(isDarkMode));
+        tvSub.setMaxLines(2);
+        tvSub.setEllipsize(TextUtils.TruncateAt.END);
         titleCol.addView(tvSub);
 
         AcidIcons.SvgIconView btnInfo = new AcidIcons.SvgIconView(context, AcidIcons.ICON_INFO, AcidTheme.icon(isDarkMode), 18);

@@ -45,6 +45,10 @@ public final class VeilSitePrivacyManager {
     public static final String POLICY_ALLOW = "allow";
     public static final String POLICY_DENY = "deny";
 
+    public static final String GOOGLE_SIGNIN_MODE_EDGE = "edge";
+    public static final String GOOGLE_SIGNIN_MODE_CLEAN_CHROME = "clean_chrome";
+    public static final String GOOGLE_SIGNIN_MODE_OFF = "off";
+
     public static final class SiteRule {
         public final String containerId;
         public final String origin;
@@ -72,6 +76,7 @@ public final class VeilSitePrivacyManager {
     private boolean mBlockAutoplayMedia = false;
     private boolean mDefaultBlockLocation = false;
     private boolean mDefaultBlockCamera = false;
+    private String mGoogleSignInMode = GOOGLE_SIGNIN_MODE_EDGE;
     private boolean mGoogleSignInCompatEnabled = true;
 
     public VeilSitePrivacyManager(Context context) {
@@ -396,17 +401,46 @@ public final class VeilSitePrivacyManager {
         if (changed) saveSync();
     }
 
+    public static String normalizeGoogleSignInMode(String mode) {
+        if (mode == null) return GOOGLE_SIGNIN_MODE_EDGE;
+        String s = mode.trim().toLowerCase(Locale.ROOT);
+        if (GOOGLE_SIGNIN_MODE_CLEAN_CHROME.equals(s)) return GOOGLE_SIGNIN_MODE_CLEAN_CHROME;
+        if (GOOGLE_SIGNIN_MODE_OFF.equals(s)) return GOOGLE_SIGNIN_MODE_OFF;
+        return GOOGLE_SIGNIN_MODE_EDGE;
+    }
+
+    public String getGoogleSignInMode() {
+        synchronized (mLock) { return mGoogleSignInMode; }
+    }
+
+    public void setGoogleSignInMode(String mode) {
+        String norm = normalizeGoogleSignInMode(mode);
+        boolean compatEnabled = !GOOGLE_SIGNIN_MODE_OFF.equals(norm);
+        boolean changed;
+        synchronized (mLock) {
+            changed = !norm.equals(mGoogleSignInMode) || mGoogleSignInCompatEnabled != compatEnabled;
+            mGoogleSignInMode = norm;
+            mGoogleSignInCompatEnabled = compatEnabled;
+        }
+        if (changed) saveSync();
+    }
+
     public boolean isGoogleSignInCompatEnabled() {
-        synchronized (mLock) { return mGoogleSignInCompatEnabled; }
+        synchronized (mLock) { return !GOOGLE_SIGNIN_MODE_OFF.equals(mGoogleSignInMode); }
     }
 
     public void setGoogleSignInCompatEnabled(boolean enabled) {
-        boolean changed;
+        String target;
         synchronized (mLock) {
-            changed = mGoogleSignInCompatEnabled != enabled;
-            mGoogleSignInCompatEnabled = enabled;
+            if (!enabled) {
+                target = GOOGLE_SIGNIN_MODE_OFF;
+            } else {
+                target = GOOGLE_SIGNIN_MODE_OFF.equals(mGoogleSignInMode)
+                    ? GOOGLE_SIGNIN_MODE_EDGE
+                    : mGoogleSignInMode;
+            }
         }
-        if (changed) saveSync();
+        setGoogleSignInMode(target);
     }
 
     // ------------------------------------------------------------------ Persistence
@@ -419,6 +453,7 @@ public final class VeilSitePrivacyManager {
             mBlockAutoplayMedia = false;
             mDefaultBlockLocation = false;
             mDefaultBlockCamera = false;
+            mGoogleSignInMode = GOOGLE_SIGNIN_MODE_EDGE;
             mGoogleSignInCompatEnabled = true;
 
             if (mFile == null || !mFile.exists() || !mFile.isFile()) return;
@@ -431,7 +466,13 @@ public final class VeilSitePrivacyManager {
                 mBlockAutoplayMedia = root.optBoolean("blockAutoplayMedia", false);
                 mDefaultBlockLocation = root.optBoolean("defaultBlockLocation", false);
                 mDefaultBlockCamera = root.optBoolean("defaultBlockCamera", false);
-                mGoogleSignInCompatEnabled = root.optBoolean("googleSignInCompatEnabled", true);
+                boolean legacyCompat = root.optBoolean("googleSignInCompatEnabled", true);
+                if (root.has("googleSignInMode") && !root.isNull("googleSignInMode")) {
+                    mGoogleSignInMode = normalizeGoogleSignInMode(root.optString("googleSignInMode", GOOGLE_SIGNIN_MODE_EDGE));
+                } else {
+                    mGoogleSignInMode = legacyCompat ? GOOGLE_SIGNIN_MODE_EDGE : GOOGLE_SIGNIN_MODE_OFF;
+                }
+                mGoogleSignInCompatEnabled = !GOOGLE_SIGNIN_MODE_OFF.equals(mGoogleSignInMode);
 
                 JSONObject sitesObj = root.optJSONObject("sitePermissions");
                 if (sitesObj != null) {
@@ -481,7 +522,8 @@ public final class VeilSitePrivacyManager {
                 root.put("blockAutoplayMedia", mBlockAutoplayMedia);
                 root.put("defaultBlockLocation", mDefaultBlockLocation);
                 root.put("defaultBlockCamera", mDefaultBlockCamera);
-                root.put("googleSignInCompatEnabled", mGoogleSignInCompatEnabled);
+                root.put("googleSignInMode", mGoogleSignInMode);
+                root.put("googleSignInCompatEnabled", !GOOGLE_SIGNIN_MODE_OFF.equals(mGoogleSignInMode));
 
                 JSONObject sitesObj = new JSONObject();
                 for (Map.Entry<String, Map<String, String>> entry : mSitePolicies.entrySet()) {

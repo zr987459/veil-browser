@@ -7,11 +7,13 @@ import android.os.Looper;
 import android.util.Log;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -32,6 +34,8 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -79,11 +83,24 @@ public final class VeilExtensionRuntime {
     private final String mSecretSeed;
     private BrowserHost mBrowserHost;
 
+    static final class AsyncMessageWaiter {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> result = new AtomicReference<String>(null);
+
+        void complete(String jsonPayload) {
+            result.compareAndSet(null, jsonPayload);
+            latch.countDown();
+        }
+    }
+
     private final Map<WebView, ExtNativeBridge> mPageBridges =
         Collections.synchronizedMap(new WeakHashMap<WebView, ExtNativeBridge>());
     private final Map<String, WeakReference<WebView>> mActivePopups =
         new ConcurrentHashMap<String, WeakReference<WebView>>();
     private final Map<String, Object> mStorageLocks = new ConcurrentHashMap<String, Object>();
+    private final ConcurrentHashMap<String, AsyncMessageWaiter> mPendingMessageReplies =
+        new ConcurrentHashMap<String, AsyncMessageWaiter>();
+    private final AtomicInteger mMsgSeq = new AtomicInteger(1);
 
     public VeilExtensionRuntime(Context context, VeilExtensionManager manager) {
         mContext = context != null ? context.getApplicationContext() : null;
@@ -103,6 +120,11 @@ public final class VeilExtensionRuntime {
 
     public VeilExtensionManager getManager() {
         return mManager;
+    }
+
+    public String getActiveTabUrl() {
+        TabSnapshot snap = getActiveTabSync();
+        return snap != null ? snap.url : "";
     }
 
     private static String newSecret() {
@@ -505,7 +527,7 @@ public final class VeilExtensionRuntime {
     // 4. chrome.* / browser.* JS Polyfill Builder
     // =========================================================================
 
-    private String buildChromePolyfillJs(VeilExtensionManager.ExtensionRecord rec, boolean isPopup) {
+    String buildChromePolyfillJs(VeilExtensionManager.ExtensionRecord rec, boolean isPopup) {
         String uiLang = AcidLocale.isEn() ? "en" : "zh-CN";
         JSONObject messagesJson = new JSONObject();
         try {
@@ -536,7 +558,17 @@ public final class VeilExtensionRuntime {
             + "  return raw?JSON.parse(raw):null;"
             + "  }catch(e){return null;}"
             + "}"
-            + "function _wrapAsync(res,cb){"
+            + "function _wrapAsync(res,cb,errMsg){"
+            + "  if(errMsg){"
+            + "    if(typeof cb==='function'){"
+            + "      api.runtime.lastError={message:String(errMsg)};"
+            + "      try{cb(undefined);}catch(e){}finally{api.runtime.lastError=null;}"
+            + "      return Promise.resolve(undefined);"
+            + "    }"
+            + "    api.runtime.lastError=null;"
+            + "    return Promise.reject(new Error(String(errMsg)));"
+            + "  }"
+            + "  api.runtime.lastError=null;"
             + "  if(typeof cb==='function'){try{cb(res);}catch(e){}}"
             + "  return Promise.resolve(res);"
             + "}"
@@ -562,6 +594,7 @@ public final class VeilExtensionRuntime {
             + "  };"
             + "}"
             + "window.__veilExtDispatch=window.__veilExtDispatch||{};"
+            + "window.__veilExtReplies=window.__veilExtReplies||{};"
             + "window.__veilExtDispatch[_id]={"
             + "  onMessage:function(msg,sender){"
             + "    var reply=undefined;"
@@ -570,6 +603,33 @@ public final class VeilExtensionRuntime {
             + "      if(r!==undefined&&reply===undefined)reply=r;}catch(e){}"
             + "    }"
             + "    return reply;"
+            + "  },"
+            + "  onMessageAsync:function(reqId,msg,sender){"
+            + "    if(!_msgListeners.length)return JSON.stringify({status:'no_listener'});"
+            + "    var settled=false,asyncWait=false,syncPayload=null;"
+            + "    function finish(hasReply,val){"
+            + "      if(settled)return;"
+            + "      settled=true;"
+            + "      var payload=JSON.stringify(hasReply?{status:'settled',hasReply:true,reply:val}:{status:'done',hasReply:false});"
+            + "      if(syncPayload===null)syncPayload=payload;"
+            + "      window.__veilExtReplies[reqId]=payload;"
+            + "    }"
+            + "    for(var i=0;i<_msgListeners.length;i++){"
+            + "      try{"
+            + "        var r=_msgListeners[i](msg,sender,function(resp){finish(true,resp);});"
+            + "        if(settled)break;"
+            + "        if(r&&typeof r.then==='function'){"
+            + "          asyncWait=true;"
+            + "          r.then(function(val){finish(val!==undefined,val);},function(){finish(false,undefined);});"
+            + "        }else if(r===true){"
+            + "          asyncWait=true;"
+            + "        }"
+            + "      }catch(e){}"
+            + "    }"
+            + "    if(settled){delete window.__veilExtReplies[reqId];return syncPayload;}"
+            + "    if(!asyncWait){return JSON.stringify({status:'done',hasReply:false});}"
+            + "    setTimeout(function(){if(!settled)finish(false,undefined);},1600);"
+            + "    return JSON.stringify({status:'pending'});"
             + "  },"
             + "  onStorageChanged:function(changes,area){"
             + "    for(var i=0;i<_storageListeners.length;i++){"
@@ -583,10 +643,13 @@ public final class VeilExtensionRuntime {
             + "    lastError:null,"
             + "    getManifest:function(){return _manifest;},"
             + "    getURL:function(p){p=String(p||'').replace(/^\\/+/,'');return _base+p;},"
+            + "    getPlatformInfo:function(cb){"
+            + "      return _wrapAsync({os:'android',arch:'arm',nacl_arch:'arm'},cb);"
+            + "    },"
             + "    sendMessage:function(arg1,arg2,arg3){"
             + "      var msg=arg1,cb=typeof arg2==='function'?arg2:(typeof arg3==='function'?arg3:null);"
             + "      var r=_call('runtimeSendMessage',{message:msg,fromPopup:_isPopup});"
-            + "      return _wrapAsync(r?r.reply:undefined,cb);"
+            + "      return _wrapAsync(r?r.reply:undefined,cb,r&&r.error?r.error:null);"
             + "    },"
             + "    onMessage:{"
             + "      addListener:function(fn){if(typeof fn==='function'&&_msgListeners.indexOf(fn)<0)_msgListeners.push(fn);},"
@@ -607,6 +670,7 @@ public final class VeilExtensionRuntime {
             + "    getMessage:function(key,subs){"
             + "      if(key==='@@extension_id')return _id;"
             + "      if(key==='@@ui_locale')return _lang;"
+            + "      if(key==='@@bidi_dir')return 'ltr';"
             + "      var v=_msgs[String(key||'').toLowerCase()];"
             + "      if(!v)return '';"
             + "      if(subs!==undefined){"
@@ -622,6 +686,10 @@ public final class VeilExtensionRuntime {
             + "      var r=_call('tabsQuery',{query:q||{}});"
             + "      return _wrapAsync(Array.isArray(r)?r:[],cb);"
             + "    },"
+            + "    get:function(tabId,cb){"
+            + "      var r=_call('tabsGet',{tabId:tabId});"
+            + "      return _wrapAsync(r||null,cb);"
+            + "    },"
             + "    create:function(props,cb){"
             + "      var r=_call('tabsCreate',props||{});"
             + "      return _wrapAsync(r||{},cb);"
@@ -631,9 +699,21 @@ public final class VeilExtensionRuntime {
             + "      var r=_call('tabsUpdate',Object.assign({tabId:tabId},props||{}));"
             + "      return _wrapAsync(r||{},cb);"
             + "    },"
-            + "    sendMessage:function(tabId,msg,cb){"
+            + "    sendMessage:function(tabId,msg,optOrCb,cb){"
+            + "      var fn=typeof optOrCb==='function'?optOrCb:(typeof cb==='function'?cb:null);"
             + "      var r=_call('tabsSendMessage',{tabId:tabId,message:msg});"
-            + "      return _wrapAsync(r?r.reply:undefined,cb);"
+            + "      return _wrapAsync(r?r.reply:undefined,fn,r&&r.error?r.error:null);"
+            + "    }"
+            + "  },"
+            + "  windows:{"
+            + "    WINDOW_ID_CURRENT:-2,"
+            + "    getCurrent:function(getInfo,cb){"
+            + "      if(typeof getInfo==='function'){cb=getInfo;getInfo={};}"
+            + "      var populate=!!(getInfo&&getInfo.populate);"
+            + "      var tabs=populate?_call('tabsQuery',{query:{}}):undefined;"
+            + "      var win={id:1,focused:true,type:'normal',state:'normal',incognito:false};"
+            + "      if(populate)win.tabs=Array.isArray(tabs)?tabs:[];"
+            + "      return _wrapAsync(win,cb);"
             + "    }"
             + "  },"
             + "  cookies:{"
@@ -975,10 +1055,84 @@ public final class VeilExtensionRuntime {
         return box[0];
     }
 
+    void registerPendingMessageWaiter(String reqId, AsyncMessageWaiter waiter) {
+        if (reqId != null && waiter != null) {
+            mPendingMessageReplies.put(reqId, waiter);
+        }
+    }
+
+    boolean completePendingMessageReply(String reqId, JSONObject payload) {
+        if (reqId == null || reqId.isEmpty()) return false;
+        AsyncMessageWaiter waiter = mPendingMessageReplies.remove(reqId);
+        if (waiter == null) return false;
+        waiter.complete(payload != null ? payload.toString() : "{}");
+        return true;
+    }
+
+    private static String unwrapEvaluateJsString(String raw) {
+        if (raw == null || "null".equals(raw) || raw.isEmpty()) return null;
+        try {
+            if (raw.startsWith("\"")) {
+                Object parsed = new JSONTokener(raw).nextValue();
+                return parsed instanceof String ? (String) parsed : raw;
+            }
+            return raw;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void scheduleAsyncReplyPoll(
+        final WebView targetWv,
+        final String reqId,
+        final AsyncMessageWaiter waiter,
+        final long deadlineMs,
+        final long delayMs
+    ) {
+        if (waiter.latch.getCount() == 0 || mMainHandler == null) return;
+        mMainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (waiter.latch.getCount() == 0) return;
+                if (System.currentTimeMillis() >= deadlineMs) {
+                    waiter.complete("{\"hasReply\":false}");
+                    return;
+                }
+                try {
+                    String pollJs = "(function(){try{var m=window.__veilExtReplies;if(!m)return null;"
+                        + "var v=m[" + JSONObject.quote(reqId) + "];if(v===undefined)return null;"
+                        + "delete m[" + JSONObject.quote(reqId) + "];return v;}catch(e){return null;}})()";
+                    targetWv.evaluateJavascript(pollJs, new ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String value) {
+                            if (waiter.latch.getCount() == 0) return;
+                            String unwrapped = unwrapEvaluateJsString(value);
+                            if (unwrapped != null && !unwrapped.isEmpty()) {
+                                waiter.complete(unwrapped);
+                            } else if (System.currentTimeMillis() >= deadlineMs) {
+                                waiter.complete("{\"hasReply\":false}");
+                            } else {
+                                long nextDelay = Math.min(50L, delayMs + 10L);
+                                scheduleAsyncReplyPoll(targetWv, reqId, waiter, deadlineMs, nextDelay);
+                            }
+                        }
+                    });
+                } catch (Throwable t) {
+                    waiter.complete("{\"hasReply\":false}");
+                }
+            }
+        }, delayMs);
+    }
+
     private String dispatchJsMessageSync(final WebView targetWv, final String extId, final Object message, final boolean fromPopup) {
-        if (targetWv == null || mMainHandler == null) return null;
-        final String[] replyBox = new String[1];
-        final CountDownLatch latch = new CountDownLatch(1);
+        if (targetWv == null || mMainHandler == null) {
+            return "{\"error\":\"Could not establish connection. Receiving end does not exist.\"}";
+        }
+        final String reqId = "msg_" + mMsgSeq.getAndIncrement();
+        final AsyncMessageWaiter waiter = new AsyncMessageWaiter();
+        mPendingMessageReplies.put(reqId, waiter);
+        final TabSnapshot snap = getActiveTabSync();
+
         mMainHandler.post(new Runnable() {
             @Override
             public void run() {
@@ -986,33 +1140,76 @@ public final class VeilExtensionRuntime {
                     String msgJson = JSONObject.wrap(message) != null ? String.valueOf(JSONObject.wrap(message)) : "null";
                     if (message instanceof String) msgJson = JSONObject.quote((String) message);
                     else if (message instanceof JSONObject || message instanceof JSONArray) msgJson = message.toString();
-                    String senderJson = "{\"id\":" + JSONObject.quote(extId) + ",\"fromPopup\":" + fromPopup + "}";
+
+                    JSONObject senderObj = new JSONObject();
+                    senderObj.put("id", extId);
+                    senderObj.put("fromPopup", fromPopup);
+                    if (!fromPopup && snap != null) {
+                        JSONObject tabObj = new JSONObject();
+                        tabObj.put("id", snap.id);
+                        tabObj.put("url", snap.url);
+                        tabObj.put("title", snap.title);
+                        tabObj.put("active", true);
+                        tabObj.put("windowId", 1);
+                        senderObj.put("tab", tabObj);
+                        senderObj.put("url", snap.url);
+                    }
+                    String senderJson = senderObj.toString();
+
                     String js = "(function(){try{var d=window.__veilExtDispatch&&window.__veilExtDispatch["
-                        + JSONObject.quote(extId) + "];if(!d||!d.onMessage)return null;"
-                        + "var r=d.onMessage(" + msgJson + "," + senderJson + ");"
-                        + "return r===undefined?null:JSON.stringify({reply:r});}catch(e){return null;}})()";
-                    targetWv.evaluateJavascript(js, new android.webkit.ValueCallback<String>() {
+                        + JSONObject.quote(extId) + "];"
+                        + "if(!d){return JSON.stringify({status:'no_listener'});}"
+                        + "if(typeof d.onMessageAsync==='function'){return d.onMessageAsync("
+                        + JSONObject.quote(reqId) + "," + msgJson + "," + senderJson + ");}"
+                        + "if(typeof d.onMessage==='function'){var r=d.onMessage(" + msgJson + "," + senderJson + ");"
+                        + "return JSON.stringify(r===undefined?{status:'done',hasReply:false}:{status:'settled',hasReply:true,reply:r});}"
+                        + "return JSON.stringify({status:'no_listener'});}catch(e){return JSON.stringify({status:'done',hasReply:false});}})()";
+                    targetWv.evaluateJavascript(js, new ValueCallback<String>() {
                         @Override
                         public void onReceiveValue(String value) {
-                            replyBox[0] = value;
-                            latch.countDown();
+                            String unwrapped = unwrapEvaluateJsString(value);
+                            if (unwrapped == null || unwrapped.isEmpty()) {
+                                waiter.complete("{\"noListener\":true}");
+                                return;
+                            }
+                            try {
+                                JSONObject obj = new JSONObject(unwrapped);
+                                String status = obj.optString("status", "");
+                                if ("pending".equals(status)) {
+                                    scheduleAsyncReplyPoll(targetWv, reqId, waiter, System.currentTimeMillis() + 1700L, 15L);
+                                } else if ("no_listener".equals(status)) {
+                                    waiter.complete("{\"noListener\":true}");
+                                } else {
+                                    waiter.complete(obj.toString());
+                                }
+                            } catch (Exception e) {
+                                waiter.complete("{\"hasReply\":false}");
+                            }
                         }
                     });
                 } catch (Throwable t) {
-                    latch.countDown();
+                    waiter.complete("{\"hasReply\":false}");
                 }
             }
         });
-        try { latch.await(1500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
-        String raw = replyBox[0];
-        if (raw == null || "null".equals(raw) || raw.isEmpty()) return null;
         try {
-            if (raw.startsWith("\"")) {
-                raw = (String) new org.json.JSONTokener(raw).nextValue();
+            waiter.latch.await(1800, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        } finally {
+            mPendingMessageReplies.remove(reqId);
+        }
+        String result = waiter.result.get();
+        if (result == null || result.isEmpty()) {
+            return "{\"hasReply\":false}";
+        }
+        try {
+            JSONObject obj = new JSONObject(result);
+            if (obj.optBoolean("noListener", false)) {
+                return "{\"error\":\"Could not establish connection. Receiving end does not exist.\"}";
             }
-            return raw;
+            return result;
         } catch (Exception e) {
-            return null;
+            return "{\"hasReply\":false}";
         }
     }
 
@@ -1080,6 +1277,26 @@ public final class VeilExtensionRuntime {
                         arr.put(t);
                     }
                     return arr.toString();
+                }
+                if ("tabsGet".equals(action)) {
+                    TabSnapshot snap = getActiveTabSync();
+                    if (snap != null) {
+                        JSONObject t = new JSONObject();
+                        t.put("id", snap.id);
+                        t.put("url", snap.url);
+                        t.put("title", snap.title);
+                        t.put("active", true);
+                        t.put("windowId", 1);
+                        return t.toString();
+                    }
+                    return "null";
+                }
+                if ("messageReply".equals(action)) {
+                    String reqId = args.optString("reqId", "");
+                    if (!reqId.isEmpty()) {
+                        completePendingMessageReply(reqId, args);
+                    }
+                    return "{}";
                 }
                 if ("tabsCreate".equals(action)) {
                     final String url = args.optString("url", "").trim();
