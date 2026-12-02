@@ -418,32 +418,31 @@ public final class VeilSitePrivacyManager {
 
                 JSONObject sitesObj = root.optJSONObject("sitePermissions");
                 if (sitesObj != null) {
-                    JSONArray names = sitesObj.names();
-                    if (names != null) {
-                        for (int i = 0; i < names.length(); i++) {
-                            String rawKey = names.optString(i, "");
-                            int bar = rawKey.indexOf('|');
-                            if (bar <= 0) continue;
-                            String cid = VeilContainerManager.normalizeContainerId(rawKey.substring(0, bar));
-                            String origin = normalizeOrigin(rawKey.substring(bar + 1));
-                            if (origin.isEmpty()) continue;
-                            String normKey = cid + "|" + origin;
+                    Iterator<String> names = sitesObj.keys();
+                    while (names != null && names.hasNext()) {
+                        String rawKey = names.next();
+                        if (rawKey == null) continue;
+                        int bar = rawKey.indexOf('|');
+                        if (bar <= 0) continue;
+                        String cid = VeilContainerManager.normalizeContainerId(rawKey.substring(0, bar));
+                        String origin = normalizeOrigin(rawKey.substring(bar + 1));
+                        if (origin.isEmpty()) continue;
+                        String normKey = cid + "|" + origin;
 
-                            JSONObject permObj = sitesObj.optJSONObject(rawKey);
-                            if (permObj == null) continue;
-                            Map<String, String> perms = new LinkedHashMap<String, String>();
-                            for (int p = 0; p < ALL_PERMISSIONS.length; p++) {
-                                String permType = ALL_PERMISSIONS[p];
-                                if (permObj.has(permType)) {
-                                    String pol = normalizePolicy(permObj.optString(permType, POLICY_ASK));
-                                    if (!POLICY_ASK.equals(pol)) {
-                                        perms.put(permType, pol);
-                                    }
+                        JSONObject permObj = sitesObj.optJSONObject(rawKey);
+                        if (permObj == null) continue;
+                        Map<String, String> perms = new LinkedHashMap<String, String>();
+                        for (int p = 0; p < ALL_PERMISSIONS.length; p++) {
+                            String permType = ALL_PERMISSIONS[p];
+                            if (permObj.has(permType)) {
+                                String pol = normalizePolicy(permObj.optString(permType, POLICY_ASK));
+                                if (!POLICY_ASK.equals(pol)) {
+                                    perms.put(permType, pol);
                                 }
                             }
-                            if (!perms.isEmpty()) {
-                                mSitePolicies.put(normKey, perms);
-                            }
+                        }
+                        if (!perms.isEmpty()) {
+                            mSitePolicies.put(normKey, perms);
                         }
                     }
                 }

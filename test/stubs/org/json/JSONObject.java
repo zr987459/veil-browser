@@ -29,6 +29,15 @@ public class JSONObject {
 
     public Iterator<String> keys() { return map.keySet().iterator(); }
 
+    public JSONArray names() {
+        if (map.isEmpty()) return null;
+        JSONArray arr = new JSONArray();
+        for (String k : map.keySet()) {
+            arr.put(k);
+        }
+        return arr;
+    }
+
     public boolean has(String name) {
         return map.containsKey(name) && map.get(name) != NULL;
     }
