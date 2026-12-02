@@ -130,6 +130,11 @@ public final class VeilGeckoRuntime {
         }
     }
 
+    private static final class PendingJsonRpc {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JSONObject> result = new AtomicReference<>();
+    }
+
     private static volatile VeilGeckoRuntime sInstance;
 
     private final Context mAppContext;
@@ -169,6 +174,7 @@ public final class VeilGeckoRuntime {
     private final Set<String> mSyncedContainerIds = ConcurrentHashMap.newKeySet();
     private final Set<String> mMappedContexts = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, PendingCookieReq> mPendingCookieReqs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, PendingJsonRpc> mPendingAutomationReqs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, PendingExpectation> mPendingExpectAcks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, PendingSyncCallback> mPendingSyncCallbacks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, List<Runnable>> mWarmingWaiters = new ConcurrentHashMap<>();
@@ -693,6 +699,15 @@ public final class VeilGeckoRuntime {
             String storeId = obj.optString("storeId", "");
             Log.w(TAG, "Received unmappedStore alert for storeId=" + storeId + "; triggering route resync");
             reSyncRoutesIfAvailable();
+            return;
+        }
+        if ("evalInTabResult".equals(type) || "observeCrossFramesResult".equals(type) || "actInFrameResult".equals(type)) {
+            String reqId = obj.optString("reqId", "");
+            PendingJsonRpc pending = mPendingAutomationReqs.remove(reqId);
+            if (pending != null) {
+                pending.result.set(obj);
+                pending.latch.countDown();
+            }
             return;
         }
         if ("cookieResult".equals(type)) {
@@ -1438,5 +1453,214 @@ public final class VeilGeckoRuntime {
             Thread.currentThread().interrupt();
         }
         return okRef.get();
+    }
+
+    // ------------------------------------------------------------------ Gecko Automation RPC
+
+    public void evaluateJsInGeckoTabAsync(
+        @Nullable String containerId,
+        @Nullable String url,
+        boolean active,
+        @NonNull String jsExpr
+    ) {
+        final String ctxId = contextIdForContainer(containerId);
+        final String reqId = UUID.randomUUID().toString();
+        whenRouterReady(() -> {
+            WebExtension.Port port = mRouterPort;
+            if (port == null) return;
+            try {
+                JSONObject msg = new JSONObject();
+                msg.put("type", "evalInTab");
+                msg.put("reqId", reqId);
+                msg.put("contextId", ctxId);
+                msg.put("url", url != null ? url : "");
+                msg.put("active", active);
+                msg.put("code", jsExpr);
+                port.postMessage(msg);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    @Nullable
+    private JSONObject sendAutomationRpcSync(@NonNull JSONObject payload, long timeoutMs, @NonNull String timeoutErrorCode) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            JSONObject err = new JSONObject();
+            try {
+                err.put("ok", false);
+                err.put("error", "MAIN_LOOPER_UNSUPPORTED");
+                err.put("message", "Gecko automation RPC cannot block on MainLooper");
+            } catch (Throwable ignored) {}
+            return err;
+        }
+        final long effTimeout = Math.max(300L, timeoutMs);
+        final String reqId = UUID.randomUUID().toString();
+        final PendingJsonRpc pending = new PendingJsonRpc();
+        mPendingAutomationReqs.put(reqId, pending);
+        try {
+            payload.put("reqId", reqId);
+            final AtomicBoolean sendFailed = new AtomicBoolean(false);
+            final AtomicReference<String> failReason = new AtomicReference<>("");
+
+            whenRouterReady(() -> {
+                WebExtension.Port port = mRouterPort;
+                if (port == null) {
+                    sendFailed.set(true);
+                    failReason.set("GECKO_JS_BRIDGE_UNAVAILABLE");
+                    pending.latch.countDown();
+                    return;
+                }
+                try {
+                    port.postMessage(payload);
+                } catch (Throwable t) {
+                    sendFailed.set(true);
+                    failReason.set("GECKO_JS_BRIDGE_UNAVAILABLE");
+                    pending.latch.countDown();
+                }
+            });
+
+            if (!pending.latch.await(effTimeout, TimeUnit.MILLISECONDS)) {
+                JSONObject timeoutObj = new JSONObject();
+                timeoutObj.put("ok", false);
+                timeoutObj.put("error", mRouterPort == null ? "GECKO_JS_BRIDGE_UNAVAILABLE" : timeoutErrorCode);
+                timeoutObj.put("message", mRouterPort == null
+                    ? "Gecko automation router port not ready within timeout"
+                    : "Timed out waiting for Gecko automation response (" + effTimeout + "ms)");
+                return timeoutObj;
+            }
+            if (sendFailed.get()) {
+                JSONObject err = new JSONObject();
+                err.put("ok", false);
+                err.put("error", failReason.get().isEmpty() ? "GECKO_JS_BRIDGE_UNAVAILABLE" : failReason.get());
+                err.put("message", "Gecko router port unavailable");
+                return err;
+            }
+            return pending.result.get();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            JSONObject err = new JSONObject();
+            try {
+                err.put("ok", false);
+                err.put("error", "INTERRUPTED");
+                err.put("message", "Interrupted waiting for Gecko automation RPC");
+            } catch (Throwable ignored) {}
+            return err;
+        } catch (Throwable t) {
+            JSONObject err = new JSONObject();
+            try {
+                err.put("ok", false);
+                err.put("error", "GECKO_EVAL_FAILED");
+                err.put("message", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) {}
+            return err;
+        } finally {
+            mPendingAutomationReqs.remove(reqId);
+        }
+    }
+
+    @NonNull
+    public String evaluateJsInGeckoTabSync(
+        @Nullable String containerId,
+        @Nullable String url,
+        boolean active,
+        @NonNull String jsExpr,
+        long timeoutMs
+    ) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return "{\"ok\":false,\"error\":\"MAIN_LOOPER_UNSUPPORTED\"}";
+        }
+        String ctxId = contextIdForContainer(containerId);
+        JSONObject msg = new JSONObject();
+        try {
+            msg.put("type", "evalInTab");
+            msg.put("contextId", ctxId);
+            msg.put("url", url != null ? url : "");
+            msg.put("active", active);
+            msg.put("code", jsExpr);
+            msg.put("timeoutMs", timeoutMs);
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":\"GECKO_EVAL_FAILED\"}";
+        }
+        JSONObject res = sendAutomationRpcSync(msg, timeoutMs, "GECKO_EVAL_TIMEOUT");
+        if (res == null) {
+            return "{\"ok\":false,\"error\":\"GECKO_EVAL_TIMEOUT\"}";
+        }
+        if (res.optBoolean("ok", false)) {
+            return res.optString("rawResult", "");
+        }
+        JSONObject err = new JSONObject();
+        try {
+            err.put("ok", false);
+            err.put("error", res.optString("error", "GECKO_EVAL_FAILED"));
+            String m = res.optString("message", "");
+            if (!m.isEmpty()) err.put("message", m);
+        } catch (Throwable ignored) {}
+        return err.toString();
+    }
+
+    @NonNull
+    public JSONObject observeCrossOriginFramesSync(
+        @Nullable String containerId,
+        @Nullable String url,
+        boolean active,
+        long timeoutMs
+    ) {
+        String ctxId = contextIdForContainer(containerId);
+        JSONObject msg = new JSONObject();
+        try {
+            msg.put("type", "observeCrossFrames");
+            msg.put("contextId", ctxId);
+            msg.put("url", url != null ? url : "");
+            msg.put("active", active);
+        } catch (Throwable t) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", "OBSERVE_CROSS_FRAMES_FAILED"); } catch (Throwable ignored) {}
+            return err;
+        }
+        JSONObject res = sendAutomationRpcSync(msg, timeoutMs, "GECKO_EVAL_TIMEOUT");
+        if (res == null) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", "GECKO_EVAL_TIMEOUT"); } catch (Throwable ignored) {}
+            return err;
+        }
+        return res;
+    }
+
+    @NonNull
+    public JSONObject actInCrossOriginFrameSync(
+        @Nullable String containerId,
+        @Nullable String url,
+        boolean active,
+        int frameId,
+        @NonNull JSONObject actionPayload,
+        long timeoutMs
+    ) {
+        String ctxId = contextIdForContainer(containerId);
+        JSONObject msg = new JSONObject();
+        try {
+            java.util.Iterator<String> keys = actionPayload.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                msg.put(k, actionPayload.opt(k));
+            }
+            msg.put("type", "actInFrame");
+            msg.put("contextId", ctxId);
+            msg.put("url", url != null ? url : "");
+            msg.put("active", active);
+            msg.put("frameId", frameId);
+        } catch (Throwable t) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", "FRAME_ACT_FAILED"); } catch (Throwable ignored) {}
+            return err;
+        }
+        JSONObject res = sendAutomationRpcSync(msg, timeoutMs, "GECKO_EVAL_TIMEOUT");
+        if (res == null) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", "GECKO_EVAL_TIMEOUT"); } catch (Throwable ignored) {}
+            return err;
+        }
+        if (res.optBoolean("ok", false) && res.optJSONObject("result") != null) {
+            return res.optJSONObject("result");
+        }
+        return res;
     }
 }

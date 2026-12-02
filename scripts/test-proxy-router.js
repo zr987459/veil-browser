@@ -85,8 +85,11 @@ function createHarness(options) {
         async query() {
           return mockTabs.slice();
         },
-        async sendMessage(tabId, msg) {
-          sentTabMessages.push({ tabId, msg });
+        async sendMessage(tabId, msg, sendOpts) {
+          sentTabMessages.push({ tabId, msg, sendOpts });
+          if (typeof opts.onTabSendMessage === 'function') {
+            return opts.onTabSendMessage(tabId, msg, sendOpts);
+          }
           return { ok: true };
         },
         onCreated: {
@@ -145,7 +148,7 @@ function createHarness(options) {
     portMessages,
     sentTabMessages,
     emitPortMessage: (msg) => onMessageListener(msg),
-    emitRuntimeMessage: (msg) => onRuntimeMessageListener(msg),
+    emitRuntimeMessage: (msg, sender) => onRuntimeMessageListener(msg, sender),
     emitTabCreated: (tab) => onTabCreatedListener(tab),
     emitTabRemoved: (tabId) => onTabRemovedListener(tabId),
     emitProxyRequest: (details) => onProxyRequestListener(details),
@@ -243,6 +246,9 @@ async function main() {
 
   // 11. Reflow pinch-zoom persistence, tab broadcast & veil_get_zoom first-paint query suite
   await runReflowZoomSuite();
+
+  // 12. Gecko automation bridge (evalInTab, cross-origin iframe observe & act, cleanup)
+  await runGeckoAutomationSuite();
 
   console.log('ALL_PROXY_ROUTER_TESTS_PASSED');
 }
@@ -679,6 +685,136 @@ async function runReflowZoomSuite() {
 
   const qAfterReset = await z.emitRuntimeMessage({ type: 'veil_get_zoom', host: 'pi.ziro.eu.cc' });
   assert.deepStrictEqual(JSON.parse(JSON.stringify(qAfterReset)), { percent: 100 });
+}
+
+async function runGeckoAutomationSuite() {
+  let evalAttempts = 0;
+  const g = createHarness({
+    tabs: [
+      { id: 10, cookieStoreId: 'firefox-default', url: 'https://main.example.com/survey', active: true },
+      { id: 20, cookieStoreId: 'firefox-container-veil_c1', url: 'https://panel.example.org/q1', active: false },
+    ],
+    onTabSendMessage: async (tabId, msg, sendOpts) => {
+      if (msg.type === 'veil_eval') {
+        evalAttempts++;
+        if (tabId === 20 && msg.code === 'retry_test' && evalAttempts === 1) {
+          throw new Error('Could not establish connection. Receiving end does not exist.');
+        }
+        return { ok: true, rawResult: 'result_for_' + tabId + ':' + msg.code };
+      }
+      if (msg.type === 'veil_frame_observe') {
+        const fid = sendOpts && sendOpts.frameId;
+        if (fid === 12) {
+          return {
+            ok: true,
+            url: 'https://challenges.cloudflare.com/turnstile',
+            text: 'Verify you are human',
+            elements: [{ ref: 'f12:e1', tag: 'input', type: 'checkbox', label: 'Human check' }],
+          };
+        }
+        if (fid === 11) {
+          return {
+            ok: true,
+            url: 'https://panel.example.org/same-origin-frame',
+            text: 'Same origin frame',
+            elements: [{ ref: 'f11:e1', tag: 'button', label: 'Inner' }],
+          };
+        }
+      }
+      if (msg.type === 'veil_frame_act') {
+        return { ok: true, ref: msg.ref, frameId: sendOpts && sendOpts.frameId, action: msg.action };
+      }
+      return { ok: true };
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 12.1 evalInTab resolves background container tab (veil_c1 -> firefox-container-veil_c1)
+  await g.emitPortMessage({
+    type: 'evalInTab',
+    reqId: 'ev-1',
+    contextId: 'veil_c1',
+    url: 'https://panel.example.org/q1',
+    active: false,
+    code: 'document.title',
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const ev1 = g.portMessages.find((m) => m.type === 'evalInTabResult' && m.reqId === 'ev-1');
+  assert.ok(ev1 && ev1.ok === true && ev1.tabId === 20);
+  assert.strictEqual(ev1.rawResult, 'result_for_20:document.title');
+
+  // 12.2 evalInTab retries transient receiving-end error once
+  evalAttempts = 0;
+  await g.emitPortMessage({
+    type: 'evalInTab',
+    reqId: 'ev-retry',
+    contextId: 'veil_c1',
+    url: 'https://panel.example.org/q1',
+    active: false,
+    code: 'retry_test',
+  });
+  await new Promise((r) => setTimeout(r, 200));
+  const evRetry = g.portMessages.find((m) => m.type === 'evalInTabResult' && m.reqId === 'ev-retry');
+  assert.ok(evRetry && evRetry.ok === true, 'Expected retry to succeed');
+  assert.strictEqual(evRetry.rawResult, 'result_for_20:retry_test');
+
+  // 12.3 evalInTab returns GECKO_TAB_NOT_FOUND when no tab matches
+  await g.emitPortMessage({
+    type: 'evalInTab',
+    reqId: 'ev-missing',
+    contextId: 'veil_nonexistent',
+    url: 'https://nope.example.com/',
+    active: false,
+    code: '1+1',
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const evMiss = g.portMessages.find((m) => m.type === 'evalInTabResult' && m.reqId === 'ev-missing');
+  assert.ok(evMiss && evMiss.ok === false && evMiss.error === 'GECKO_TAB_NOT_FOUND');
+
+  // 12.4 Frame registry + observeCrossFrames skips same-origin and keeps cross-origin iframe
+  await g.emitRuntimeMessage(
+    { type: 'veil_frame_hello', url: 'https://panel.example.org/same-origin-frame', isTop: false },
+    { tab: { id: 20 }, frameId: 11 }
+  );
+  await g.emitRuntimeMessage(
+    { type: 'veil_frame_hello', url: 'https://challenges.cloudflare.com/turnstile', isTop: false },
+    { tab: { id: 20 }, frameId: 12 }
+  );
+
+  await g.emitPortMessage({
+    type: 'observeCrossFrames',
+    reqId: 'obs-cf-1',
+    contextId: 'veil_c1',
+    url: 'https://panel.example.org/q1',
+    active: false,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const obsCf = g.portMessages.find((m) => m.type === 'observeCrossFramesResult' && m.reqId === 'obs-cf-1');
+  assert.ok(obsCf && obsCf.ok === true && Array.isArray(obsCf.frames));
+  assert.strictEqual(obsCf.frames.length, 1, 'Expected only cross-origin iframe (frameId 12)');
+  assert.strictEqual(obsCf.frames[0].frameId, 12);
+  assert.strictEqual(obsCf.frames[0].elements[0].ref, 'f12:e1');
+
+  // 12.5 actInFrame routes directly to frameId 12
+  await g.emitPortMessage({
+    type: 'actInFrame',
+    reqId: 'act-cf-1',
+    contextId: 'veil_c1',
+    url: 'https://panel.example.org/q1',
+    active: false,
+    frameId: 12,
+    action: 'click',
+    ref: 'f12:e1',
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const actCf = g.portMessages.find((m) => m.type === 'actInFrameResult' && m.reqId === 'act-cf-1');
+  assert.ok(actCf && actCf.ok === true && actCf.result && actCf.result.frameId === 12);
+  assert.strictEqual(actCf.result.ref, 'f12:e1');
+
+  // 12.6 tabs.onRemoved cleans up framesByTabId
+  g.emitTabRemoved(20);
+  const stateAfterTabClose = g.hooks.exports.getState();
+  assert.strictEqual(stateAfterTabClose.framesByTabId[20], undefined);
 }
 
 main().catch((err) => {

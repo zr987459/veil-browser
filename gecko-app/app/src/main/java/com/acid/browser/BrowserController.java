@@ -2558,6 +2558,43 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return canTabGoForward(mActiveTab);
     }
 
+    public boolean goBackInTab(TabSession tab) {
+        if (tab == null) return false;
+        if (tab.usingGecko && tab.geckoSession != null) {
+            if (tab.geckoCanGoBack) {
+                tab.geckoSession.goBack();
+                return true;
+            }
+            return false;
+        }
+        if (tab.webView != null && canTabGoBack(tab)) {
+            tab.webView.goBack();
+            return true;
+        }
+        return false;
+    }
+
+    public boolean reloadTab(TabSession tab) {
+        if (tab == null) return false;
+        if (tab.pendingLazyLoad) {
+            ensureTabLoaded(tab);
+            return true;
+        }
+        if (tab.usingGecko) {
+            if (tab.geckoNeedsRevive || tab.geckoSession == null || !tab.geckoSession.isOpen()) {
+                reviveGeckoTabSession(tab, tab == mActiveTab);
+            } else {
+                tab.geckoSession.reload();
+            }
+            return true;
+        }
+        if (tab.webView != null) {
+            tab.webView.reload();
+            return true;
+        }
+        return false;
+    }
+
     public void goBackActiveTab() {
         TabSession tab = mActiveTab;
         if (tab == null) return;
@@ -5564,13 +5601,17 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     public void setSomEnabled(boolean enabled) {
         mSomEnabled = enabled;
         TabSession target = getTargetTab();
-        if (target != null && target.webView != null) {
-            try {
-                target.webView.evaluateJavascript(
-                    "if(window.__acidBridge){window.__acidBridge.setSomEnabled(" + enabled + ");}",
-                    null
-                );
-            } catch (Exception ignored) {}
+        if (target != null) {
+            String js = "if(window.__acidBridge){window.__acidBridge.setSomEnabled(" + enabled + ");}";
+            if (target.usingGecko) {
+                if (mGeckoRuntime != null) {
+                    mGeckoRuntime.evaluateJsInGeckoTabAsync(target.containerId, target.url, target == mActiveTab, js);
+                }
+            } else if (target.webView != null) {
+                try {
+                    target.webView.evaluateJavascript(js, null);
+                } catch (Exception ignored) {}
+            }
         }
         if (mListener != null) {
             mListener.onModeChanged(isDesktopMode(), mOverlayView.getControlMode(), mSomEnabled);

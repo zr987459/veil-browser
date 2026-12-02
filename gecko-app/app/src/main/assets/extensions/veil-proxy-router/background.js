@@ -27,6 +27,8 @@ const pendingInjections = Object.create(null);
 let persistObservedTimer = null;
 let zoomByHost = Object.create(null);
 let persistZoomTimer = null;
+// tabId -> Map<frameId, { frameId, url, title, isTop, updatedAt }>
+const framesByTabId = Object.create(null);
 
 bindContextCookieStoreInMemory("veil_default", "firefox-default");
 
@@ -1490,6 +1492,300 @@ function handleMessage(msg) {
     handleCookiesClear(msg).then(replyOnPort);
   } else if (msg.type === "setPageZoom") {
     handleSetPageZoom(msg);
+  } else if (msg.type === "evalInTab") {
+    handleEvalInTab(msg).then(replyOnPort);
+  } else if (msg.type === "observeCrossFrames") {
+    handleObserveCrossFrames(msg).then(replyOnPort);
+  } else if (msg.type === "actInFrame") {
+    handleActInFrame(msg).then(replyOnPort);
+  }
+}
+
+function getTabContextForMatching(tab) {
+  if (!tab) return "";
+  if (typeof tab.id === "number" && tabIdToContext[tab.id]) {
+    return String(tabIdToContext[tab.id]);
+  }
+  const sid = tab.cookieStoreId ? String(tab.cookieStoreId) : "";
+  if (!sid) return "";
+  if (sid === "firefox-default") return "veil_default";
+  if (cookieStoreToContext[sid]) return String(cookieStoreToContext[sid]);
+  if (sid.startsWith("firefox-container-")) {
+    const suffix = sid.slice("firefox-container-".length);
+    if (suffix.startsWith("veil_")) return suffix;
+  }
+  return "";
+}
+
+function getOriginKey(url) {
+  if (!url || typeof url !== "string") return "";
+  try {
+    const u = new URL(url);
+    return (u.protocol || "").toLowerCase() + "//" + (u.host || "").toLowerCase();
+  } catch (e) {
+    return "";
+  }
+}
+
+function tabMatchesContainer(tab, wantCtx, wantStore) {
+  if (!tab) return false;
+  if (wantCtx) {
+    const tabCtx = getTabContextForMatching(tab);
+    if (tabCtx && tabCtx === wantCtx) return true;
+  }
+  const sid = tab.cookieStoreId ? String(tab.cookieStoreId) : "";
+  if (wantStore && sid && sid === wantStore) return true;
+  if (wantCtx === "veil_default" && sid === "firefox-default") return true;
+  if (wantCtx && wantCtx !== "veil_default" && sid === "firefox-container-" + wantCtx) return true;
+  return false;
+}
+
+async function findTargetGeckoTab(msg) {
+  if (!browser.tabs || !browser.tabs.query) return null;
+  const tabs = await browser.tabs.query({});
+  if (!Array.isArray(tabs) || tabs.length === 0) return null;
+
+  const wantCtx = msg && msg.contextId ? String(msg.contextId).trim() : "";
+  const wantStore =
+    (msg && msg.cookieStoreId ? String(msg.cookieStoreId).trim() : "") ||
+    (wantCtx ? resolveCookieStoreId(wantCtx) || "" : "");
+  const wantUrl = msg && msg.url ? String(msg.url).trim() : "";
+  const wantUrlNoHash = wantUrl ? wantUrl.split("#")[0] : "";
+  const wantOrigin = getOriginKey(wantUrl);
+  const wantActive = !!(msg && msg.active);
+
+  let bestTab = null;
+  let bestScore = -1;
+
+  for (const tab of tabs) {
+    if (!tab || typeof tab.id !== "number") continue;
+    let score = 0;
+    if (tabMatchesContainer(tab, wantCtx, wantStore)) {
+      score += 1000;
+    }
+    const tUrl = tab.url ? String(tab.url).trim() : "";
+    if (wantUrl && tUrl === wantUrl) {
+      score += 500;
+    } else if (wantUrlNoHash && tUrl && tUrl.split("#")[0] === wantUrlNoHash) {
+      score += 400;
+    } else if (wantUrl && tUrl && (tUrl.startsWith(wantUrl) || wantUrl.startsWith(tUrl))) {
+      score += 200;
+    } else if (wantOrigin && getOriginKey(tUrl) === wantOrigin) {
+      score += 100;
+    }
+    if (wantActive && tab.active) {
+      score += 120;
+    } else if (!wantActive && !tab.active) {
+      score += 40;
+    }
+    if (tUrl && tUrl !== "about:blank") {
+      score += 10;
+    }
+    // Require at least container match (>=1000), URL/origin match (>=100),
+    // or active tab match when no container/URL constraint was given.
+    const hasMatch = score >= 1000
+      || (score >= 100 && (wantUrl || (!wantCtx && wantActive && tab.active)));
+    if (hasMatch && score > bestScore) {
+      bestScore = score;
+      bestTab = tab;
+    }
+  }
+  return bestTab;
+}
+
+async function sendMessageToTabWithRetry(tabId, payload, frameId, maxAttempts) {
+  const attempts = Math.max(1, maxAttempts || 2);
+  const opts = typeof frameId === "number" ? { frameId } : { frameId: 0 };
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await browser.tabs.sendMessage(tabId, payload, opts);
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < attempts) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+  }
+  throw lastErr || new Error("sendMessage failed");
+}
+
+async function handleEvalInTab(msg) {
+  const reqId = (msg && msg.reqId) || "";
+  try {
+    const tab = await findTargetGeckoTab(msg);
+    if (!tab) {
+      return {
+        type: "evalInTabResult",
+        reqId,
+        ok: false,
+        error: "GECKO_TAB_NOT_FOUND",
+        message: "No matching Gecko tab found"
+      };
+    }
+    const frameId = msg && typeof msg.frameId === "number" ? msg.frameId : 0;
+    const res = await sendMessageToTabWithRetry(
+      tab.id,
+      { type: "veil_eval", code: msg && msg.code != null ? String(msg.code) : "" },
+      frameId,
+      2
+    );
+    if (res && res.ok) {
+      return {
+        type: "evalInTabResult",
+        reqId,
+        ok: true,
+        rawResult: res.rawResult != null ? String(res.rawResult) : "",
+        syntaxError: res.syntaxError ? String(res.syntaxError) : "",
+        tabId: tab.id,
+        url: tab.url || ""
+      };
+    }
+    return {
+      type: "evalInTabResult",
+      reqId,
+      ok: false,
+      error: (res && res.error) || "GECKO_EVAL_FAILED",
+      message: (res && res.message) || "Evaluation failed in Gecko tab",
+      tabId: tab.id,
+      url: tab.url || ""
+    };
+  } catch (err) {
+    return {
+      type: "evalInTabResult",
+      reqId,
+      ok: false,
+      error: "GECKO_JS_BRIDGE_UNAVAILABLE",
+      message: String((err && err.message) || err)
+    };
+  }
+}
+
+async function handleObserveCrossFrames(msg) {
+  const reqId = (msg && msg.reqId) || "";
+  try {
+    const tab = await findTargetGeckoTab(msg);
+    if (!tab) {
+      return {
+        type: "observeCrossFramesResult",
+        reqId,
+        ok: false,
+        error: "GECKO_TAB_NOT_FOUND",
+        frames: []
+      };
+    }
+    const frameMap = framesByTabId[tab.id];
+    if (!frameMap || frameMap.size === 0) {
+      return {
+        type: "observeCrossFramesResult",
+        reqId,
+        ok: true,
+        tabId: tab.id,
+        frames: []
+      };
+    }
+    const topOrigin = getOriginKey(tab.url || "");
+    const targets = [];
+    for (const [fid, info] of frameMap.entries()) {
+      if (!fid || fid === 0 || (info && info.isTop)) continue;
+      const frameOrigin = getOriginKey((info && info.url) || "");
+      // Same-origin iframes are already walked by agent_bridge.js via contentDocument;
+      // only collect cross-origin (or unverified origin) frames here to avoid duplicate handles.
+      if (topOrigin && frameOrigin && topOrigin === frameOrigin) continue;
+      targets.push({ frameId: fid, info });
+    }
+    if (targets.length === 0) {
+      return {
+        type: "observeCrossFramesResult",
+        reqId,
+        ok: true,
+        tabId: tab.id,
+        frames: []
+      };
+    }
+    const results = await Promise.all(
+      targets.map(async (t) => {
+        try {
+          const res = await browser.tabs.sendMessage(
+            tab.id,
+            { type: "veil_frame_observe", frameId: t.frameId },
+            { frameId: t.frameId }
+          );
+          if (res && res.ok) {
+            return Object.assign({}, res, { frameId: t.frameId });
+          }
+        } catch (err) {
+          frameMap.delete(t.frameId);
+        }
+        return null;
+      })
+    );
+    const frames = results.filter(Boolean);
+    return {
+      type: "observeCrossFramesResult",
+      reqId,
+      ok: true,
+      tabId: tab.id,
+      frames
+    };
+  } catch (err) {
+    return {
+      type: "observeCrossFramesResult",
+      reqId,
+      ok: false,
+      error: "OBSERVE_CROSS_FRAMES_FAILED",
+      message: String((err && err.message) || err),
+      frames: []
+    };
+  }
+}
+
+async function handleActInFrame(msg) {
+  const reqId = (msg && msg.reqId) || "";
+  try {
+    const tab = await findTargetGeckoTab(msg);
+    if (!tab) {
+      return {
+        type: "actInFrameResult",
+        reqId,
+        ok: false,
+        error: "GECKO_TAB_NOT_FOUND",
+        message: "No matching Gecko tab found"
+      };
+    }
+    const frameId = msg && typeof msg.frameId === "number" ? msg.frameId : 0;
+    const payload = {
+      type: "veil_frame_act",
+      frameId,
+      action: msg.action || "click",
+      ref: msg.ref || "",
+      text: msg.text,
+      selector: msg.selector,
+      value: msg.value,
+      clear: msg.clear,
+      submit: msg.submit,
+      direction: msg.direction,
+      amount: msg.amount,
+      key: msg.key,
+      exact: msg.exact
+    };
+    const res = await sendMessageToTabWithRetry(tab.id, payload, frameId, 1);
+    return {
+      type: "actInFrameResult",
+      reqId,
+      ok: !!(res && res.ok),
+      result: res || null,
+      error: res && !res.ok ? res.error || "FRAME_ACT_FAILED" : "",
+      message: res && res.message ? res.message : ""
+    };
+  } catch (err) {
+    return {
+      type: "actInFrameResult",
+      reqId,
+      ok: false,
+      error: "FRAME_ACT_FAILED",
+      message: String((err && err.message) || err)
+    };
   }
 }
 
@@ -1601,7 +1897,7 @@ async function handleSetPageZoom(msg) {
   } catch (e) {}
 }
 
-async function handleContentMessage(msg) {
+async function handleContentMessage(msg, sender) {
   if (!msg || typeof msg !== "object") return undefined;
   if (msg.type === "veil_get_zoom") {
     await storageLoadedPromise;
@@ -1615,6 +1911,34 @@ async function handleContentMessage(msg) {
       };
     }
     return { percent: 100 };
+  }
+  if (msg.type === "veil_frame_hello") {
+    const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : -1;
+    const frameId =
+      sender && typeof sender.frameId === "number" ? sender.frameId : msg.isTop ? 0 : -1;
+    if (tabId >= 0 && frameId >= 0) {
+      let fMap = framesByTabId[tabId];
+      if (!fMap) {
+        fMap = new Map();
+        framesByTabId[tabId] = fMap;
+      }
+      fMap.set(frameId, {
+        frameId,
+        url: msg.url ? String(msg.url) : "",
+        title: msg.title ? String(msg.title) : "",
+        isTop: frameId === 0 || !!msg.isTop,
+        updatedAt: Date.now()
+      });
+    }
+    return { ok: true, frameId };
+  }
+  if (msg.type === "veil_frame_bye") {
+    const tabId = sender && sender.tab && typeof sender.tab.id === "number" ? sender.tab.id : -1;
+    const frameId = sender && typeof sender.frameId === "number" ? sender.frameId : -1;
+    if (tabId >= 0 && frameId >= 0 && framesByTabId[tabId]) {
+      framesByTabId[tabId].delete(frameId);
+    }
+    return { ok: true };
   }
   return undefined;
 }
@@ -1709,6 +2033,7 @@ if (browser.tabs && browser.tabs.onCreated) {
 if (browser.tabs && browser.tabs.onRemoved) {
   browser.tabs.onRemoved.addListener((tabId) => {
     delete tabIdToContext[tabId];
+    delete framesByTabId[tabId];
   });
 }
 
@@ -1767,9 +2092,14 @@ if (browser.webRequest && browser.webRequest.onHeadersReceived) {
 }
 
 if (browser.runtime && browser.runtime.onMessage && browser.runtime.onMessage.addListener) {
-  browser.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === "veil_get_zoom") {
-      return handleContentMessage(msg);
+  browser.runtime.onMessage.addListener((msg, sender) => {
+    if (
+      msg &&
+      (msg.type === "veil_get_zoom" ||
+        msg.type === "veil_frame_hello" ||
+        msg.type === "veil_frame_bye")
+    ) {
+      return handleContentMessage(msg, sender);
     }
     return undefined;
   });
@@ -1790,6 +2120,9 @@ if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
     handleHeadersReceived,
     handleSetPageZoom,
     handleContentMessage,
+    handleEvalInTab,
+    handleObserveCrossFrames,
+    handleActInFrame,
     normalizeCookieItem,
     buildSetCookieHeader,
     getState: () => ({
@@ -1797,6 +2130,7 @@ if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
       cookieStoreToContext,
       contextToCookieStore,
       tabIdToContext,
+      framesByTabId,
       pendingContexts,
       routesSynced,
       observedCookiesByContext,

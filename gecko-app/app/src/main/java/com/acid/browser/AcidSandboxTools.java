@@ -117,25 +117,31 @@ public class AcidSandboxTools {
                 browserProps.put("action", propEnum(
                     "string",
                     "Action to perform on the browser:\n" +
-                    "- 'observe': Inspect current webpage semantic tree ([e1..eN] handles) and text excerpt. Supports optional 'selector' (container scope), 'offset'/'limit' (pagination), and 'text_offset' (body text paging).\n" +
-                    "- 'screenshot': Capture visual screenshot of the visible browser viewport (coordinates auto-aligned in both desktop and mobile modes). Set optional 'som'=true to draw [e1..eN] boxes strictly onto the screenshot image without altering webpage DOM, and optional 'save_path' ('.png'/'.jpg'/'.jpeg' inside acid_workspace/) to save the exact screenshot image file for bash cropping or later upload.\n" +
-                    "- 'navigate': Load URL in current tab (supports http/https or file:/// inside workspace).\n" +
-                    "- 'click': Tap element by 'ref' (e.g. 'e3'), visible text ('text', e.g. '消息'/'发送'), CSS selector ('selector'), or coordinates ('x', 'y' with optional 'coord_space'). Includes auto-healing if the DOM re-rendered.\n" +
+                    "- 'observe': Inspect current webpage semantic tree ([e1..eN] handles, plus [f<frameId>:eN] for cross-origin iframes in Gecko) and text excerpt. Supports optional 'selector' (container scope), 'offset'/'limit' (pagination), and 'text_offset' (body text paging).\n" +
+                    "- 'read': Extract denoised readable page text + main links (lower token cost than full observe). Supports 'selector', 'max_chars' (default 8000), 'include_links' (default true).\n" +
+                    "- 'screenshot': Capture visual screenshot of the visible browser viewport (coordinates auto-aligned in both desktop and mobile modes). Set optional 'som'=true to draw [e1..eN] boxes strictly onto the screenshot image without altering webpage DOM, and optional 'save_path' ('.png'/'.jpg'/'.jpeg' inside acid_workspace/).\n" +
+                    "- 'navigate': Load URL in target tab (supports http/https or file:/// inside workspace).\n" +
+                    "- 'click': Tap element by 'ref' (e.g. 'e3' or 'f12:e2'), visible text ('text'), CSS selector ('selector'), or coordinates ('x', 'y' with optional 'coord_space'). Includes auto-healing if the DOM re-rendered.\n" +
                     "- 'fill': Fill text into input/textarea/contenteditable ('ref' or 'selector'). React/Vue safe. Optional 'submit'=true.\n" +
                     "- 'select': Choose option in <select> dropdown 'ref' by value or visible label.\n" +
                     "- 'scroll': Scroll viewport ('direction': 'down'|'up'|'top'|'bottom', 'amount': 0.8).\n" +
-                    "- 'wait': Wait for a specific condition ('condition': 'networkidle'|'selector'|'stable'|'text'|'gone'|'ms', optional 'selector', 'text', 'quiet_ms', 'ms', 'timeout_ms'). Returns a receipt {satisfied, timed_out, elapsed_ms, error_code?} followed by the latest page observation. Always check 'satisfied' before proceeding.\n" +
-                    "- 'eval': Evaluate JavaScript ('code') on current page and return {ok, result, result_type}. Accepts an expression, multiple statements (value of the last statement is returned automatically), or a function body with explicit 'return'. Supports async/await; Promises are awaited. Syntax errors return SYNTAX_ERROR without executing.\n" +
-                    "- 'upload': Upload one or more files from acid_workspace/ to a webpage file input/upload button by clicking the trigger ('ref', 'text', 'selector', or 'x'/'y') and providing 'file_path' or 'file_paths' (supports multiple when webpage allows; protected workspace config/state files are blocked).\n" +
-                    "- 'download': Open the browser's built-in multi-threaded download confirmation sheet for a direct file URL ('url', optional 'file_name', 'user_agent'). Automatically injects cloud-drive client User-Agent & Cookies (Baidu PCS, Quark, UC, 115) so WebView never hits HTTP 403.\n" +
-                    "- 'set_mode': Switch browser identity ('mode': 'desktop' for 1280px PC view or 'mobile'), or toggle 'som' (true/false).\n" +
-                    "- 'tabs': Manage tabs ('tab_action': 'list'|'new'|'switch'|'close', optional 'tab_id', 'url').\n" +
-                    "- 'back': Navigate back in current tab history.\n" +
-                    "- 'reload': Reload current webpage.\n" +
+                    "- 'drag': Perform native touch drag gesture from ('from_x','from_y') to ('to_x','to_y') using 'coord_space' (default 'auto') over 'duration_ms' (default 450).\n" +
+                    "- 'press': Dispatch keyboard key event ('key', e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'Space') optionally focusing 'ref' first.\n" +
+                    "- 'batch': Execute an array of sequential browser 'steps' (e.g. fill + fill + click + wait) in one round-trip, returning per-step receipts and a single final observation snapshot.\n" +
+                    "- 'wait': Wait for a specific condition ('condition': 'networkidle'|'selector'|'stable'|'text'|'gone'|'ms', optional 'selector', 'text', 'quiet_ms', 'ms', 'timeout_ms').\n" +
+                    "- 'eval': Evaluate JavaScript ('code') on current page and return {ok, result, result_type}. Supports async/await.\n" +
+                    "- 'upload': Upload one or more files from acid_workspace/ to a webpage file input/upload button.\n" +
+                    "- 'download': Open the browser's built-in multi-threaded download confirmation sheet for a direct file URL.\n" +
+                    "- 'set_mode': Switch browser identity ('mode': 'desktop'|'mobile'), or toggle 'som' (true/false).\n" +
+                    "- 'containers': List configured privacy/proxy containers (id, name, proxy, tab count).\n" +
+                    "- 'tabs': Manage tabs ('tab_action': 'list'|'new'|'switch'|'close', optional 'tab_id', 'url', 'container_id', 'background').\n" +
+                    "- 'back': Navigate back in target tab history.\n" +
+                    "- 'reload': Reload target webpage.\n" +
                     "- 'request_takeover': Pause automation loop and ask human user to manually handle login/CAPTCHA ('reason').",
                     new String[]{
-                        "observe", "screenshot", "navigate", "click", "fill", "select",
-                        "scroll", "wait", "eval", "upload", "download", "set_mode", "tabs", "back", "reload", "request_takeover"
+                        "observe", "read", "screenshot", "navigate", "click", "fill", "select",
+                        "scroll", "drag", "press", "batch", "wait", "eval", "upload", "download",
+                        "set_mode", "containers", "tabs", "back", "reload", "request_takeover"
                     }
                 ));
                 browserProps.put("url", prop("string", "Target URL for 'navigate', 'download', or 'tabs' (new)."));
@@ -144,9 +150,9 @@ public class AcidSandboxTools {
                 browserProps.put("file_paths", propStringArray("List of workspace-relative file paths for multi-file 'upload' (inside acid_workspace/)."));
                 browserProps.put("file_name", prop("string", "Optional save filename override for 'download' (e.g. 'app.apk')."));
                 browserProps.put("user_agent", prop("string", "Optional custom User-Agent header for 'download' (auto-populated for Baidu/Quark/UC/115 if omitted)."));
-                browserProps.put("ref", prop("string", "Target element handle from observe snapshot (e.g. 'e1', 'e7') for 'click', 'upload', 'fill', 'select', or container 'scroll'. Supports auto-healing if the DOM refreshed."));
+                browserProps.put("ref", prop("string", "Target element handle from observe snapshot (e.g. 'e1', 'e7', or cross-origin 'f12:e2') for 'click', 'upload', 'fill', 'select', 'press', or container 'scroll'."));
                 browserProps.put("text", prop("string", "Text value for 'fill', option value/label for 'select', visible element text for semantic 'click'/'upload' (e.g. '上传'/'选择文件'), or expected text for 'wait'."));
-                browserProps.put("selector", prop("string", "CSS selector for 'click', 'upload', 'fill', 'wait', or container scope for 'observe' (e.g. '[role=\"dialog\"]', 'table')."));
+                browserProps.put("selector", prop("string", "CSS selector for 'click', 'upload', 'fill', 'wait', 'read', or container scope for 'observe' (e.g. '[role=\"dialog\"]', 'table')."));
                 browserProps.put("exact", prop("boolean", "Whether semantic text matching requires exact full equality (default false)."));
                 browserProps.put("condition", prop("string", "Wait condition for 'wait': 'stable' (DOM quiet), 'selector' (element exists), 'text' (text present), 'gone' (element/text disappeared), 'networkidle' (page loaded), 'ms' (fixed sleep)."));
                 browserProps.put("quiet_ms", prop("integer", "Quiet threshold in ms without DOM mutations for 'stable' wait (default 300)."));
@@ -160,12 +166,30 @@ public class AcidSandboxTools {
                 browserProps.put("mode", prop("string", "Browser identity mode for 'set_mode': 'desktop' (1280px PC) or 'mobile'."));
                 browserProps.put("som", prop("boolean", "Optional for 'screenshot' (draw [e1..eN] element boxes strictly onto the screenshot image without altering the webpage DOM) or 'set_mode'."));
                 browserProps.put("tab_action", prop("string", "Sub-action for 'tabs': 'list', 'new', 'switch', 'close'."));
-                browserProps.put("tab_id", prop("integer", "Target tab ID for 'tabs' switch/close."));
-                browserProps.put("x", prop("number", "X coordinate for 'click'/'upload' in the selected 'coord_space' (default: screenshot pixel coordinate after screenshot, else WebView pixel coordinate)."));
-                browserProps.put("y", prop("number", "Y coordinate for 'click'/'upload' in the selected 'coord_space' (default: screenshot pixel coordinate after screenshot, else WebView pixel coordinate)."));
+                browserProps.put("tab_id", prop("integer", "Optional target tab ID for any browser action (allows driving background tabs without switching foreground), or target tab ID for 'tabs' switch/close."));
+                browserProps.put("container_id", prop("string", "Optional container ID for 'tabs' (tab_action='new'), e.g. 'veil_default' or an id from action='containers'."));
+                browserProps.put("background", prop("boolean", "Optional for 'tabs' (tab_action='new'): when true, create the new tab in the background without switching foreground."));
+                browserProps.put("x", prop("number", "X coordinate for 'click'/'upload' in the selected 'coord_space' (default: screenshot pixel coordinate after screenshot, else view pixel coordinate)."));
+                browserProps.put("y", prop("number", "Y coordinate for 'click'/'upload' in the selected 'coord_space' (default: screenshot pixel coordinate after screenshot, else view pixel coordinate)."));
+                browserProps.put("from_x", prop("number", "Start X coordinate for 'drag' in 'coord_space'."));
+                browserProps.put("from_y", prop("number", "Start Y coordinate for 'drag' in 'coord_space'."));
+                browserProps.put("to_x", prop("number", "End X coordinate for 'drag' in 'coord_space'."));
+                browserProps.put("to_y", prop("number", "End Y coordinate for 'drag' in 'coord_space'."));
+                browserProps.put("duration_ms", prop("integer", "Drag gesture duration in milliseconds for 'drag' (default 450)."));
+                browserProps.put("key", prop("string", "Key name for 'press' (e.g. 'Enter', 'Escape', 'Tab', 'Backspace', 'ArrowDown', 'ArrowUp', 'Space')."));
+                JSONObject batchStepsProp = new JSONObject();
+                batchStepsProp.put("type", "array");
+                JSONObject stepObjSchema = new JSONObject();
+                stepObjSchema.put("type", "object");
+                batchStepsProp.put("items", stepObjSchema);
+                batchStepsProp.put("description", "Array of sequential step objects for 'batch' (max 15). Each object accepts 'action' ('navigate'|'click'|'fill'|'select'|'scroll'|'press'|'wait'|'eval'|'back'|'reload') and that action's normal fields.");
+                browserProps.put("steps", batchStepsProp);
+                browserProps.put("continue_on_error", prop("boolean", "Optional for 'batch': continue executing remaining steps if one step returns ok=false (default false)."));
+                browserProps.put("max_chars", prop("integer", "Maximum text characters to return for 'read' (default 8000)."));
+                browserProps.put("include_links", prop("boolean", "Whether to include extracted main links in 'read' (default true)."));
                 browserProps.put("coord_space", propEnum(
                     "string",
-                    "Coordinate space for (x, y) in 'click'/'upload': 'auto' (uses latest screenshot pixels on this tab if valid, else view pixels), 'screenshot' (pixel coords of last screenshot), 'normalized' (0..1000 range), or 'view' (raw Android WebView pixels).",
+                    "Coordinate space for coordinates in 'click'/'upload'/'drag': 'auto' (uses latest screenshot pixels on this tab if valid, else view pixels), 'screenshot', 'normalized' (0..1000), or 'view'.",
                     new String[]{"auto", "screenshot", "normalized", "view"}
                 ));
                 browserProps.put("reason", prop("string", "Explanation shown to the human user when calling 'request_takeover'."));
@@ -334,9 +358,14 @@ public class AcidSandboxTools {
             if (t == null) continue;
             JSONObject fn = t.optJSONObject("function");
             if (fn == null) continue;
+            String toolName = fn.optString("name");
+            if ("bash".equals(toolName)) {
+                // bash is strictly restricted to in-app AGENT_UI; do not expose via external MCP tools/list
+                continue;
+            }
             try {
                 JSONObject mcpTool = new JSONObject();
-                mcpTool.put("name", fn.optString("name"));
+                mcpTool.put("name", toolName);
                 mcpTool.put("description", fn.optString("description"));
                 mcpTool.put("inputSchema", fn.optJSONObject("parameters"));
                 mcpTools.put(mcpTool);
@@ -503,8 +532,8 @@ public class AcidSandboxTools {
         return false;
     }
 
-    private boolean isTargetTabLoading() {
-        BrowserController.TabSession t = mController != null ? mController.getTargetTab() : null;
+    private boolean isTargetTabLoading(BrowserController.TabSession explicitTab) {
+        BrowserController.TabSession t = explicitTab != null ? explicitTab : (mController != null ? mController.getTargetTab() : null);
         return t != null && t.isLoading;
     }
 
@@ -536,7 +565,9 @@ public class AcidSandboxTools {
         if (source != ToolSource.AGENT_UI && mController != null && mController.getAgentBoundTabId() > 0) {
             boolean mutatesActiveTab = "navigate".equals(action) || "click".equals(action)
                 || "fill".equals(action) || "select".equals(action)
-                || "scroll".equals(action) || "eval".equals(action)
+                || "scroll".equals(action) || "drag".equals(action)
+                || "press".equals(action) || "batch".equals(action)
+                || "eval".equals(action)
                 || "upload".equals(action)
                 || "back".equals(action) || "reload".equals(action)
                 || "set_mode".equals(action);
@@ -549,6 +580,38 @@ public class AcidSandboxTools {
             }
         }
         final WebAutomationDriver driver = mController != null ? mController.getAutomationDriver() : null;
+        final BrowserController.TabSession explicitTab;
+        if (args.has("tab_id") && !"tabs".equals(action) && !"containers".equals(action) && mController != null) {
+            int reqTabId = args.optInt("tab_id", -1);
+            if (reqTabId <= 0) {
+                return new ToolExecResult("Error: INVALID_TAB_ID: tab_id must be a positive integer.", false, null);
+            }
+            explicitTab = mController.getTabById(reqTabId);
+            if (explicitTab == null) {
+                return new ToolExecResult("Error: TAB_NOT_FOUND: tab_id=" + reqTabId + " does not exist.", false, null);
+            }
+        } else {
+            explicitTab = null;
+        }
+        if (driver != null && explicitTab != null) {
+            driver.setTargetTabOverride(explicitTab);
+        }
+        try {
+            return executeBrowserToolInternal(action, args, source, driver, explicitTab);
+        } finally {
+            if (driver != null) {
+                driver.clearTargetTabOverride();
+            }
+        }
+    }
+
+    private ToolExecResult executeBrowserToolInternal(
+        final String action,
+        final JSONObject args,
+        final ToolSource source,
+        final WebAutomationDriver driver,
+        final BrowserController.TabSession explicitTab
+    ) throws Exception {
         final int dlBefore = mController != null ? mController.getTriggeredDownloadsCount() : 0;
 
         if ("observe".equals(action)) {
@@ -570,6 +633,42 @@ public class AcidSandboxTools {
 
             JSONObject obs = driver.observeSync(som, viewportOnly, false, extraOpts);
             return new ToolExecResult(formatObservationWithActionHeader("OBSERVE", null, obs), false, null);
+        }
+
+        if ("read".equals(action)) {
+            if (driver == null || mController == null) {
+                return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
+            }
+            String selector = args.optString("selector", "").trim();
+            int maxChars = args.optInt("max_chars", 8000);
+            boolean includeLinks = args.optBoolean("include_links", true);
+            JSONObject readRes = driver.readPageSync(selector.isEmpty() ? null : selector, maxChars, includeLinks);
+            if (readRes == null || !readRes.optBoolean("ok", false)) {
+                String err = readRes != null ? readRes.optString("error", "READ_FAILED") : "READ_FAILED";
+                return new ToolExecResult("Error: browser(action='read') failed: " + err, false, null);
+            }
+            StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: READ] ===\n");
+            if (readRes.has("tabId")) {
+                sb.append("Tab: #").append(readRes.optInt("tabId"))
+                  .append(" | Engine: ").append(readRes.optString("engine", ""))
+                  .append(" | Container: ").append(readRes.optString("containerId", "")).append("\n");
+            }
+            sb.append("Title: ").append(readRes.optString("title", "")).append("\n");
+            sb.append("URL: ").append(readRes.optString("url", "")).append("\n");
+            if (readRes.optBoolean("truncated", false)) {
+                sb.append("Truncated: true (totalLength=").append(readRes.optInt("totalLength", 0)).append(")\n");
+            }
+            sb.append("\n").append(readRes.optString("text", "")).append("\n");
+            JSONArray links = readRes.optJSONArray("links");
+            if (links != null && links.length() > 0) {
+                sb.append("\nLinks (").append(links.length()).append("):\n");
+                for (int i = 0; i < links.length(); i++) {
+                    JSONObject lk = links.optJSONObject(i);
+                    if (lk == null) continue;
+                    sb.append("  - ").append(lk.optString("text", "")).append(" -> ").append(lk.optString("href", "")).append("\n");
+                }
+            }
+            return new ToolExecResult(sb.toString(), false, null);
         }
 
         if ("screenshot".equals(action)) {
@@ -697,14 +796,14 @@ public class AcidSandboxTools {
                 }
             }
             Thread.sleep(80); // Let microtasks/DOM settle after click
-            long dlWait = shouldPollForDownloadAfterAction("click", args, clickRes, isTargetTabLoading()) ? 300L : 0L;
+            long dlWait = shouldPollForDownloadAfterAction("click", args, clickRes, isTargetTabLoading(explicitTab)) ? 300L : 0L;
             String dlNotice = awaitAndFormatDownloadNotice(dlBefore, dlWait);
             JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
             return new ToolExecResult(dlNotice + formatObservationWithActionHeader("CLICK", clickRes, obs), false, null);
         }
 
         if ("upload".equals(action)) {
-            return executeUploadAction(driver, args);
+            return executeUploadAction(driver, args, explicitTab);
         }
 
         if ("fill".equals(action)) {
@@ -753,6 +852,83 @@ public class AcidSandboxTools {
             return new ToolExecResult(formatObservationWithActionHeader("SCROLL " + dir, scrRes, obs), false, null);
         }
 
+        if ("drag".equals(action)) {
+            if (driver == null || mController == null) {
+                return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
+            }
+            if (!args.has("from_x") || !args.has("from_y") || !args.has("to_x") || !args.has("to_y")) {
+                return new ToolExecResult("Error: browser(action='drag') requires from_x, from_y, to_x, to_y coordinates.", false, null);
+            }
+            String coordSpace = args.optString("coord_space", "auto");
+            ScreenshotCaptureHelper.ResolvedPoint fromPt = driver.resolveClickCoordinates(
+                args.optDouble("from_x", Double.NaN), args.optDouble("from_y", Double.NaN), coordSpace
+            );
+            if (!fromPt.ok) {
+                return new ToolExecResult("Error: drag start coordinate error (" + fromPt.errorCode + "): " + fromPt.errorMessage, false, null);
+            }
+            ScreenshotCaptureHelper.ResolvedPoint toPt = driver.resolveClickCoordinates(
+                args.optDouble("to_x", Double.NaN), args.optDouble("to_y", Double.NaN), coordSpace
+            );
+            if (!toPt.ok) {
+                return new ToolExecResult("Error: drag end coordinate error (" + toPt.errorCode + "): " + toPt.errorMessage, false, null);
+            }
+            long durationMs = args.optLong("duration_ms", 450L);
+            JSONObject dragRes = driver.dragCoordinateSync(fromPt.viewX, fromPt.viewY, toPt.viewX, toPt.viewY, durationMs);
+            dragRes.put("coordSpace", fromPt.coordSpaceUsed);
+            Thread.sleep(120);
+            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            return new ToolExecResult(formatObservationWithActionHeader("DRAG", dragRes, obs), false, null);
+        }
+
+        if ("press".equals(action)) {
+            if (driver == null || mController == null) {
+                return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
+            }
+            String key = args.optString("key", "Enter");
+            String ref = args.optString("ref", null);
+            if (ref != null && ref.trim().isEmpty()) ref = null;
+            JSONObject pressRes = driver.pressKeySync(key, ref);
+            Thread.sleep(150);
+            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            return new ToolExecResult(formatObservationWithActionHeader("PRESS " + key, pressRes, obs), false, null);
+        }
+
+        if ("batch".equals(action)) {
+            if (driver == null || mController == null) {
+                return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
+            }
+            JSONArray steps = args.optJSONArray("steps");
+            if (steps == null || steps.length() == 0) {
+                return new ToolExecResult("Error: browser(action='batch') requires a non-empty 'steps' array.", false, null);
+            }
+            if (steps.length() > 15) {
+                return new ToolExecResult("Error: browser(action='batch') supports at most 15 steps per call.", false, null);
+            }
+            boolean continueOnError = args.optBoolean("continue_on_error", false);
+            JSONArray receipts = new JSONArray();
+            boolean allOk = true;
+            for (int i = 0; i < steps.length(); i++) {
+                JSONObject st = steps.optJSONObject(i);
+                if (st == null) continue;
+                String stAction = st.optString("action", "").toLowerCase(Locale.US).trim();
+                JSONObject stepReceipt = executeBatchStep(driver, stAction, st, source, explicitTab);
+                stepReceipt.put("step", i + 1);
+                stepReceipt.put("action", stAction);
+                receipts.put(stepReceipt);
+                if (!stepReceipt.optBoolean("ok", false)) {
+                    allOk = false;
+                    if (!continueOnError) break;
+                }
+            }
+            JSONObject batchSummary = new JSONObject();
+            batchSummary.put("ok", allOk);
+            batchSummary.put("executed", receipts.length());
+            batchSummary.put("total", steps.length());
+            batchSummary.put("steps", receipts);
+            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            return new ToolExecResult(formatObservationWithActionHeader("BATCH (" + receipts.length() + "/" + steps.length() + ")", batchSummary, obs), false, null);
+        }
+
         if ("wait".equals(action)) {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
@@ -783,7 +959,7 @@ public class AcidSandboxTools {
             String code = args.optString("code", "");
             long timeout = args.optLong("timeout_ms", 10000);
             String raw = driver.evaluateJsAsync(code, timeout);
-            long pollWait = shouldPollForDownloadAfterAction("eval", args, null, isTargetTabLoading()) ? 400L : 0L;
+            long pollWait = shouldPollForDownloadAfterAction("eval", args, null, isTargetTabLoading(explicitTab)) ? 400L : 0L;
             String dlNotice = awaitAndFormatDownloadNotice(dlBefore, pollWait);
             return new ToolExecResult(dlNotice + "=== [BROWSER ACTION: EVAL] ===\n" + raw, false, null);
         }
@@ -849,6 +1025,41 @@ public class AcidSandboxTools {
             return new ToolExecResult(formatObservationWithActionHeader("SET_MODE", null, obs), false, null);
         }
 
+        if ("containers".equals(action)) {
+            if (mController == null) {
+                return new ToolExecResult("Error: Browser controller unavailable", false, null);
+            }
+            VeilContainerManager cm = mController.getContainerManager();
+            List<VeilContainerManager.Container> containers = cm != null
+                ? cm.listContainers()
+                : Collections.<VeilContainerManager.Container>emptyList();
+            List<BrowserController.TabSession> allTabs = mController.getTabs();
+            VeilContainerManager.Container activeC = mController.getActiveContainer();
+            StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: CONTAINERS (" + containers.size() + ")] ===\n");
+            for (int i = 0; i < containers.size(); i++) {
+                VeilContainerManager.Container c = containers.get(i);
+                int tabCount = 0;
+                int geckoCount = 0;
+                for (BrowserController.TabSession t : allTabs) {
+                    if (c.id.equals(t.containerId)) {
+                        tabCount++;
+                        if (t.usingGecko) geckoCount++;
+                    }
+                }
+                sb.append(activeC != null && c.id.equals(activeC.id) ? "* " : "  ")
+                  .append("[container_id=").append(c.id).append("] ")
+                  .append(c.label)
+                  .append(c.isDefault() ? " [default]" : "")
+                  .append(" | proxy=").append(c.hasProxy() ? c.maskedProxyDisplay() : "direct")
+                  .append(" | tabs=").append(tabCount);
+                if (tabCount > 0) {
+                    sb.append(" (gecko=").append(geckoCount).append(")");
+                }
+                sb.append("\n");
+            }
+            return new ToolExecResult(sb.toString(), false, null);
+        }
+
         if ("tabs".equals(action)) {
             final String sub = args.optString("tab_action", "list").toLowerCase(Locale.US);
             final String validatedNewTabUrl;
@@ -877,12 +1088,22 @@ public class AcidSandboxTools {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
+            final String requestedContainerId = args.optString("container_id", "").trim();
+            if ("new".equals(sub) && !requestedContainerId.isEmpty()) {
+                VeilContainerManager cm = mController.getContainerManager();
+                if (cm != null && !cm.hasContainer(requestedContainerId)) {
+                    return new ToolExecResult("Error: CONTAINER_NOT_FOUND: container_id='" + requestedContainerId + "' does not exist. Call browser(action='containers') first.", false, null);
+                }
+            }
+            final boolean hasBackgroundArg = args.has("background");
+            final boolean requestedBackground = args.optBoolean("background", false);
             final boolean isAgentUi = (source == ToolSource.AGENT_UI);
             if (!isAgentUi
                 && ("new".equals(sub) || "switch".equals(sub) || "close".equals(sub))
                 && mController.getAgentBoundTabId() > 0) {
                 return new ToolExecResult("Error: modifying tabs via MCP is blocked while an in-app Agent session owns a bound tab.", false, null);
             }
+            final int[] createdTabIdRef = new int[] { -1 };
             final CountDownLatch latch = new CountDownLatch(1);
             runOnMain(new Runnable() {
                 @Override
@@ -893,12 +1114,17 @@ public class AcidSandboxTools {
                             && mController.getActiveTab().id == mController.getAgentBoundTabId();
 
                         if ("new".equals(sub)) {
-                            BrowserController.TabSession created = mController.createNewTab(
-                                validatedNewTabUrl,
-                                !isAgentUi || isWatching
-                            );
-                            if (isAgentUi && created != null) {
-                                mController.setAgentBoundTabId(created.id);
+                            boolean switchToIt = hasBackgroundArg
+                                ? !requestedBackground
+                                : (!isAgentUi || isWatching);
+                            BrowserController.TabSession created = !requestedContainerId.isEmpty()
+                                ? mController.openNewTabInContainer(validatedNewTabUrl, requestedContainerId, switchToIt)
+                                : mController.createNewTab(validatedNewTabUrl, switchToIt);
+                            if (created != null) {
+                                createdTabIdRef[0] = created.id;
+                                if (isAgentUi) {
+                                    mController.setAgentBoundTabId(created.id);
+                                }
                             }
                         } else if ("switch".equals(sub)) {
                             if (!isAgentUi || isWatching) {
@@ -917,20 +1143,51 @@ public class AcidSandboxTools {
                 }
             });
             latch.await(2000, TimeUnit.MILLISECONDS);
-            if ("new".equals(sub) || "switch".equals(sub)) {
+            if ("new".equals(sub)) {
+                Thread.sleep(!BrowserController.HOME_URL.equals(validatedNewTabUrl) ? 350 : 150);
+            } else if ("switch".equals(sub)) {
                 Thread.sleep(150);
             }
 
             StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: TABS (" + sub.toUpperCase() + ")] ===\n");
+            if ("new".equals(sub) && createdTabIdRef[0] > 0) {
+                BrowserController.TabSession createdTab = mController.getTabById(createdTabIdRef[0]);
+                if (createdTab != null) {
+                    sb.append("Created: tab_id=").append(createdTab.id)
+                      .append(" | container_id=").append(createdTab.containerId)
+                      .append(" | engine=").append(createdTab.usingGecko ? "gecko" : "webview")
+                      .append(" | background=").append(mController.getActiveTab() == null || mController.getActiveTab().id != createdTab.id)
+                      .append("\n");
+                }
+            }
             List<BrowserController.TabSession> tabs = mController.getTabs();
             BrowserController.TabSession active = mController.getActiveTab();
+            int boundId = mController.getAgentBoundTabId();
             for (BrowserController.TabSession t : tabs) {
+                VeilContainerManager.Container tc = mController.getContainerForTab(t);
+                String cName = tc != null ? tc.label : t.containerId;
                 sb.append(active != null && active.id == t.id ? "* " : "  ")
                   .append("[tab_id=").append(t.id).append("] ")
+                  .append("[container=").append(t.containerId).append(" (").append(cName).append(")] ")
+                  .append("[engine=").append(t.usingGecko ? "gecko" : "webview").append("]")
+                  .append(boundId == t.id ? " [bound]" : "")
+                  .append(t.isLoading ? " [loading]" : "")
+                  .append(" ")
                   .append(t.title).append(" (").append(t.url).append(")\n");
             }
             if ("list".equals(sub) && driver.isTargetTabCongested()) {
                 sb.append("\n[Target tab renderer is currently busy; skipped inline DOM snapshot]");
+            } else if ("new".equals(sub) && createdTabIdRef[0] > 0) {
+                BrowserController.TabSession createdTab = mController.getTabById(createdTabIdRef[0]);
+                if (createdTab != null) {
+                    driver.setTargetTabOverride(createdTab);
+                    try {
+                        JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+                        sb.append("\n").append(obs.optString("compactText", ""));
+                    } finally {
+                        driver.clearTargetTabOverride();
+                    }
+                }
             } else {
                 JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
                 sb.append("\n").append(obs.optString("compactText", ""));
@@ -943,18 +1200,15 @@ public class AcidSandboxTools {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
             final boolean isBack = "back".equals(action);
+            final boolean[] actedRef = new boolean[] { false };
             final CountDownLatch latch = new CountDownLatch(1);
             runOnMain(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        BrowserController.TabSession tab = mController.getTargetTab();
-                        if (tab != null && tab.webView != null) {
-                            if (isBack && mController.canTabGoBack(tab)) {
-                                tab.webView.goBack();
-                            } else if (!isBack) {
-                                tab.webView.reload();
-                            }
+                        BrowserController.TabSession tab = explicitTab != null ? explicitTab : mController.getTargetTab();
+                        if (tab != null) {
+                            actedRef[0] = isBack ? mController.goBackInTab(tab) : mController.reloadTab(tab);
                         }
                     } finally {
                         latch.countDown();
@@ -963,8 +1217,13 @@ public class AcidSandboxTools {
             });
             latch.await(2000, TimeUnit.MILLISECONDS);
             Thread.sleep(500);
+            JSONObject receipt = new JSONObject();
+            receipt.put("ok", actedRef[0]);
+            if (!actedRef[0] && isBack) {
+                receipt.put("reason", "CANNOT_GO_BACK");
+            }
             JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
-            return new ToolExecResult(formatObservationWithActionHeader(action.toUpperCase(), null, obs), false, null);
+            return new ToolExecResult(formatObservationWithActionHeader(action.toUpperCase(), receipt, obs), false, null);
         }
 
         if ("request_takeover".equals(action)) {
@@ -1046,7 +1305,120 @@ public class AcidSandboxTools {
         return paths;
     }
 
-    private ToolExecResult executeUploadAction(WebAutomationDriver driver, JSONObject args) throws Exception {
+    private JSONObject executeBatchStep(
+        WebAutomationDriver driver,
+        String stAction,
+        JSONObject st,
+        ToolSource source,
+        final BrowserController.TabSession explicitTab
+    ) {
+        JSONObject out = new JSONObject();
+        try {
+            if ("navigate".equals(stAction)) {
+                String rawUrl = st.optString("url", "");
+                String url = resolveAndValidateNavigationUrl(rawUrl);
+                if (url == null) {
+                    out.put("ok", false);
+                    out.put("error", "BLOCKED_URL");
+                    return out;
+                }
+                if (source != ToolSource.AGENT_UI && isUserscriptDownloadTarget(url, null)) {
+                    out.put("ok", false);
+                    out.put("error", "MCP_USERSCRIPT_BLOCKED");
+                    return out;
+                }
+                return driver.navigateSync(url, st.optLong("timeout_ms", 3500L), false);
+            }
+            if ("click".equals(stAction)) {
+                if (!hasClickTarget(st)) {
+                    out.put("ok", false);
+                    out.put("error", "MISSING_CLICK_TARGET");
+                    return out;
+                }
+                JSONObject res = dispatchClickTarget(driver, st);
+                Thread.sleep(80);
+                return cleanReceipt(res);
+            }
+            if ("fill".equals(stAction)) {
+                JSONObject targetOpts = new JSONObject();
+                if (st.has("ref")) targetOpts.put("ref", st.optString("ref").trim());
+                if (st.has("selector")) targetOpts.put("selector", st.optString("selector").trim());
+                boolean submit = st.optBoolean("submit", false);
+                JSONObject res = driver.fillSync(targetOpts, st.optString("text", ""), st.optBoolean("clear", true), submit);
+                Thread.sleep(submit ? 450 : 80);
+                return cleanReceipt(res);
+            }
+            if ("select".equals(stAction)) {
+                JSONObject res = driver.selectOptionSync(st.optString("ref", "").trim(), st.optString("text", ""));
+                Thread.sleep(100);
+                return cleanReceipt(res);
+            }
+            if ("scroll".equals(stAction)) {
+                String ref = st.optString("ref", null);
+                if (ref != null && ref.isEmpty()) ref = null;
+                JSONObject res = driver.scrollSync(st.optString("direction", "down"), st.optDouble("amount", 0.75), ref);
+                Thread.sleep(150);
+                return cleanReceipt(res);
+            }
+            if ("press".equals(stAction)) {
+                String ref = st.optString("ref", null);
+                if (ref != null && ref.trim().isEmpty()) ref = null;
+                JSONObject res = driver.pressKeySync(st.optString("key", "Enter"), ref);
+                Thread.sleep(100);
+                return cleanReceipt(res);
+            }
+            if ("wait".equals(stAction)) {
+                String cond = st.optString("condition", "stable");
+                String tgt = st.has("selector") ? st.optString("selector") : (st.has("text") ? st.optString("text") : null);
+                long qMs = "ms".equalsIgnoreCase(cond) && st.has("ms") ? st.optLong("ms", 1000L) : st.optLong("quiet_ms", 300L);
+                JSONObject res = driver.waitConditionSync(cond, tgt, qMs, st.optLong("timeout_ms", 5000L), false);
+                return cleanReceipt(res);
+            }
+            if ("eval".equals(stAction)) {
+                String raw = driver.evaluateJsAsync(st.optString("code", ""), st.optLong("timeout_ms", 6000L));
+                try {
+                    return new JSONObject(raw);
+                } catch (Exception e) {
+                    out.put("ok", false);
+                    out.put("raw", raw);
+                    return out;
+                }
+            }
+            if ("back".equals(stAction) || "reload".equals(stAction)) {
+                final boolean isBack = "back".equals(stAction);
+                final boolean[] okRef = new boolean[] { false };
+                final CountDownLatch latch = new CountDownLatch(1);
+                runOnMain(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            BrowserController.TabSession t = explicitTab != null ? explicitTab : mController.getTargetTab();
+                            if (t != null) {
+                                okRef[0] = isBack ? mController.goBackInTab(t) : mController.reloadTab(t);
+                            }
+                        } finally {
+                            latch.countDown();
+                        }
+                    }
+                });
+                latch.await(2000, TimeUnit.MILLISECONDS);
+                Thread.sleep(350);
+                out.put("ok", okRef[0]);
+                return out;
+            }
+            out.put("ok", false);
+            out.put("error", "UNSUPPORTED_BATCH_ACTION: " + stAction);
+            return out;
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("error", String.valueOf(e.getMessage()));
+            } catch (Exception ignored) {}
+            return out;
+        }
+    }
+
+    private ToolExecResult executeUploadAction(WebAutomationDriver driver, JSONObject args, BrowserController.TabSession explicitTab) throws Exception {
         if (!hasClickTarget(args)) {
             return new ToolExecResult(
                 "Error: browser(action='upload') requires 'ref' (e.g. 'e1'), semantic 'text', 'selector', or ('x', 'y') coordinates to click the upload button/input.",
@@ -1063,9 +1435,12 @@ public class AcidSandboxTools {
         if (driver == null || mController == null) {
             return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
         }
-        BrowserController.TabSession targetTab = mController.getTargetTab();
-        if (targetTab == null || targetTab.id <= 0 || targetTab.webView == null) {
+        BrowserController.TabSession targetTab = explicitTab != null ? explicitTab : mController.getTargetTab();
+        if (targetTab == null || targetTab.id <= 0 || (!targetTab.usingGecko && targetTab.webView == null)) {
             return new ToolExecResult("Error: NO_TARGET_TAB: No active or bound browser tab available for upload.", false, null);
+        }
+        if (targetTab.usingGecko) {
+            return new ToolExecResult("Error: UPLOAD_UNSUPPORTED_ON_GECKO: File upload chooser interception is currently supported on WebView tabs.", false, null);
         }
         AgentUploadManager uploadManager = mController.getUploadManager();
         if (uploadManager == null) {

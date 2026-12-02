@@ -1390,6 +1390,7 @@
         const cssY = rect.top + rect.height / 2;
         const vv = window.visualViewport;
         const scale = vv ? vv.scale : 1;
+        const vvWidth = (vv && vv.width) ? vv.width : (window.innerWidth || document.documentElement.clientWidth || 0);
         const offsetLeft = vv ? vv.offsetLeft : 0;
         const offsetTop = vv ? vv.offsetTop : 0;
         const label = extractElementLabel(el);
@@ -1408,6 +1409,7 @@
             tag: (el.tagName || '').toLowerCase(),
             cssX: cssX,
             cssY: cssY,
+            vvWidth: vvWidth,
             vvScale: scale,
             vvOffsetLeft: offsetLeft,
             vvOffsetTop: offsetTop,
@@ -1539,9 +1541,10 @@
             }
 
             // 3. Reset React 16-19 internal _valueTracker so controlled inputs detect the change
-            if (el._valueTracker) {
+            const rawEl = el.wrappedJSObject || el;
+            if (rawEl && rawEl._valueTracker) {
                 try {
-                    el._valueTracker.setValue(previousValue);
+                    rawEl._valueTracker.setValue(previousValue);
                 } catch (e) {}
             }
 
@@ -1983,6 +1986,223 @@
         return { ok: false, error: 'Unknown condition: ' + cond };
     }
 
+    function pressKey(keyName) {
+        const k = String(keyName || 'Enter').trim() || 'Enter';
+        const KEY_MAP = {
+            Enter: { key: 'Enter', code: 'Enter', keyCode: 13 },
+            Tab: { key: 'Tab', code: 'Tab', keyCode: 9 },
+            Escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
+            Backspace: { key: 'Backspace', code: 'Backspace', keyCode: 8 },
+            ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 },
+            ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
+            ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 },
+            ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 },
+            Space: { key: ' ', code: 'Space', keyCode: 32 }
+        };
+        const spec = KEY_MAP[k] || { key: k, code: k, keyCode: k.length === 1 ? k.charCodeAt(0) : 0 };
+        const el = getDeepActiveElement() || document.body || document.documentElement;
+        if (!el) {
+            return { ok: false, error: 'NO_ACTIVE_ELEMENT', key: k };
+        }
+        const elDoc = el.ownerDocument || document;
+        const elWin = elDoc.defaultView || window;
+        const revBefore = documentRevision;
+        const evOpts = {
+            key: spec.key,
+            code: spec.code,
+            keyCode: spec.keyCode,
+            which: spec.keyCode,
+            bubbles: true,
+            cancelable: true,
+            view: elWin
+        };
+        const kdOk = el.dispatchEvent(new KeyboardEvent('keydown', evOpts));
+        if (spec.key === 'Enter' || spec.key.length === 1) {
+            el.dispatchEvent(new KeyboardEvent('keypress', evOpts));
+        }
+
+        let submitted = false;
+        let focusMoved = false;
+        const tag = (el.tagName || '').toLowerCase();
+
+        if (spec.key === 'Enter' && kdOk) {
+            if (tag === 'button' || (tag === 'input' && (el.type === 'submit' || el.type === 'button')) || tag === 'a') {
+                try { el.click(); submitted = true; } catch (e) {}
+            } else if (el.form) {
+                try {
+                    if (typeof el.form.requestSubmit === 'function') {
+                        el.form.requestSubmit();
+                    } else {
+                        el.form.submit();
+                    }
+                    submitted = true;
+                } catch (e) {}
+            }
+        } else if (spec.key === 'Backspace' && kdOk && (tag === 'input' || tag === 'textarea')) {
+            if (!el.disabled && !el.readOnly) {
+                const cur = String(el.value || '');
+                const start = typeof el.selectionStart === 'number' ? el.selectionStart : cur.length;
+                const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : cur.length;
+                let nextVal = cur;
+                if (end > start) {
+                    nextVal = cur.slice(0, start) + cur.slice(end);
+                } else if (start > 0) {
+                    nextVal = cur.slice(0, start - 1) + cur.slice(start);
+                }
+                setSingleFieldValue(el, nextVal, true);
+            }
+        } else if (spec.key === 'Tab' && kdOk) {
+            try {
+                const focusables = querySelectorAllDeep(
+                    'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                ).filter((n) => {
+                    try {
+                        const st = window.getComputedStyle(n);
+                        const r = n.getBoundingClientRect();
+                        return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                    } catch (e) { return false; }
+                });
+                const idx = focusables.indexOf(el);
+                if (idx >= 0 && idx + 1 < focusables.length) {
+                    focusables[idx + 1].focus();
+                    focusMoved = true;
+                } else if (idx < 0 && focusables.length > 0) {
+                    focusables[0].focus();
+                    focusMoved = true;
+                }
+            } catch (e) {}
+        }
+
+        el.dispatchEvent(new KeyboardEvent('keyup', evOpts));
+        const activeAfter = getDeepActiveElement();
+        return {
+            ok: true,
+            key: spec.key,
+            targetTag: tag,
+            targetId: el.id || '',
+            submitted: submitted,
+            focusMoved: focusMoved,
+            activeTagAfter: activeAfter ? (activeAfter.tagName || '').toLowerCase() : '',
+            revisionBefore: revBefore,
+            revisionAfter: documentRevision
+        };
+    }
+
+    function readPage(selector, maxChars, includeLinks) {
+        const cap = (typeof maxChars === 'number' && maxChars > 0) ? Math.min(50000, Math.floor(maxChars)) : 8000;
+        const wantLinks = includeLinks !== false;
+        let root = null;
+        let scoped = false;
+        if (selector && String(selector).trim()) {
+            try {
+                root = querySelectorDeep(String(selector).trim());
+                if (root) scoped = true;
+            } catch (e) {}
+        }
+        if (!root) {
+            root = document.querySelector('main, article, [role="main"]') || document.body || document.documentElement;
+        }
+        if (!root) {
+            return { ok: false, error: 'NO_BODY', url: location.href, title: document.title || '' };
+        }
+
+        const NOISE_TAGS = new Set(['script', 'style', 'noscript', 'svg', 'template', 'nav', 'aside', 'header', 'footer']);
+        const BLOCK_NL = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'blockquote', 'pre', 'br', 'hr']);
+
+        function extractClean(startNode, skipChrome) {
+            const chunks = [];
+            let totalLen = 0;
+            const limitScan = cap * 4;
+            const stack = [startNode];
+            let steps = 0;
+            while (stack.length > 0 && totalLen < limitScan && ++steps < 100000) {
+                const node = stack.pop();
+                if (!node) continue;
+                if (node.__nl) {
+                    if (chunks.length > 0 && chunks[chunks.length - 1] !== '\n') {
+                        chunks.push('\n');
+                        totalLen++;
+                    }
+                    continue;
+                }
+                if (node.nodeType === 3) {
+                    const txt = String(node.nodeValue || '').replace(/\s+/g, ' ');
+                    if (txt.trim()) {
+                        chunks.push(txt);
+                        totalLen += txt.length;
+                    }
+                    continue;
+                }
+                if (node.nodeType !== 1) {
+                    const cn = node.childNodes;
+                    if (cn) {
+                        for (let i = cn.length - 1; i >= 0; i--) stack.push(cn[i]);
+                    }
+                    continue;
+                }
+                if (node.id === SOM_OVERLAY_ID) continue;
+                const tag = (node.tagName || '').toLowerCase();
+                if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'svg' || tag === 'template') continue;
+                if (skipChrome && NOISE_TAGS.has(tag)) continue;
+                if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) continue;
+                if (node.style && (node.style.display === 'none' || node.style.visibility === 'hidden')) continue;
+                try {
+                    const st = window.getComputedStyle(node);
+                    if (st && (st.display === 'none' || st.visibility === 'hidden')) continue;
+                } catch (e) {}
+
+                const isBlock = BLOCK_NL.has(tag);
+                if (isBlock) {
+                    stack.push({ __nl: true });
+                }
+                const cn = node.childNodes;
+                if (cn && cn.length > 0) {
+                    for (let i = cn.length - 1; i >= 0; i--) stack.push(cn[i]);
+                }
+                const shadow = node.shadowRoot || node.__acidShadowRoot;
+                if (shadow) stack.push(shadow);
+                if (isBlock && tag !== 'br' && tag !== 'hr') {
+                    stack.push({ __nl: true });
+                }
+            }
+            return chunks.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/ {2,}/g, ' ').trim();
+        }
+
+        let fullText = extractClean(root, !scoped);
+        if (fullText.length < 80 && document.body) {
+            fullText = extractClean(document.body, false);
+        }
+        const totalChars = fullText.length;
+        const truncated = totalChars > cap;
+        const content = truncated ? fullText.slice(0, cap) : fullText;
+
+        const links = [];
+        if (wantLinks) {
+            const seenHref = new Set();
+            const anchors = (root.querySelectorAll ? root.querySelectorAll('a[href]') : []) || [];
+            for (let i = 0; i < anchors.length && links.length < 40; i++) {
+                const a = anchors[i];
+                const href = a.href || a.getAttribute('href') || '';
+                if (!href || href === '#' || href.startsWith('javascript:')) continue;
+                if (seenHref.has(href)) continue;
+                const txt = cleanText(extractVisibleText(a, 100, null), 80);
+                if (!txt) continue;
+                seenHref.add(href);
+                links.push({ text: txt, href: href });
+            }
+        }
+
+        return {
+            ok: true,
+            title: document.title || '',
+            url: location.href,
+            totalChars: totalChars,
+            truncated: truncated,
+            content: content,
+            links: links
+        };
+    }
+
     window.__acidBridge = {
         __initialized: true,
         observe: observe,
@@ -1992,6 +2212,8 @@
         fillForm: fillForm,
         selectOption: selectOption,
         scroll: scroll,
+        pressKey: pressKey,
+        readPage: readPage,
         setSomHighlight: setSomHighlight,
         setSomEnabled: setSomHighlight,
         enforceDesktopViewport: enforceDesktopViewport,

@@ -765,6 +765,27 @@ public class ScreenshotCaptureHelper {
         boolean saveAsPng,
         Bitmap hwBitmap
     ) {
+        return captureGeckoBitmapOnUiThread(
+            geckoView, tabId, desktopMode, null, false, url, title, jpegQuality, saveAsPng, hwBitmap
+        );
+    }
+
+    /**
+     * Captures and encodes a screenshot from a GeckoView hardware pixel bitmap on the UI thread,
+     * optionally drawing off-DOM SoM element markings using {@code obsJson}.
+     */
+    public CaptureResult captureGeckoBitmapOnUiThread(
+        View geckoView,
+        int tabId,
+        boolean desktopMode,
+        JSONObject obsJson,
+        boolean drawSom,
+        String fallbackUrl,
+        String fallbackTitle,
+        int jpegQuality,
+        boolean saveAsPng,
+        Bitmap hwBitmap
+    ) {
         if (geckoView == null) {
             recycleQuietly(hwBitmap);
             return CaptureResult.error("NO_TARGET_TAB", "GeckoView is unavailable.");
@@ -799,6 +820,39 @@ public class ScreenshotCaptureHelper {
                 outBmp = scaledBmp;
             }
 
+            double vvW = viewW;
+            double vvH = viewH;
+            double vvOffL = 0;
+            double vvOffT = 0;
+            if (obsJson != null && obsJson.optJSONObject("viewport") != null) {
+                JSONObject vp = obsJson.optJSONObject("viewport");
+                double w = vp.optDouble("vvWidth", vp.optDouble("width", 0));
+                double h = vp.optDouble("vvHeight", vp.optDouble("height", 0));
+                if (w > 1.0 && h > 1.0) {
+                    vvW = w;
+                    vvH = h;
+                }
+                vvOffL = vp.optDouble("vvOffsetLeft", 0);
+                vvOffT = vp.optDouble("vvOffsetTop", 0);
+            }
+
+            ViewportMapping mapping = computeViewportMapping(
+                viewW,
+                viewH,
+                imgDims.width,
+                imgDims.height,
+                vvW,
+                vvH,
+                vvOffL,
+                vvOffT,
+                1.0f
+            );
+
+            List<SomMarkRect> somMarks = drawSom ? extractSomMarks(obsJson, mapping) : Collections.<SomMarkRect>emptyList();
+            if (drawSom && !somMarks.isEmpty()) {
+                drawSomBoxesOnBitmap(outBmp, somMarks);
+            }
+
             int quality = (jpegQuality >= 30 && jpegQuality <= 100) ? jpegQuality : DEFAULT_JPEG_QUALITY;
             ByteArrayOutputStream jpegOut = new ByteArrayOutputStream();
             outBmp.compress(Bitmap.CompressFormat.JPEG, quality, jpegOut);
@@ -821,21 +875,23 @@ public class ScreenshotCaptureHelper {
                 viewW,
                 viewH,
                 desktopMode,
-                viewW,
-                viewH,
+                vvW,
+                vvH,
                 System.currentTimeMillis()
             );
             putFrame(frame);
 
+            String url = obsJson != null ? obsJson.optString("url", fallbackUrl != null ? fallbackUrl : "") : (fallbackUrl != null ? fallbackUrl : "");
+            String title = obsJson != null ? obsJson.optString("title", fallbackTitle != null ? fallbackTitle : "") : (fallbackTitle != null ? fallbackTitle : "");
             return CaptureResult.success(
                 b64,
                 savedBytes,
                 frame,
-                Collections.<SomMarkRect>emptyList(),
-                false,
+                somMarks,
+                drawSom && !somMarks.isEmpty(),
                 true,
-                url != null ? url : "",
-                title != null ? title : ""
+                url,
+                title
             );
         } catch (Throwable t) {
             Log.e(TAG, "Gecko screenshot encode failed", t);

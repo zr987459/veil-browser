@@ -7,11 +7,15 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.acid.browser.AcidOverlay;
+import com.acid.browser.AcidSandboxTools;
+import com.acid.browser.AgentOverlayView;
+import com.acid.browser.BrowserController;
 import com.acid.browser.BrowserDataStore;
 import com.acid.browser.BuildInfo;
 import com.acid.browser.NetscapeBookmarkCodec;
 import com.acid.browser.OverlayStackManager;
 import com.acid.browser.TabBackNavigationPolicy;
+import com.acid.browser.UserscriptManager;
 import com.acid.browser.VeilContainerManager;
 import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilKeepAliveManager;
@@ -23,6 +27,7 @@ import com.acid.browser.VeilProxySubscriptionManager;
 import com.acid.browser.VeilProxyTunnel;
 import com.acid.browser.VeilSitePrivacyManager;
 import com.acid.browser.WebAppShortcutManager;
+import com.acid.browser.WebAutomationDriver;
 import com.acid.browser.download.DownloadCoordinator;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -930,6 +935,112 @@ public class VeilGeckoUnitTest {
     String pinchSrc = new String(Files.readAllBytes(pinchFile.toPath()), StandardCharsets.UTF_8);
     assertTrue(pinchSrc.contains("hideIndicatorImmediately("));
     assertTrue(pinchSrc.contains("Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL"));
+  }
+
+  @Test
+  public void geckoAutomationBridgeAndMcpSchemaContract() throws Exception {
+    assertEquals(20012, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.11", BuildInfo.VERSION_NAME);
+
+    // 1. MCP tools/list excludes bash while internal OpenAI schema keeps bash
+    JSONArray openAiTools = AcidSandboxTools.buildToolsSchema();
+    JSONArray mcpTools = AcidSandboxTools.buildMcpToolsList();
+    boolean openAiHasBash = false;
+    for (int i = 0; i < openAiTools.length(); i++) {
+      JSONObject fn = openAiTools.getJSONObject(i).optJSONObject("function");
+      if (fn != null && "bash".equals(fn.optString("name"))) {
+        openAiHasBash = true;
+      }
+    }
+    assertTrue(openAiHasBash);
+
+    JSONObject mcpBrowser = null;
+    for (int i = 0; i < mcpTools.length(); i++) {
+      JSONObject tool = mcpTools.getJSONObject(i);
+      String name = tool.optString("name");
+      assertFalse("MCP tools/list must not expose bash", "bash".equals(name));
+      if ("browser".equals(name)) {
+        mcpBrowser = tool;
+      }
+    }
+    assertNotNull(mcpBrowser);
+    JSONObject props = mcpBrowser.getJSONObject("inputSchema").getJSONObject("properties");
+    JSONArray actions = props.getJSONObject("action").getJSONArray("enum");
+    Set<String> actionSet = new HashSet<>();
+    for (int i = 0; i < actions.length(); i++) {
+      actionSet.add(actions.getString(i));
+    }
+    for (String req : Arrays.asList("read", "drag", "press", "batch", "containers", "tabs", "back", "reload")) {
+      assertTrue("Missing browser action: " + req, actionSet.contains(req));
+    }
+    for (String p : Arrays.asList("tab_id", "container_id", "background", "from_x", "from_y", "to_x", "to_y", "key", "steps", "max_chars", "include_links")) {
+      assertTrue("Missing browser property: " + p, props.has(p));
+    }
+
+    // 2. WebAutomationDriver preserves GECKO_JS_BRIDGE_UNAVAILABLE in eval/wait/fallback instead of SYNTAX_ERROR/INVALID_ARGUMENT
+    final BrowserController.TabSession geckoTab = new BrowserController.TabSession(42, null, "veil_c1");
+    geckoTab.usingGecko = true;
+    geckoTab.url = "https://example.org/survey";
+    geckoTab.title = "Example Survey";
+    geckoTab.isLoading = false;
+    geckoTab.progress = 100;
+
+    WebAutomationDriver driver = new WebAutomationDriver(null, new WebAutomationDriver.AutomationHost() {
+      @Override public BrowserController.TabSession getActiveTab() { return geckoTab; }
+      @Override public BrowserController.TabSession getTargetTab() { return geckoTab; }
+      @Override public boolean isTargetTabActive() { return true; }
+      @Override public boolean isTargetDesktopMode() { return false; }
+      @Override public boolean isDesktopMode() { return false; }
+      @Override public boolean isSomEnabled() { return false; }
+      @Override public UserscriptManager getUserscriptManager() { return null; }
+      @Override public AgentOverlayView getOverlayView() { return null; }
+      @Override public void loadUrl(String url) {}
+      @Override public void emitLog(String message) {}
+      @Override public String normalizeUrl(String raw) { return raw; }
+      @Override public int getBlockedDeepLinksCount() { return 0; }
+      @Override public String getLastBlockedDeepLink() { return ""; }
+      @Override public int getTriggeredDownloadsCount() { return 0; }
+      @Override public String getLastTriggeredDownloadInfo() { return ""; }
+    });
+
+    JSONObject evalRes = new JSONObject(driver.evaluateJsAsync("document.title", 500L));
+    assertFalse(evalRes.optBoolean("ok", true));
+    assertEquals("GECKO_JS_BRIDGE_UNAVAILABLE", evalRes.optString("error_code"));
+
+    JSONObject waitRes = driver.waitConditionSync("stable", null, 100L, 400L, false);
+    assertFalse(waitRes.optBoolean("satisfied", true));
+    assertEquals("GECKO_JS_BRIDGE_UNAVAILABLE", waitRes.optString("error_code"));
+
+    JSONObject obsRes = driver.observeSync(false, false, false);
+    assertFalse(obsRes.optBoolean("ok", true));
+    assertEquals("GECKO_JS_BRIDGE_UNAVAILABLE", obsRes.optString("error_code"));
+    assertEquals("https://example.org/survey", obsRes.getJSONObject("partial").optString("url"));
+    assertEquals("Example Survey", obsRes.getJSONObject("partial").optString("title"));
+    assertEquals("gecko", obsRes.getJSONObject("partial").optString("engine"));
+
+    // 3. Manifest, gecko_automation.js, VeilGeckoRuntime & BrowserController wiring checks
+    File manifestFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/manifest.json");
+    String manifestSrc = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(manifestSrc.contains("'unsafe-eval'"));
+    assertTrue(manifestSrc.contains("gecko_automation.js"));
+
+    File autoJsFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/gecko_automation.js");
+    assertTrue(autoJsFile.isFile());
+    String autoJsSrc = new String(Files.readAllBytes(autoJsFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(autoJsSrc.contains("veil_eval"));
+    assertTrue(autoJsSrc.contains("veil_frame_observe"));
+    assertTrue(autoJsSrc.contains("veil_frame_act"));
+
+    File runtimeFile = resolveGeckoAppFile("src/main/java/com/ziro/veil/gecko/VeilGeckoRuntime.java");
+    String runtimeSrc = new String(Files.readAllBytes(runtimeFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(runtimeSrc.contains("evaluateJsInGeckoTabSync("));
+    assertTrue(runtimeSrc.contains("observeCrossOriginFramesSync("));
+    assertTrue(runtimeSrc.contains("actInCrossOriginFrameSync("));
+
+    File ctrlFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
+    String ctrlSrc = new String(Files.readAllBytes(ctrlFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(ctrlSrc.contains("goBackInTab("));
+    assertTrue(ctrlSrc.contains("reloadTab("));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

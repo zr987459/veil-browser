@@ -11,6 +11,8 @@ import android.view.View;
 import android.webkit.ValueCallback;
 import android.webkit.WebView;
 
+import com.ziro.veil.gecko.VeilGeckoRuntime;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -20,6 +22,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Synchronous thread-safe Web Automation Driver.
@@ -68,6 +72,10 @@ public class WebAutomationDriver {
         }
 
         default View getGeckoTouchView(BrowserController.TabSession targetTab) {
+            return null;
+        }
+
+        default VeilGeckoRuntime getGeckoRuntime() {
             return null;
         }
 
@@ -134,6 +142,53 @@ public class WebAutomationDriver {
     private final Handler mMainHandler;
     private final ScreenshotCaptureHelper mScreenshotHelper = new ScreenshotCaptureHelper();
     private final RendererSingleFlightGate mRenderGate = new RendererSingleFlightGate();
+    private final ThreadLocal<BrowserController.TabSession> mTargetTabOverride =
+        new ThreadLocal<BrowserController.TabSession>();
+    private static final Pattern CROSS_FRAME_REF_PATTERN = Pattern.compile("^f(\\d+):(e\\d+)$");
+
+    public void setTargetTabOverride(BrowserController.TabSession tab) {
+        if (tab == null) {
+            mTargetTabOverride.remove();
+        } else {
+            mTargetTabOverride.set(tab);
+        }
+    }
+
+    public void clearTargetTabOverride() {
+        mTargetTabOverride.remove();
+    }
+
+    private BrowserController.TabSession resolveTargetTab() {
+        BrowserController.TabSession ov = mTargetTabOverride.get();
+        if (ov != null) return ov;
+        return mHost != null ? mHost.getTargetTab() : null;
+    }
+
+    private boolean isEffectiveTargetTabActive() {
+        BrowserController.TabSession ov = mTargetTabOverride.get();
+        if (ov != null) {
+            BrowserController.TabSession active = mHost != null ? mHost.getActiveTab() : null;
+            return active != null && active.id == ov.id;
+        }
+        return mHost != null && mHost.isTargetTabActive();
+    }
+
+    private boolean isEffectiveTargetDesktopMode() {
+        BrowserController.TabSession ov = mTargetTabOverride.get();
+        if (ov != null) return ov.isDesktopMode;
+        return mHost != null && mHost.isTargetDesktopMode();
+    }
+
+    private static int parseCrossFrameId(String ref) {
+        if (ref == null) return -1;
+        Matcher m = CROSS_FRAME_REF_PATTERN.matcher(ref.trim());
+        if (!m.matches()) return -1;
+        try {
+            return Integer.parseInt(m.group(1));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
 
     public WebAutomationDriver(Context context, AutomationHost host) {
         mContext = context;
@@ -231,12 +286,22 @@ public class WebAutomationDriver {
         // Enforce thread contract: never allow blocking latch.await on Android's UI message loop
         if (isMainLooper()) {
             Log.w(TAG, "evaluateJsSync called directly on MainLooper; dispatching asynchronously without latch await to prevent UI deadlock");
-            BrowserController.TabSession targetTab = mHost != null ? mHost.getTargetTab() : null;
-            if (targetTab == null || targetTab.webView == null) {
+            BrowserController.TabSession targetTab = resolveTargetTab();
+            if (targetTab == null || (!targetTab.usingGecko && targetTab.webView == null)) {
                 return "{\"ok\":false,\"error\":\"NO_TARGET_TAB\"}";
             }
             if (targetTab.usingGecko) {
-                return "{\"ok\":false,\"error\":\"GECKO_JS_BRIDGE_UNAVAILABLE\"}";
+                VeilGeckoRuntime geckoRuntime = mHost != null ? mHost.getGeckoRuntime() : null;
+                if (geckoRuntime == null) {
+                    return "{\"ok\":false,\"error\":\"GECKO_JS_BRIDGE_UNAVAILABLE\"}";
+                }
+                geckoRuntime.evaluateJsInGeckoTabAsync(
+                    targetTab.containerId,
+                    targetTab.url,
+                    isEffectiveTargetTabActive(),
+                    jsExpr
+                );
+                return "{\"ok\":true,\"dispatched\":true}";
             }
             if (mRenderGate.isTabCongested(targetTab.id)) {
                 return "{\"ok\":false,\"error\":\"RENDERER_BUSY\"}";
@@ -249,13 +314,23 @@ public class WebAutomationDriver {
             }
         }
 
-        if (mMainHandler == null) {
-            return "{\"ok\":false,\"error\":\"NO_HANDLER\"}";
+        final BrowserController.TabSession preTab = resolveTargetTab();
+        if (preTab != null && preTab.usingGecko) {
+            VeilGeckoRuntime geckoRuntime = mHost != null ? mHost.getGeckoRuntime() : null;
+            if (geckoRuntime == null) {
+                return "{\"ok\":false,\"error\":\"GECKO_JS_BRIDGE_UNAVAILABLE\"}";
+            }
+            return geckoRuntime.evaluateJsInGeckoTabSync(
+                preTab.containerId,
+                preTab.url,
+                isEffectiveTargetTabActive(),
+                jsExpr,
+                timeoutMs
+            );
         }
 
-        final BrowserController.TabSession preTab = mHost != null ? mHost.getTargetTab() : null;
-        if (preTab != null && preTab.usingGecko) {
-            return "{\"ok\":false,\"error\":\"GECKO_JS_BRIDGE_UNAVAILABLE\"}";
+        if (mMainHandler == null) {
+            return "{\"ok\":false,\"error\":\"NO_HANDLER\"}";
         }
         if (preTab != null && preTab.id > 0 && mRenderGate.isTabCongested(preTab.id)) {
             RendererSingleFlightGate.ProbeTicket probe =
@@ -270,6 +345,7 @@ public class WebAutomationDriver {
         final AtomicReference<RendererSingleFlightGate.Ticket> ticketRef =
             new AtomicReference<RendererSingleFlightGate.Ticket>();
         final AtomicBoolean callerTimedOut = new AtomicBoolean(false);
+        final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
 
         boolean posted = mMainHandler.post(new Runnable() {
             @Override
@@ -279,8 +355,10 @@ public class WebAutomationDriver {
                     return;
                 }
                 try {
-                    BrowserController.TabSession targetTab = mHost != null ? mHost.getTargetTab() : null;
-                    if (targetTab == null || targetTab.webView == null) {
+                    BrowserController.TabSession targetTab = tabOverride != null
+                        ? tabOverride
+                        : (mHost != null ? mHost.getTargetTab() : null);
+                    if (targetTab == null || (!targetTab.usingGecko && targetTab.webView == null)) {
                         ref.set("{\"ok\":false,\"error\":\"NO_TARGET_TAB\"}");
                         latch.countDown();
                         return;
@@ -486,17 +564,28 @@ public class WebAutomationDriver {
                 return evalError("ASYNC_TIMEOUT", "eval timed out before code could be injected", effTimeout);
             }
             String parsed = evaluateJsSync(buildEvalWrapper(callId, cand.body, cand.mode), Math.min(remaining, 3000));
-            if (parsed != null && (parsed.contains("\"NO_ACTIVE_TAB\"") || parsed.contains("\"NO_TARGET_TAB\""))) {
-                return evalError("NO_ACTIVE_TAB", "no active tab", 0);
-            }
-            if (parsed != null && parsed.contains("\"RENDERER_BUSY\"")) {
-                return evalError("RENDERER_BUSY", "renderer main thread is busy; skipped eval to prevent queue pileup", 0);
+            if (parsed != null && parsed.trim().startsWith("{")) {
+                try {
+                    JSONObject errObj = new JSONObject(parsed);
+                    if (!errObj.optBoolean("ok", true)) {
+                        String errCode = errObj.optString("error", "");
+                        String errMsg = errObj.optString("message", errCode);
+                        if ("NO_ACTIVE_TAB".equals(errCode) || "NO_TARGET_TAB".equals(errCode)) {
+                            return evalError(errCode, "no active or target tab", 0);
+                        }
+                        if ("RENDERER_BUSY".equals(errCode)) {
+                            return evalError("RENDERER_BUSY", "renderer main thread is busy; skipped eval to prevent queue pileup", 0);
+                        }
+                        if ("TIMEOUT".equals(errCode) || "GECKO_EVAL_TIMEOUT".equals(errCode)) {
+                            return evalError("ASYNC_TIMEOUT", "eval injection timed out; renderer may be busy", effTimeout);
+                        }
+                        if (!errCode.isEmpty()) {
+                            return evalError(errCode, errMsg, 0);
+                        }
+                    }
+                } catch (Exception ignored) {}
             }
             boolean parsedOk = EVAL_PARSED_MARKER.equals(parsed);
-            boolean injectTimedOut = parsed != null && parsed.contains("\"TIMEOUT\"");
-            if (injectTimedOut) {
-                return evalError("ASYNC_TIMEOUT", "eval injection timed out; renderer may be busy", effTimeout);
-            }
             if (!parsedOk) {
                 // Syntax error for this shape: nothing executed, try the next shape.
                 if (triedModes.length() > 0) triedModes.append(", ");
@@ -578,14 +667,24 @@ public class WebAutomationDriver {
             err.put("hint", "页面可能仍在加载中，请稍候重试或调用 browser(action='wait', condition='stable') 等待稳定");
 
             final JSONObject partial = new JSONObject();
-            if (isMainLooper()) {
+            final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
+            if (isMainLooper() || mMainHandler == null) {
                 try {
-                    BrowserController.TabSession tab = mHost.getTargetTab();
-                    if (tab != null && tab.webView != null) {
-                        partial.put("url", tab.webView.getUrl() != null ? tab.webView.getUrl() : tab.url);
-                        partial.put("title", tab.webView.getTitle() != null ? tab.webView.getTitle() : tab.title);
-                        partial.put("progress", tab.webView.getProgress());
-                        partial.put("isLoading", tab.isLoading);
+                    BrowserController.TabSession tab = tabOverride != null ? tabOverride : mHost.getTargetTab();
+                    if (tab != null) {
+                        if (tab.usingGecko) {
+                            partial.put("url", tab.url != null ? tab.url : "about:blank");
+                            partial.put("title", tab.title != null ? tab.title : "");
+                            partial.put("progress", tab.progress);
+                            partial.put("isLoading", tab.isLoading);
+                            partial.put("engine", "gecko");
+                        } else if (tab.webView != null) {
+                            partial.put("url", tab.webView.getUrl() != null ? tab.webView.getUrl() : tab.url);
+                            partial.put("title", tab.webView.getTitle() != null ? tab.webView.getTitle() : tab.title);
+                            partial.put("progress", tab.webView.getProgress());
+                            partial.put("isLoading", tab.isLoading);
+                            partial.put("engine", "webview");
+                        }
                     }
                 } catch (Exception e) {
                     Log.w(TAG, "Failed to collect partial page metadata while building fallback observation", e);
@@ -596,12 +695,21 @@ public class WebAutomationDriver {
                     @Override
                     public void run() {
                         try {
-                            BrowserController.TabSession tab = mHost.getTargetTab();
-                            if (tab != null && tab.webView != null) {
-                                partial.put("url", tab.webView.getUrl() != null ? tab.webView.getUrl() : tab.url);
-                                partial.put("title", tab.webView.getTitle() != null ? tab.webView.getTitle() : tab.title);
-                                partial.put("progress", tab.webView.getProgress());
-                                partial.put("isLoading", tab.isLoading);
+                            BrowserController.TabSession tab = tabOverride != null ? tabOverride : mHost.getTargetTab();
+                            if (tab != null) {
+                                if (tab.usingGecko) {
+                                    partial.put("url", tab.url != null ? tab.url : "about:blank");
+                                    partial.put("title", tab.title != null ? tab.title : "");
+                                    partial.put("progress", tab.progress);
+                                    partial.put("isLoading", tab.isLoading);
+                                    partial.put("engine", "gecko");
+                                } else if (tab.webView != null) {
+                                    partial.put("url", tab.webView.getUrl() != null ? tab.webView.getUrl() : tab.url);
+                                    partial.put("title", tab.webView.getTitle() != null ? tab.webView.getTitle() : tab.title);
+                                    partial.put("progress", tab.webView.getProgress());
+                                    partial.put("isLoading", tab.isLoading);
+                                    partial.put("engine", "webview");
+                                }
                             }
                         } catch (Exception e) {
                             Log.w(TAG, "Failed to collect partial page metadata while building fallback observation", e);
@@ -637,20 +745,16 @@ public class WebAutomationDriver {
         if (um == null) return false;
         String bridgeJs = um.getBridgeJs();
         if (bridgeJs == null || bridgeJs.isEmpty()) return false;
-        String suffix = mHost.isTargetDesktopMode()
+        String suffix = isEffectiveTargetDesktopMode()
             ? "\nif(window.__acidBridge&&window.__acidBridge.enforceDesktopViewport){window.__acidBridge.enforceDesktopViewport(true);}"
             : "";
-        String res = evaluateJsSync(bridgeJs + suffix, 1500);
+        String res = evaluateJsSync(bridgeJs + suffix, 2000);
         return res == null || !res.contains("\"error\"");
     }
 
     public void ensureBridgeInjectedSync() {
         try {
-            BrowserController.TabSession targetTab = mHost != null ? mHost.getTargetTab() : null;
-            if (targetTab != null && targetTab.usingGecko) {
-                return;
-            }
-            boolean desktop = mHost != null && mHost.isTargetDesktopMode();
+            boolean desktop = isEffectiveTargetDesktopMode();
             String checkExpr = "(function(){"
                 + "if(!window.__acidBridge||!window.__acidBridge.__initialized)return 'missing';"
                 + (desktop ? "if(window.__acidBridge.enforceDesktopViewport)window.__acidBridge.enforceDesktopViewport(true);" : "")
@@ -740,7 +844,7 @@ public class WebAutomationDriver {
             }
             jsOpts.put("includeSom", includeSom);
             jsOpts.put("viewportOnly", viewportOnly);
-            boolean desktop = mHost != null && mHost.isTargetDesktopMode();
+            boolean desktop = isEffectiveTargetDesktopMode();
             String optsStr = jsOpts.toString();
             String expr = "(function(){"
                 + "if(!window.__acidBridge||!window.__acidBridge.__initialized)return 'BRIDGE_MISSING';"
@@ -755,13 +859,17 @@ public class WebAutomationDriver {
                     3500
                 );
             }
-            // No target tab at all (the agent's tab was closed and it has not rebound yet).
-            // Report it as such instead of falling through to the "degraded" path, which would
-            // blame page loading and mislead the agent into waiting instead of switching tabs.
             if (raw != null && raw.contains("NO_TARGET_TAB")) {
                 return buildFallbackObservation("NO_TARGET_TAB",
                     "智能体当前没有绑定的标签页（原标签页已被关闭）。请先调用 browser(action='tabs', tab_action='list') "
                     + "查看现有标签页，再用 tab_action='switch' 或 'new' 指定目标后继续。");
+            }
+            if (raw != null && (raw.contains("GECKO_JS_BRIDGE_UNAVAILABLE") || raw.contains("GECKO_TAB_NOT_FOUND"))) {
+                String gCode = raw.contains("GECKO_TAB_NOT_FOUND") ? "GECKO_TAB_NOT_FOUND" : "GECKO_JS_BRIDGE_UNAVAILABLE";
+                return buildFallbackObservation(gCode, "Gecko 页面自动化桥尚未就绪 (" + gCode + ")，请稍候重试或 wait(condition='stable')");
+            }
+            if (raw != null && raw.contains("GECKO_EVAL_TIMEOUT")) {
+                return buildFallbackObservation("GECKO_EVAL_TIMEOUT", "Gecko 页面 DOM 扫描响应超时，页面可能仍在加载");
             }
             if (raw != null && (raw.contains("\"RENDERER_BUSY\"") || raw.contains("\"TIMEOUT\""))) {
                 return buildFallbackObservation(
@@ -772,6 +880,15 @@ public class WebAutomationDriver {
             if (raw != null && !raw.trim().isEmpty() && !"null".equals(raw) && !"BRIDGE_MISSING".equals(raw)) {
                 JSONObject obj = new JSONObject(raw);
                 if (obj.optBoolean("ok", false)) {
+                    BrowserController.TabSession curTab = resolveTargetTab();
+                    if (curTab != null) {
+                        obj.put("tabId", curTab.id);
+                        obj.put("containerId", curTab.containerId);
+                        obj.put("engine", curTab.usingGecko ? "gecko" : "webview");
+                    }
+                    if (curTab != null && curTab.usingGecko && mHost != null && mHost.getGeckoRuntime() != null) {
+                        appendGeckoCrossOriginFrames(curTab, obj);
+                    }
                     AgentOverlayView overlay = mHost.getOverlayView();
                     int cMode = overlay != null ? overlay.getControlMode() : AgentOverlayView.MODE_HUMAN;
                     obj.put("controlMode", cMode == AgentOverlayView.MODE_AGENT ? "agent" : "human");
@@ -818,7 +935,69 @@ public class WebAutomationDriver {
      *  checks, last_check, error_code?, error?, hint?, url, title, snapshot}
      * ok == satisfied; a timeout is ok:false + timed_out:true + error_code WAIT_TIMEOUT.
      */
+    private void appendGeckoCrossOriginFrames(BrowserController.TabSession tab, JSONObject obsObj) {
+        try {
+            VeilGeckoRuntime runtime = mHost.getGeckoRuntime();
+            if (runtime == null) return;
+            JSONObject cfRes = runtime.observeCrossOriginFramesSync(
+                tab.containerId, tab.url, isEffectiveTargetTabActive(), 1800L
+            );
+            if (cfRes == null || !cfRes.optBoolean("ok", false)) return;
+            JSONArray frames = cfRes.optJSONArray("frames");
+            if (frames == null || frames.length() == 0) return;
+
+            StringBuilder sb = new StringBuilder();
+            int appendedFrames = 0;
+            for (int i = 0; i < frames.length(); i++) {
+                JSONObject f = frames.optJSONObject(i);
+                if (f == null) continue;
+                JSONArray els = f.optJSONArray("elements");
+                String fText = f.optString("text", "");
+                if ((els == null || els.length() == 0) && fText.isEmpty()) continue;
+                appendedFrames++;
+                int fid = f.optInt("frameId", 0);
+                sb.append("\nCross-Origin Iframe [frameId=").append(fid)
+                  .append("] URL: ").append(f.optString("url", ""));
+                if (els != null && els.length() > 0) {
+                    sb.append("\n  Elements (").append(els.length()).append("):");
+                    for (int j = 0; j < els.length(); j++) {
+                        JSONObject it = els.optJSONObject(j);
+                        if (it == null) continue;
+                        sb.append("\n    [").append(it.optString("ref", ""))
+                          .append("] ").append(it.optString("tag", ""));
+                        String type = it.optString("type", "");
+                        if (!type.isEmpty()) sb.append("(").append(type).append(")");
+                        String lbl = it.optString("label", "");
+                        if (!lbl.isEmpty()) sb.append(" \"").append(lbl).append("\"");
+                        if (it.has("value") && !it.isNull("value")) {
+                            String v = it.optString("value", "");
+                            if (!v.isEmpty()) sb.append(" value=\"").append(v).append("\"");
+                        }
+                        if (it.has("checked")) {
+                            sb.append(" checked=").append(it.optBoolean("checked", false));
+                        }
+                        if (it.optBoolean("disabled", false)) sb.append(" [disabled]");
+                    }
+                }
+                if (!fText.isEmpty()) {
+                    sb.append("\n  Frame Text: ").append(fText);
+                }
+            }
+            if (appendedFrames > 0) {
+                obsObj.put("crossFrames", frames);
+                String prevCompact = obsObj.optString("compactText", "");
+                obsObj.put("compactText", prevCompact + "\n\n--- Cross-Origin Iframes (" + appendedFrames + ") ---" + sb);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to merge cross-origin iframe observations", e);
+        }
+    }
+
     public JSONObject waitConditionSync(String condition, String target, long quietMs, long timeoutMs) {
+        return waitConditionSync(condition, target, quietMs, timeoutMs, true);
+    }
+
+    public JSONObject waitConditionSync(String condition, String target, long quietMs, long timeoutMs, boolean includeSnapshot) {
         ensureBridgeInjectedSync();
         long effectiveQuietMs = Math.max(50, quietMs > 0 ? quietMs : 300);
         long effectiveTimeout = Math.max(effectiveQuietMs, Math.min(30000, timeoutMs > 0 ? timeoutMs : 5000));
@@ -899,12 +1078,16 @@ public class WebAutomationDriver {
                         }
                     } else {
                         String e = res.optString("error", "");
-                        if ("NO_ACTIVE_TAB".equals(e) || "NO_TARGET_TAB".equals(e)) {
+                        if ("NO_ACTIVE_TAB".equals(e) || "NO_TARGET_TAB".equals(e)
+                            || "GECKO_JS_BRIDGE_UNAVAILABLE".equals(e) || "GECKO_TAB_NOT_FOUND".equals(e)
+                            || "MAIN_LOOPER_UNSUPPORTED".equals(e) || "NO_HANDLER".equals(e)) {
                             errorCode = e;
-                            errorMsg = "NO_TARGET_TAB".equals(e) ? "no target tab" : "no active tab";
+                            errorMsg = res.optString("message",
+                                "NO_TARGET_TAB".equals(e) ? "no target tab" : ("NO_ACTIVE_TAB".equals(e) ? "no active tab" : e));
                             break;
                         }
-                        if (!"BRIDGE_NOT_READY".equals(e) && !"TIMEOUT".equals(e) && !"RENDERER_BUSY".equals(e)) {
+                        if (!"BRIDGE_NOT_READY".equals(e) && !"TIMEOUT".equals(e)
+                            && !"RENDERER_BUSY".equals(e) && !"GECKO_EVAL_TIMEOUT".equals(e)) {
                             // Deterministic failure (bad selector, unknown condition...): retrying cannot help.
                             errorCode = "selector".equals(cond) ? "INVALID_SELECTOR" : "INVALID_ARGUMENT";
                             errorMsg = e;
@@ -939,7 +1122,7 @@ public class WebAutomationDriver {
         }
 
         long elapsed = SystemClock.uptimeMillis() - startTime;
-        JSONObject snapshot = observeSync(mHost.isSomEnabled(), true, false);
+        JSONObject snapshot = includeSnapshot ? observeSync(mHost.isSomEnabled(), true, false) : null;
         JSONObject out = new JSONObject();
         try {
             out.put("ok", satisfied);
@@ -968,11 +1151,13 @@ public class WebAutomationDriver {
             } else if ("INVALID_SELECTOR".equals(errorCode) || "INVALID_ARGUMENT".equals(errorCode)) {
                 out.put("hint", "参数错误，已立即返回未等待；请修正后重试");
             }
-            out.put("url", snapshot.optString("url", snapshot.optJSONObject("partial") != null
-                ? snapshot.optJSONObject("partial").optString("url", "") : ""));
-            out.put("title", snapshot.optString("title", snapshot.optJSONObject("partial") != null
-                ? snapshot.optJSONObject("partial").optString("title", "") : ""));
-            out.put("snapshot", snapshot);
+            if (snapshot != null) {
+                out.put("url", snapshot.optString("url", snapshot.optJSONObject("partial") != null
+                    ? snapshot.optJSONObject("partial").optString("url", "") : ""));
+                out.put("title", snapshot.optString("title", snapshot.optJSONObject("partial") != null
+                    ? snapshot.optJSONObject("partial").optString("title", "") : ""));
+                out.put("snapshot", snapshot);
+            }
         } catch (Exception e) {
             Log.w(TAG, "Failed to assemble wait receipt", e);
         }
@@ -980,26 +1165,23 @@ public class WebAutomationDriver {
     }
 
     public JSONObject navigateSync(final String url, long waitSettleMs) {
-        // Normalise once, before any branch, so every navigation path (background tab or
-        // foreground) gets the same "example.com" -> "https://example.com" treatment the
-        // address bar already gets from BrowserController.normalizeUrl.
-        final String targetUrl = mHost.normalizeUrl(url);
+        return navigateSync(url, waitSettleMs, true);
+    }
 
-        // Single implementation used by both the blocking and the non-blocking entry path.
-        // Keeping one copy is what makes the host-JVM test meaningful: the code the test
-        // exercises is byte-for-byte the code the device runs.
+    public JSONObject navigateSync(final String url, long waitSettleMs, final boolean includeSnapshot) {
+        final String targetUrl = mHost.normalizeUrl(url);
+        final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
+
         final java.util.concurrent.atomic.AtomicInteger navState =
             new java.util.concurrent.atomic.AtomicInteger(NAV_NO_TARGET);
         Runnable navigateTask = new Runnable() {
             @Override
             public void run() {
-                BrowserController.TabSession target = mHost.getTargetTab();
+                BrowserController.TabSession target = tabOverride != null ? tabOverride : mHost.getTargetTab();
                 navState.set(resolveNavigationTarget(target != null));
                 if (navState.get() == NAV_BOUND_TAB) {
                     performNavigation(target, targetUrl);
                 }
-                // NAV_NO_TARGET: deliberately do NOT touch mActiveTab. The agent's tab was
-                // closed; silently driving the page the user is reading would be a hijack.
             }
         };
 
@@ -1036,24 +1218,40 @@ public class WebAutomationDriver {
         if (!isMainLooper() && mMainHandler != null) {
             try {
                 long deadline = SystemClock.uptimeMillis() + Math.max(1200, waitSettleMs);
-                Thread.sleep(450);
+                Thread.sleep(350);
                 while (SystemClock.uptimeMillis() < deadline) {
-                    final AtomicReference<Boolean> loadingRef = new AtomicReference<Boolean>(false);
+                    final AtomicReference<Boolean> readyRef = new AtomicReference<Boolean>(false);
+                    final AtomicReference<Boolean> geckoRef = new AtomicReference<Boolean>(false);
                     final CountDownLatch stepLatch = new CountDownLatch(1);
                     mMainHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            BrowserController.TabSession t = mHost.getTargetTab();
-                            loadingRef.set(t != null && t.isLoading);
+                            BrowserController.TabSession t = tabOverride != null ? tabOverride : mHost.getTargetTab();
+                            if (t == null) {
+                                readyRef.set(true);
+                            } else if (t.usingGecko) {
+                                geckoRef.set(true);
+                                readyRef.set(!t.isLoading || t.geckoFirstPaintDone);
+                            } else {
+                                readyRef.set(!t.isLoading);
+                            }
                             stepLatch.countDown();
                         }
                     });
                     stepLatch.await(500, TimeUnit.MILLISECONDS);
-                    if (!loadingRef.get()) {
-                        Thread.sleep(300);
-                        break;
+                    if (readyRef.get()) {
+                        if (geckoRef.get()) {
+                            String rs = evaluateJsSync("(function(){try{return document.readyState||'';}catch(e){return '';}})()", 450);
+                            if ("interactive".equals(rs) || "complete".equals(rs)) {
+                                Thread.sleep(150);
+                                break;
+                            }
+                        } else {
+                            Thread.sleep(250);
+                            break;
+                        }
                     }
-                    Thread.sleep(250);
+                    Thread.sleep(200);
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Navigate settle-wait interrupted; continuing with current page state", e);
@@ -1061,6 +1259,17 @@ public class WebAutomationDriver {
         }
 
         mHost.emitLog("[NAV] Navigated -> " + targetUrl);
+        if (!includeSnapshot) {
+            JSONObject receipt = new JSONObject();
+            try {
+                BrowserController.TabSession cur = resolveTargetTab();
+                receipt.put("ok", true);
+                receipt.put("url", cur != null && cur.url != null ? cur.url : targetUrl);
+                receipt.put("title", cur != null && cur.title != null ? cur.title : "");
+                if (cur != null) receipt.put("tabId", cur.id);
+            } catch (Exception ignored) {}
+            return receipt;
+        }
         return observeSync(mHost.isSomEnabled(), true, false);
     }
 
@@ -1075,6 +1284,26 @@ public class WebAutomationDriver {
     }
 
     public JSONObject clickTargetSync(final JSONObject targetOpts, final boolean useNativeMotionEvent) {
+        final BrowserController.TabSession initialTab = resolveTargetTab();
+        final String rawRef = targetOpts != null ? targetOpts.optString("ref", "") : "";
+        final int crossFrameId = parseCrossFrameId(rawRef);
+        if (crossFrameId > 0 && initialTab != null && initialTab.usingGecko && mHost != null && mHost.getGeckoRuntime() != null) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("action", "click");
+                payload.put("ref", rawRef);
+                JSONObject res = mHost.getGeckoRuntime().actInCrossOriginFrameSync(
+                    initialTab.containerId, initialTab.url, isEffectiveTargetTabActive(), crossFrameId, payload, 3500L
+                );
+                mHost.emitLog("[CLICK-FRAME] [" + rawRef + "] -> " + (res.optBoolean("ok", false) ? "ok" : res.optString("error", "fail")));
+                return res;
+            } catch (Exception e) {
+                JSONObject err = new JSONObject();
+                try { err.put("ok", false); err.put("error", e.getMessage()); } catch (Exception ignored) {}
+                return err;
+            }
+        }
+
         ensureDesktopOverviewIfZoomedSync();
         ensureBridgeInjectedSync();
         try {
@@ -1088,6 +1317,7 @@ public class WebAutomationDriver {
 
             final double cssX = prep.optDouble("cssX", 0);
             final double cssY = prep.optDouble("cssY", 0);
+            final double prepVvWidth = prep.optDouble("vvWidth", 0);
             final String targetRef = prep.optString("ref", "target");
             final String label = prep.optString("label", "");
             final int revBefore = prep.optInt("revisionBefore", 0);
@@ -1097,53 +1327,64 @@ public class WebAutomationDriver {
             final boolean reResolved = prep.optBoolean("re_resolved", false);
             final String matchedBy = prep.optString("matchedBy", "ref");
             final JSONObject hit = prep.optJSONObject("hit") != null ? prep.optJSONObject("hit") : new JSONObject();
+            final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
 
-            boolean isForeground = mHost.isTargetTabActive();
+            boolean isForeground = isEffectiveTargetTabActive();
             if (useNativeMotionEvent && isForeground) {
                 final AtomicReference<Float> viewXRef = new AtomicReference<Float>(0f);
                 final AtomicReference<Float> viewYRef = new AtomicReference<Float>(0f);
                 final boolean[] dispatchedRef = new boolean[] { false };
+                final boolean[] isGeckoTapRef = new boolean[] { false };
+
+                Runnable tapTask = new Runnable() {
+                    @Override
+                    public void run() {
+                        BrowserController.TabSession activeTab = tabOverride != null ? tabOverride : mHost.getTargetTab();
+                        if (activeTab == null) return;
+                        if (activeTab.usingGecko) {
+                            View gv = mHost.getGeckoTouchView(activeTab);
+                            if (gv == null) return;
+                            isGeckoTapRef[0] = true;
+                            float scale = (prepVvWidth > 1.0 && gv.getWidth() > 0)
+                                ? (float) (gv.getWidth() / prepVvWidth)
+                                : getSafeWebViewScale(null);
+                            final float vx = (float) (cssX * scale);
+                            final float vy = (float) (cssY * scale);
+                            viewXRef.set(vx);
+                            viewYRef.set(vy);
+                            AgentOverlayView overlay = mHost.getOverlayView();
+                            if (overlay != null && isEffectiveTargetTabActive()) {
+                                overlay.showClickPulse(vx, vy, "[" + targetRef + "] " + label);
+                            }
+                            dispatchHardwareMotionTap(gv, vx, vy);
+                            dispatchedRef[0] = true;
+                        } else if (activeTab.webView != null) {
+                            WebView wv = activeTab.webView;
+                            float scale = getSafeWebViewScale(wv);
+                            final float vx = (float) (cssX * scale);
+                            final float vy = (float) (cssY * scale);
+                            viewXRef.set(vx);
+                            viewYRef.set(vy);
+
+                            AgentOverlayView overlay = mHost.getOverlayView();
+                            if (overlay != null && isEffectiveTargetTabActive()) {
+                                overlay.showClickPulse(vx, vy, "[" + targetRef + "] " + label);
+                            }
+                            dispatchHardwareMotionTap(wv, vx, vy);
+                            dispatchedRef[0] = true;
+                        }
+                    }
+                };
 
                 if (isMainLooper()) {
-                    BrowserController.TabSession activeTab = mHost.getTargetTab();
-                    if (activeTab != null && activeTab.webView != null) {
-                        WebView wv = activeTab.webView;
-                        float scale = getSafeWebViewScale(wv);
-                        final float vx = (float) (cssX * scale);
-                        final float vy = (float) (cssY * scale);
-                        viewXRef.set(vx);
-                        viewYRef.set(vy);
-
-                        AgentOverlayView overlay = mHost.getOverlayView();
-                        if (overlay != null && mHost.isTargetTabActive()) {
-                            overlay.showClickPulse(vx, vy, "[" + targetRef + "] " + label);
-                        }
-                        dispatchHardwareMotionTap(wv, vx, vy);
-                        dispatchedRef[0] = true;
-                    }
+                    tapTask.run();
                 } else {
                     final CountDownLatch tapLatch = new CountDownLatch(1);
                     mMainHandler.post(new Runnable() {
                         @Override
                         public void run() {
                             try {
-                                BrowserController.TabSession activeTab = mHost.getTargetTab();
-                                if (activeTab == null || activeTab.webView == null) {
-                                    return;
-                                }
-                                WebView wv = activeTab.webView;
-                                float scale = getSafeWebViewScale(wv);
-                                final float vx = (float) (cssX * scale);
-                                final float vy = (float) (cssY * scale);
-                                viewXRef.set(vx);
-                                viewYRef.set(vy);
-
-                                AgentOverlayView overlay = mHost.getOverlayView();
-                                if (overlay != null && mHost.isTargetTabActive()) {
-                                    overlay.showClickPulse(vx, vy, "[" + targetRef + "] " + label);
-                                }
-                                dispatchHardwareMotionTap(wv, vx, vy);
-                                dispatchedRef[0] = true;
+                                tapTask.run();
                             } catch (Throwable t) {
                                 Log.w(TAG, "Native motion tap failed on UI thread: " + t.getMessage());
                             } finally {
@@ -1178,7 +1419,7 @@ public class WebAutomationDriver {
                 boolean urlChanged = !urlBefore.isEmpty() && !urlBefore.equals(urlAfter);
                 boolean focusChanged = !activeBefore.equals(activeAfter);
                 boolean effectChanged = domChanged || urlChanged || focusChanged;
-                String strategy = "ANDROID_NATIVE_MOTION_EVENT";
+                String strategy = isGeckoTapRef[0] ? "GECKOVIEW_NATIVE_MOTION_EVENT" : "ANDROID_NATIVE_MOTION_EVENT";
 
                 mHost.emitLog("[CLICK] [" + targetRef + "] \"" + label + "\" @(" +
                     Math.round(viewXRef.get()) + "," + Math.round(viewYRef.get()) + ")" +
@@ -1248,13 +1489,14 @@ public class WebAutomationDriver {
     }
 
     public JSONObject clickCoordinateSync(final float viewX, final float viewY) {
-        final boolean isForeground = mHost.isTargetTabActive();
+        final boolean isForeground = isEffectiveTargetTabActive();
+        final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
         final float[] scaleRef = new float[] { getSafeWebViewScale(null) };
         final boolean[] hasTabRef = new boolean[] { false };
         final boolean[] isGeckoRef = new boolean[] { false };
         final boolean[] geckoTappedRef = new boolean[] { false };
         if (isMainLooper() || mMainHandler == null) {
-            BrowserController.TabSession targetTab = mHost.getTargetTab();
+            BrowserController.TabSession targetTab = tabOverride != null ? tabOverride : mHost.getTargetTab();
             if (targetTab != null && targetTab.usingGecko) {
                 hasTabRef[0] = true;
                 isGeckoRef[0] = true;
@@ -1284,7 +1526,7 @@ public class WebAutomationDriver {
                 @Override
                 public void run() {
                     try {
-                        BrowserController.TabSession targetTab = mHost.getTargetTab();
+                        BrowserController.TabSession targetTab = tabOverride != null ? tabOverride : mHost.getTargetTab();
                         if (targetTab != null && targetTab.usingGecko) {
                             hasTabRef[0] = true;
                             isGeckoRef[0] = true;
@@ -1399,7 +1641,222 @@ public class WebAutomationDriver {
         }, 40);
     }
 
+    public JSONObject dragCoordinateSync(
+        final float fromViewX,
+        final float fromViewY,
+        final float toViewX,
+        final float toViewY,
+        long durationMs
+    ) {
+        final long effDuration = Math.max(120L, Math.min(3000L, durationMs));
+        final boolean isForeground = isEffectiveTargetTabActive();
+        final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
+        if (!isForeground) {
+            JSONObject err = new JSONObject();
+            try {
+                err.put("ok", false);
+                err.put("error", "TAB_NOT_FOREGROUND");
+                err.put("message", "drag requires the target tab to be in the foreground");
+            } catch (Exception ignored) {}
+            return err;
+        }
+        if (isMainLooper() || mMainHandler == null) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", "MAIN_LOOPER_UNSUPPORTED"); } catch (Exception ignored) {}
+            return err;
+        }
+        final AtomicReference<View> targetViewRef = new AtomicReference<View>(null);
+        final CountDownLatch findLatch = new CountDownLatch(1);
+        mMainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    BrowserController.TabSession t = tabOverride != null ? tabOverride : mHost.getTargetTab();
+                    if (t != null) {
+                        targetViewRef.set(t.usingGecko ? mHost.getGeckoTouchView(t) : t.webView);
+                    }
+                } finally {
+                    findLatch.countDown();
+                }
+            }
+        });
+        try {
+            findLatch.await(1500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", "INTERRUPTED"); } catch (Exception ignored) {}
+            return err;
+        }
+        final View view = targetViewRef.get();
+        if (view == null) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", "NO_TARGET_TAB"); } catch (Exception ignored) {}
+            return err;
+        }
+
+        final int steps = Math.max(8, (int) (effDuration / 16L));
+        final long stepDelay = Math.max(10L, effDuration / steps);
+        final long downTime = SystemClock.uptimeMillis();
+        final CountDownLatch downLatch = new CountDownLatch(1);
+        mMainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    AgentOverlayView overlay = mHost.getOverlayView();
+                    if (overlay != null) {
+                        overlay.showClickPulse(fromViewX, fromViewY, "DRAG");
+                    }
+                    MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, fromViewX, fromViewY, 0);
+                    view.dispatchTouchEvent(down);
+                    down.recycle();
+                } finally {
+                    downLatch.countDown();
+                }
+            }
+        });
+        try {
+            downLatch.await(1000, TimeUnit.MILLISECONDS);
+            for (int i = 1; i <= steps; i++) {
+                final float progress = (float) i / (float) steps;
+                final float cx = fromViewX + (toViewX - fromViewX) * progress;
+                final float cy = fromViewY + (toViewY - fromViewY) * progress;
+                Thread.sleep(stepDelay);
+                final CountDownLatch moveLatch = new CountDownLatch(1);
+                mMainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            long now = SystemClock.uptimeMillis();
+                            MotionEvent move = MotionEvent.obtain(downTime, now, MotionEvent.ACTION_MOVE, cx, cy, 0);
+                            view.dispatchTouchEvent(move);
+                            move.recycle();
+                        } finally {
+                            moveLatch.countDown();
+                        }
+                    }
+                });
+                moveLatch.await(500, TimeUnit.MILLISECONDS);
+            }
+            final CountDownLatch upLatch = new CountDownLatch(1);
+            mMainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        long now = SystemClock.uptimeMillis();
+                        MotionEvent up = MotionEvent.obtain(downTime, now, MotionEvent.ACTION_UP, toViewX, toViewY, 0);
+                        view.dispatchTouchEvent(up);
+                        up.recycle();
+                    } finally {
+                        upLatch.countDown();
+                    }
+                }
+            });
+            upLatch.await(1000, TimeUnit.MILLISECONDS);
+            Thread.sleep(100);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        mHost.emitLog("[DRAG] (" + Math.round(fromViewX) + "," + Math.round(fromViewY) + ") -> ("
+            + Math.round(toViewX) + "," + Math.round(toViewY) + ") " + effDuration + "ms");
+        JSONObject res = new JSONObject();
+        try {
+            res.put("ok", true);
+            res.put("strategy", "ANDROID_NATIVE_DRAG");
+            res.put("fromViewX", Math.round(fromViewX));
+            res.put("fromViewY", Math.round(fromViewY));
+            res.put("toViewX", Math.round(toViewX));
+            res.put("toViewY", Math.round(toViewY));
+            res.put("duration_ms", effDuration);
+        } catch (Exception ignored) {}
+        return res;
+    }
+
+    public JSONObject pressKeySync(String key, String targetRef) {
+        final BrowserController.TabSession curTab = resolveTargetTab();
+        int crossFrameId = parseCrossFrameId(targetRef);
+        if (crossFrameId > 0 && curTab != null && curTab.usingGecko && mHost != null && mHost.getGeckoRuntime() != null) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("action", "press");
+                payload.put("ref", targetRef);
+                payload.put("key", key != null ? key : "Enter");
+                JSONObject res = mHost.getGeckoRuntime().actInCrossOriginFrameSync(
+                    curTab.containerId, curTab.url, isEffectiveTargetTabActive(), crossFrameId, payload, 3500L
+                );
+                mHost.emitLog("[PRESS-FRAME] " + key + " on [" + targetRef + "]");
+                return res;
+            } catch (Exception e) {
+                JSONObject err = new JSONObject();
+                try { err.put("ok", false); err.put("error", e.getMessage()); } catch (Exception ignored) {}
+                return err;
+            }
+        }
+        ensureBridgeInjectedSync();
+        try {
+            String expr = "(function(){ return JSON.stringify(window.__acidBridge.pressKey("
+                + JSONObject.quote(key != null ? key : "Enter") + ","
+                + (targetRef == null ? "null" : JSONObject.quote(targetRef)) + ")); })()";
+            String raw = evaluateJsSync(expr, 3500);
+            mHost.emitLog("[PRESS] " + (key != null ? key : "Enter"));
+            return new JSONObject(raw);
+        } catch (Exception e) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", e.getMessage()); } catch (Exception ignored) {}
+            return err;
+        }
+    }
+
+    public JSONObject readPageSync(String selector, int maxChars, boolean includeLinks) {
+        ensureBridgeInjectedSync();
+        try {
+            JSONObject opts = new JSONObject();
+            if (selector != null && !selector.trim().isEmpty()) {
+                opts.put("selector", selector.trim());
+            }
+            opts.put("maxChars", maxChars > 0 ? maxChars : 8000);
+            opts.put("includeLinks", includeLinks);
+            String expr = "(function(){ return JSON.stringify(window.__acidBridge.readPage(" + opts.toString() + ")); })()";
+            String raw = evaluateJsSync(expr, 4000);
+            JSONObject res = new JSONObject(raw);
+            BrowserController.TabSession cur = resolveTargetTab();
+            if (cur != null) {
+                res.put("tabId", cur.id);
+                res.put("containerId", cur.containerId);
+                res.put("engine", cur.usingGecko ? "gecko" : "webview");
+            }
+            return res;
+        } catch (Exception e) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", e.getMessage()); } catch (Exception ignored) {}
+            return err;
+        }
+    }
+
     public JSONObject fillSync(JSONObject targetOpts, String text, boolean clear, boolean submit) {
+        final BrowserController.TabSession curTab = resolveTargetTab();
+        final String rawRef = targetOpts != null ? targetOpts.optString("ref", "") : "";
+        final int crossFrameId = parseCrossFrameId(rawRef);
+        if (crossFrameId > 0 && curTab != null && curTab.usingGecko && mHost != null && mHost.getGeckoRuntime() != null) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("action", "fill");
+                payload.put("ref", rawRef);
+                payload.put("value", text != null ? text : "");
+                payload.put("clear", clear);
+                payload.put("submit", submit);
+                JSONObject res = mHost.getGeckoRuntime().actInCrossOriginFrameSync(
+                    curTab.containerId, curTab.url, isEffectiveTargetTabActive(), crossFrameId, payload, 4000L
+                );
+                String displayText = shouldMaskFillLog(targetOpts, res) ? "***" : text;
+                mHost.emitLog("[FILL-FRAME] [" + rawRef + "] -> \"" + displayText + "\"");
+                return res;
+            } catch (Exception e) {
+                JSONObject err = new JSONObject();
+                try { err.put("ok", false); err.put("error", e.getMessage()); } catch (Exception ignored) {}
+                return err;
+            }
+        }
         ensureBridgeInjectedSync();
         try {
             String expr = "(function(){ return JSON.stringify(window.__acidBridge.fill(" +
@@ -1474,6 +1931,25 @@ public class WebAutomationDriver {
     }
 
     public JSONObject selectOptionSync(String ref, String valueOrLabel) {
+        final BrowserController.TabSession curTab = resolveTargetTab();
+        final int crossFrameId = parseCrossFrameId(ref);
+        if (crossFrameId > 0 && curTab != null && curTab.usingGecko && mHost != null && mHost.getGeckoRuntime() != null) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("action", "select");
+                payload.put("ref", ref);
+                payload.put("value", valueOrLabel != null ? valueOrLabel : "");
+                JSONObject res = mHost.getGeckoRuntime().actInCrossOriginFrameSync(
+                    curTab.containerId, curTab.url, isEffectiveTargetTabActive(), crossFrameId, payload, 4000L
+                );
+                mHost.emitLog("[SELECT-FRAME] [" + ref + "] -> \"" + valueOrLabel + "\"");
+                return res;
+            } catch (Exception e) {
+                JSONObject err = new JSONObject();
+                try { err.put("ok", false); err.put("error", e.getMessage()); } catch (Exception ignored) {}
+                return err;
+            }
+        }
         ensureBridgeInjectedSync();
         try {
             String expr = "(function(){ return JSON.stringify(window.__acidBridge.selectOption(" +
@@ -1493,6 +1969,26 @@ public class WebAutomationDriver {
     }
 
     public JSONObject scrollSync(String direction, double amount, String targetRef) {
+        final BrowserController.TabSession curTab = resolveTargetTab();
+        final int crossFrameId = parseCrossFrameId(targetRef);
+        if (crossFrameId > 0 && curTab != null && curTab.usingGecko && mHost != null && mHost.getGeckoRuntime() != null) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("action", "scroll");
+                payload.put("ref", targetRef);
+                payload.put("direction", direction);
+                payload.put("amount", amount);
+                JSONObject res = mHost.getGeckoRuntime().actInCrossOriginFrameSync(
+                    curTab.containerId, curTab.url, isEffectiveTargetTabActive(), crossFrameId, payload, 3500L
+                );
+                mHost.emitLog("[SCROLL-FRAME] " + direction + " (" + amount + ")");
+                return res;
+            } catch (Exception e) {
+                JSONObject err = new JSONObject();
+                try { err.put("ok", false); err.put("error", e.getMessage()); } catch (Exception ignored) {}
+                return err;
+            }
+        }
         ensureBridgeInjectedSync();
         try {
             String expr = "(function(){ return JSON.stringify(window.__acidBridge.scroll(" +
@@ -1512,7 +2008,7 @@ public class WebAutomationDriver {
     }
 
     public boolean isTargetTabCongested() {
-        BrowserController.TabSession tab = mHost != null ? mHost.getTargetTab() : null;
+        BrowserController.TabSession tab = resolveTargetTab();
         return tab != null && mRenderGate.isTabCongested(tab.id);
     }
 
@@ -1543,8 +2039,8 @@ public class WebAutomationDriver {
         if (mHost == null || isMainLooper() || mMainHandler == null) {
             return;
         }
-        BrowserController.TabSession tab = mHost.getTargetTab();
-        if (tab == null || !tab.isDesktopMode || tab.webView == null || !DesktopViewportManager.isEligibleUrl(tab.url)) {
+        BrowserController.TabSession tab = resolveTargetTab();
+        if (tab == null || !tab.isDesktopMode || tab.usingGecko || tab.webView == null || !DesktopViewportManager.isEligibleUrl(tab.url)) {
             return;
         }
         if (mRenderGate.isTabCongested(tab.id)) {
@@ -1625,16 +2121,23 @@ public class WebAutomationDriver {
     ) {
         final int[] tabIdRef = new int[] { -1 };
         final int[] dimsRef = new int[] { 0, 0 };
-        final boolean[] desktopRef = new boolean[] { mHost != null && mHost.isTargetDesktopMode() };
+        final boolean[] desktopRef = new boolean[] { isEffectiveTargetDesktopMode() };
+        final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
 
         Runnable readTabMeta = new Runnable() {
             @Override
             public void run() {
-                BrowserController.TabSession tab = mHost != null ? mHost.getTargetTab() : null;
+                BrowserController.TabSession tab = tabOverride != null ? tabOverride : (mHost != null ? mHost.getTargetTab() : null);
                 if (tab != null) {
                     tabIdRef[0] = tab.id;
                     desktopRef[0] = tab.isDesktopMode;
-                    if (tab.webView != null) {
+                    if (tab.usingGecko) {
+                        View gv = mHost != null ? mHost.getGeckoTouchView(tab) : null;
+                        if (gv != null) {
+                            dimsRef[0] = gv.getWidth();
+                            dimsRef[1] = gv.getHeight();
+                        }
+                    } else if (tab.webView != null) {
                         dimsRef[0] = tab.webView.getWidth();
                         dimsRef[1] = tab.webView.getHeight();
                     }
@@ -1713,7 +2216,8 @@ public class WebAutomationDriver {
         final int jpegQuality,
         final boolean saveAsPng
     ) {
-        final BrowserController.TabSession initialTab = mHost != null ? mHost.getTargetTab() : null;
+        final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
+        final BrowserController.TabSession initialTab = tabOverride != null ? tabOverride : (mHost != null ? mHost.getTargetTab() : null);
         if (initialTab != null && initialTab.usingGecko) {
             if (isMainLooper() || mMainHandler == null) {
                 return ScreenshotCaptureHelper.CaptureResult.error(
@@ -1721,6 +2225,18 @@ public class WebAutomationDriver {
                     "GeckoView screenshot capture must run off the main looper."
                 );
             }
+            JSONObject geckoObsJson = null;
+            if (drawSomOnBitmap) {
+                JSONObject extraOpts = new JSONObject();
+                try {
+                    extraOpts.put("limit", 260);
+                    extraOpts.put("textLimit", 400);
+                } catch (Exception ignored) {}
+                geckoObsJson = observeSync(false, true, false, extraOpts);
+            } else {
+                geckoObsJson = readViewportMetaForScreenshotSync();
+            }
+            final JSONObject finalGeckoObs = geckoObsJson;
             final AtomicReference<ScreenshotCaptureHelper.CaptureResult> geckoResRef =
                 new AtomicReference<ScreenshotCaptureHelper.CaptureResult>(
                     ScreenshotCaptureHelper.CaptureResult.error("TIMEOUT", "Timed out waiting for GeckoView screenshot capture.")
@@ -1731,7 +2247,7 @@ public class WebAutomationDriver {
                 @Override
                 public void run() {
                     try {
-                        final BrowserController.TabSession targetTab = mHost != null ? mHost.getTargetTab() : null;
+                        final BrowserController.TabSession targetTab = tabOverride != null ? tabOverride : (mHost != null ? mHost.getTargetTab() : null);
                         if (targetTab == null || !targetTab.usingGecko) {
                             if (geckoFinished.compareAndSet(false, true)) {
                                 geckoResRef.set(ScreenshotCaptureHelper.CaptureResult.error("NO_TARGET_TAB", "Gecko tab unavailable."));
@@ -1768,6 +2284,8 @@ public class WebAutomationDriver {
                                             geckoView,
                                             targetTabId,
                                             targetDesktop,
+                                            finalGeckoObs,
+                                            drawSomOnBitmap,
                                             targetUrl,
                                             targetTitle,
                                             jpegQuality,
@@ -1834,7 +2352,7 @@ public class WebAutomationDriver {
 
         final ScreenshotCaptureHelper.CaptureResult result;
         if (isMainLooper() || mMainHandler == null) {
-            BrowserController.TabSession targetTab = mHost != null ? mHost.getTargetTab() : null;
+            BrowserController.TabSession targetTab = tabOverride != null ? tabOverride : (mHost != null ? mHost.getTargetTab() : null);
             if (targetTab == null || targetTab.webView == null) {
                 result = ScreenshotCaptureHelper.CaptureResult.error("NO_TARGET_TAB", "Target tab is unavailable.");
             } else {
@@ -1860,7 +2378,7 @@ public class WebAutomationDriver {
                 @Override
                 public void run() {
                     try {
-                        final BrowserController.TabSession targetTab = mHost != null ? mHost.getTargetTab() : null;
+                        final BrowserController.TabSession targetTab = tabOverride != null ? tabOverride : (mHost != null ? mHost.getTargetTab() : null);
                         if (targetTab == null || targetTab.webView == null) {
                             if (finished.compareAndSet(false, true)) {
                                 resRef.set(ScreenshotCaptureHelper.CaptureResult.error("NO_TARGET_TAB", "Target tab is unavailable."));
