@@ -1,0 +1,73 @@
+plugins {
+    id "com.android.application"
+}
+
+def releaseKeystorePath = System.getenv("KEYSTORE_PATH")
+def releaseKeystorePassword = System.getenv("KEYSTORE_PASSWORD")
+def releaseKeyAlias = System.getenv("KEY_ALIAS")
+def releaseKeyPassword = System.getenv("KEY_PASSWORD")
+def hasReleaseKeystore = releaseKeystorePath != null && !releaseKeystorePath.trim().isEmpty() &&
+        releaseKeystorePassword != null && !releaseKeystorePassword.isEmpty() &&
+        releaseKeyAlias != null && !releaseKeyAlias.trim().isEmpty()
+
+android {
+    namespace "com.ziro.veil.gecko"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.ziro.veil.gecko"
+        minSdk 26
+        targetSdk 35
+        versionCode 20001
+        versionName "0.2.0-alpha.1"
+
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile file(releaseKeystorePath)
+                storePassword releaseKeystorePassword
+                keyAlias releaseKeyAlias
+                keyPassword(releaseKeyPassword != null && !releaseKeyPassword.isEmpty()
+                        ? releaseKeyPassword
+                        : releaseKeystorePassword)
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests {
+            includeAndroidResources = false
+        }
+    }
+}
+
+dependencies {
+    implementation "org.mozilla.geckoview:geckoview-arm64-v8a:161.0.20261118180411"
+    implementation "androidx.appcompat:appcompat:1.7.0"
+    implementation "com.google.android.material:material:1.12.0"
+    implementation "androidx.recyclerview:recyclerview:1.3.2"
+
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.json:json:20240303"
+}

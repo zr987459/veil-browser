@@ -1,0 +1,105 @@
+name: Build & Sign Veil Gecko APK
+
+on:
+  push:
+    branches:
+      - "feat/geckoview-*"
+    tags:
+      - "v0.2.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-gecko-apk:
+    name: Test, Build & Sign Veil Gecko APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Validate built-in WebExtension JS syntax
+        run: |
+          node --check gecko-app/app/src/main/assets/extensions/veil-proxy-router/background.js
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Prepare signing keystore (release secret or debug fallback)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            KS_FILE="$RUNNER_TEMP/veil-release.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS_FILE"
+            chmod 600 "$KS_FILE"
+            echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "::notice::Using permanent release keystore from GitHub Secrets."
+          else
+            echo "SIGNING_MODE=debug" >> "$GITHUB_ENV"
+            echo "::warning::Release signing secrets not set; falling back to debug keystore."
+          fi
+
+      - name: Run JVM unit tests & build release APK
+        run: |
+          gradle -p gecko-app testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Verify APK package, label, and signature
+        run: |
+          mkdir -p build
+          ls -la gecko-app/app/build/outputs/apk/release/
+          cp gecko-app/app/build/outputs/apk/release/app-release.apk build/Veil-Gecko.apk
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          AAPT="$(command -v aapt || ls -1v "$SDK_ROOT"/build-tools/*/aapt | tail -n 1)"
+          APKSIGNER="$(command -v apksigner || ls -1v "$SDK_ROOT"/build-tools/*/apksigner | tail -n 1)"
+
+          echo "=== aapt dump badging ==="
+          BADGING="$("$AAPT" dump badging build/Veil-Gecko.apk)"
+          echo "$BADGING" | head -n 15
+
+          echo "$BADGING" | grep -q "package: name='com.ziro.veil.gecko'"
+          echo "$BADGING" | grep -q "application-label:'Veil Gecko'"
+
+          echo "=== apksigner verify ==="
+          "$APKSIGNER" verify --verbose --print-certs build/Veil-Gecko.apk
+          sha256sum build/Veil-Gecko.apk
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: veil-gecko-${{ env.SIGNING_MODE }}-apk
+          path: build/Veil-Gecko.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Pre-release on v0.2.* tag
+        if: startsWith(github.ref, 'refs/tags/v0.2.') && env.SIGNING_MODE == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/Veil-Gecko.apk
+          generate_release_notes: true
+          prerelease: true

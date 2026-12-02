@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="veil_primary">#0F766E</color>
+    <color name="veil_primary_dark">#115E59</color>
+    <color name="veil_accent">#10B981</color>
+    <color name="veil_surface">#FFFFFF</color>
+    <color name="veil_bg">#F6F8FA</color>
+    <color name="veil_border">#E5E7EB</color>
+    <color name="veil_text">#111827</color>
+    <color name="veil_text_muted">#6B7280</color>
+</resources>

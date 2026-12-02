@@ -1,0 +1,25 @@
+{
+  "manifest_version": 2,
+  "name": "Veil Proxy Router",
+  "version": "0.2.0",
+  "description": "Built-in per-container proxy router for Veil Gecko",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "veil-proxy-router@ziro.veil",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "proxy",
+    "tabs",
+    "cookies",
+    "webRequest",
+    "webRequestBlocking",
+    "nativeMessaging",
+    "geckoViewAddons",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  }
+}

@@ -1,9 +1,15 @@
 # Build outputs
 build/
+.gradle/
+gecko-app/.gradle/
+gecko-app/build/
+gecko-app/app/build/
 *.apk
 *.idsig
 *.dex
 *.class
+*.jks
+*.keystore
 
 # Sensitive: local credentials or cookie dumps must never be committed
 *_cookies.json
