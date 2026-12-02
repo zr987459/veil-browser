@@ -7895,12 +7895,12 @@ public final class TestRunner {
             // 3. Staging, locale resolution, compatibility grading & persistence
             VeilExtensionManager extMgr = new VeilExtensionManager(p3a6Dir);
             VeilExtensionManager.PreparedInstall prepFull = extMgr.prepareFromLocalArchive("demo.crx", crx3Bytes);
-            assertEquals("测试扩展", prepFull.extension.name, "__MSG_appName__ resolved via zh_CN");
-            assertEquals("中文描述", prepFull.extension.description, "__MSG_appDesc__ resolved via zh_CN");
-            assertEquals("1.4.2", prepFull.extension.version, "Manifest version parsed");
-            assertEquals(VeilExtensionManager.COMPAT_FULL, prepFull.extension.compatLevel, "Storage+tabs+content_scripts -> COMPAT_FULL");
+            assertEquals("测试扩展", prepFull.manifest.name, "__MSG_appName__ resolved via zh_CN");
+            assertEquals("中文描述", prepFull.manifest.description, "__MSG_appDesc__ resolved via zh_CN");
+            assertEquals("1.4.2", prepFull.manifest.version, "Manifest version parsed");
+            assertEquals(VeilExtensionManager.COMPAT_FULL, prepFull.compat.level, "Storage+tabs+content_scripts -> COMPAT_FULL");
 
-            VeilExtensionManager.VeilExtension installed = extMgr.commitPreparedInstall(prepFull);
+            VeilExtensionManager.ExtensionRecord installed = extMgr.commitPreparedInstall(prepFull);
             assertTrue(installed != null && installed.enabled && installed.allowInStealth, "Committed extension enabled & stealth-allowed");
             assertTrue(new File(extMgr.getExtensionDir(installed.id), "manifest.json").exists(), "manifest.json exists in committed dir");
 
@@ -7913,14 +7913,14 @@ public final class TestRunner {
                 + "}";
             byte[] nativeAltZip = buildTestExtensionZipBytes(blockedManifest, null, null, false);
             VeilExtensionManager.PreparedInstall prepAlt = extMgr.prepareFromLocalArchive("proxy.zip", nativeAltZip);
-            assertEquals(VeilExtensionManager.COMPAT_NATIVE_ALT, prepAlt.extension.compatLevel, "proxy/webRequestBlocking -> COMPAT_NATIVE_ALT");
-            assertTrue(prepAlt.extension.compatReason != null && !prepAlt.extension.compatReason.isEmpty(), "Compat reason populated");
+            assertEquals(VeilExtensionManager.COMPAT_NATIVE_ALT, prepAlt.compat.level, "proxy/webRequestBlocking -> COMPAT_NATIVE_ALT");
+            assertTrue(prepAlt.compat.summary != null && !prepAlt.compat.summary.isEmpty(), "Compat summary populated");
             extMgr.discardPreparedInstall(prepAlt);
 
             // Toggle & reload persistence
             extMgr.setAllowInStealth(installed.id, false);
             VeilExtensionManager extReload = new VeilExtensionManager(p3a6Dir);
-            VeilExtensionManager.VeilExtension reloaded = extReload.getExtension(installed.id);
+            VeilExtensionManager.ExtensionRecord reloaded = extReload.getExtension(installed.id);
             assertTrue(reloaded != null && !reloaded.allowInStealth, "allowInStealth=false persisted across reload");
 
             // 4. URL pattern matcher & stealth gating
@@ -7964,18 +7964,28 @@ public final class TestRunner {
             File usDir = new File(p3a6Dir, "us_ws");
             usDir.mkdirs();
             UserscriptManager usMgr = new UserscriptManager(usDir);
-            UserscriptMeta savedCustom = usMgr.saveScript(null, "// ==UserScript==\n// @name Custom Stealth\n// @match https://alpha.example/*\n// ==/UserScript==\nconsole.log(1);");
-            assertTrue(savedCustom != null && savedCustom.allowInStealth, "Newly created script defaults allowInStealth=true");
+            String installErr = usMgr.installUserscript(
+                "custom_stealth.user.js",
+                "// ==UserScript==\n// @name Custom Stealth\n// @match https://alpha.example/*\n// ==/UserScript==\nconsole.log(1);"
+            );
+            assertTrue(installErr == null, "installUserscript succeeded: " + installErr);
+            assertTrue(usMgr.isScriptAllowedInStealth("custom_stealth.user.js"), "Newly created script defaults allowInStealth=true");
             assertTrue(usMgr.shouldAttachBridgeForPage("https://alpha.example/page", true),
                 "Stealth bridge attaches when matching enabled allowInStealth=true script");
-            usMgr.setAllowInStealth(savedCustom.id, false);
+            usMgr.setScriptAllowInStealth("custom_stealth.user.js", false);
             assertTrue(!usMgr.shouldAttachBridgeForPage("https://alpha.example/page", true),
                 "Stealth bridge detached when matching script has allowInStealth=false");
             assertTrue(usMgr.shouldAttachBridgeForPage("https://alpha.example/page", false),
                 "Non-stealth bridge attaches regardless of allowInStealth");
 
             UserscriptManager usReload = new UserscriptManager(usDir);
-            UserscriptMeta reloadedMeta = usReload.getScriptById(savedCustom.id);
+            UserscriptMeta reloadedMeta = null;
+            for (UserscriptMeta m : usReload.getScripts()) {
+                if ("custom_stealth.user.js".equals(m.fileName)) {
+                    reloadedMeta = m;
+                    break;
+                }
+            }
             assertTrue(reloadedMeta != null && !reloadedMeta.allowInStealth, "Userscript allowInStealth persisted in userscripts_meta.json");
 
             // 6. Bilingual translations
