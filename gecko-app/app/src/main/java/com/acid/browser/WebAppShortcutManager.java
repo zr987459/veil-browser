@@ -86,7 +86,14 @@ public final class WebAppShortcutManager {
     };
 
     private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool();
-    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static volatile Handler sMainHandler;
+
+    private static Handler getMainHandler() {
+        if (sMainHandler == null) {
+            sMainHandler = new Handler(Looper.getMainLooper());
+        }
+        return sMainHandler;
+    }
 
     private WebAppShortcutManager() {}
 
@@ -391,7 +398,7 @@ public final class WebAppShortcutManager {
                 final String resolvedTheme = bestTheme;
                 final ManifestMeta resolvedManifest = manifest;
 
-                MAIN_HANDLER.post(new Runnable() {
+                getMainHandler().post(new Runnable() {
                     @Override
                     public void run() {
                         if (dialogDismissed.get() || activity.isFinishing()) return;
