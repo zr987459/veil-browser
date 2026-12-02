@@ -263,6 +263,11 @@ public final class TestRunner {
             @Override public void execute() throws Exception { testPhase3a5PrivacyPermissionsAndContainerHistory(); }
         });
 
+        // 42. Phase 3A.6: Dual-Store Chrome/Edge CRX Extension Engine, Runtime Matcher & Userscript Stealth Policy
+        run("42. Phase 3A.6: Dual-Store CRX2/CRX3 Parser, Zip-Slip Guard, Pattern Matcher & Userscript allowInStealth", new TestCase() {
+            @Override public void execute() throws Exception { testPhase3a6DualStoreExtensionsAndUserscripts(); }
+        });
+
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
         System.exit(sFailed > 0 ? 1 : 0);
     }
@@ -7723,6 +7728,268 @@ public final class TestRunner {
             }
         } finally {
             SkillStorageVault.deleteRecursiveSafe(p3a5Dir);
+        }
+    }
+
+    // =========================================================================
+    // 42. Phase 3A.6: Dual-Store CRX Extensions & Userscript Stealth Policy
+    // =========================================================================
+
+    private static byte[] intToLeBytes(int v) {
+        return new byte[] {
+            (byte) (v & 0xFF),
+            (byte) ((v >>> 8) & 0xFF),
+            (byte) ((v >>> 16) & 0xFF),
+            (byte) ((v >>> 24) & 0xFF)
+        };
+    }
+
+    private static byte[] buildTestExtensionZipBytes(String manifestJson,
+                                                      String zhMessagesJson,
+                                                      String enMessagesJson,
+                                                      boolean includeZipSlip) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        ZipOutputStream zos = new ZipOutputStream(baos);
+        try {
+            zos.putNextEntry(new ZipEntry("manifest.json"));
+            zos.write(manifestJson.getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+
+            if (zhMessagesJson != null) {
+                zos.putNextEntry(new ZipEntry("_locales/zh_CN/messages.json"));
+                zos.write(zhMessagesJson.getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
+            if (enMessagesJson != null) {
+                zos.putNextEntry(new ZipEntry("_locales/en/messages.json"));
+                zos.write(enMessagesJson.getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
+
+            zos.putNextEntry(new ZipEntry("content.js"));
+            zos.write("console.log('veil-ext-test');".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+
+            zos.putNextEntry(new ZipEntry("style.css"));
+            zos.write("body { outline: none; }".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+
+            zos.putNextEntry(new ZipEntry("popup.html"));
+            zos.write("<!doctype html><html><body>Popup</body></html>".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+
+            if (includeZipSlip) {
+                zos.putNextEntry(new ZipEntry("../../evil_escape.txt"));
+                zos.write("pwned".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
+        } finally {
+            zos.close();
+        }
+        return baos.toByteArray();
+    }
+
+    private static byte[] wrapAsCrx3(byte[] zipBytes, int headerLen) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write("Cr24".getBytes(StandardCharsets.US_ASCII));
+        out.write(intToLeBytes(3));
+        out.write(intToLeBytes(headerLen));
+        out.write(new byte[headerLen]);
+        out.write(zipBytes);
+        return out.toByteArray();
+    }
+
+    private static byte[] wrapAsCrx2(byte[] zipBytes, int pubLen, int sigLen) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write("Cr24".getBytes(StandardCharsets.US_ASCII));
+        out.write(intToLeBytes(2));
+        out.write(intToLeBytes(pubLen));
+        out.write(intToLeBytes(sigLen));
+        out.write(new byte[pubLen + sigLen]);
+        out.write(zipBytes);
+        return out.toByteArray();
+    }
+
+    private static void testPhase3a6DualStoreExtensionsAndUserscripts() throws Exception {
+        // 1. Store URL & bare ID parsing
+        VeilExtensionManager.ParsedStoreRef refChromeNew = VeilExtensionManager.parseStoreInput(
+            "https://chromewebstore.google.com/detail/immersive-translate/bpoadfkcbjbfhfodiogcnhhhpibjhbnh?hl=zh-CN"
+        );
+        assertTrue(refChromeNew != null, "Parse new Chrome Web Store URL");
+        assertEquals(VeilExtensionManager.STORE_CHROME, refChromeNew.store, "Chrome new store type");
+        assertEquals("bpoadfkcbjbfhfodiogcnhhhpibjhbnh", refChromeNew.extensionId, "Chrome new ext ID");
+
+        VeilExtensionManager.ParsedStoreRef refChromeLegacy = VeilExtensionManager.parseStoreInput(
+            "https://chrome.google.com/webstore/detail/ublock-origin/cjpalhdlnbpafiamejdnhcphjbkeiagm"
+        );
+        assertTrue(refChromeLegacy != null, "Parse legacy Chrome Web Store URL");
+        assertEquals(VeilExtensionManager.STORE_CHROME, refChromeLegacy.store, "Chrome legacy store type");
+        assertEquals("cjpalhdlnbpafiamejdnhcphjbkeiagm", refChromeLegacy.extensionId, "Chrome legacy ext ID");
+
+        VeilExtensionManager.ParsedStoreRef refEdge = VeilExtensionManager.parseStoreInput(
+            "https://microsoftedge.microsoft.com/addons/detail/immersive-translate/amkbmndfnliijdhojkpoglbnaaahippg"
+        );
+        assertTrue(refEdge != null, "Parse Edge Add-ons URL");
+        assertEquals(VeilExtensionManager.STORE_EDGE, refEdge.store, "Edge store type");
+        assertEquals("amkbmndfnliijdhojkpoglbnaaahippg", refEdge.extensionId, "Edge ext ID");
+
+        VeilExtensionManager.ParsedStoreRef refBare = VeilExtensionManager.parseStoreInput(
+            "abcdefghijklmnopabcdefghijklmnop"
+        );
+        assertTrue(refBare != null, "Parse bare 32-char extension ID");
+        assertEquals(VeilExtensionManager.STORE_CHROME, refBare.store, "Bare ID defaults to Chrome store");
+
+        assertTrue(VeilExtensionManager.parseStoreInput("https://example.com/not-a-store") == null,
+            "Non-store URL returns null");
+        assertTrue(VeilExtensionManager.buildCrxDownloadUrl(VeilExtensionManager.STORE_CHROME, "bpoadfkcbjbfhfodiogcnhhhpibjhbnh")
+            .contains("clients2.google.com/service/update2/crx"), "Chrome CRX download URL");
+        assertTrue(VeilExtensionManager.buildCrxDownloadUrl(VeilExtensionManager.STORE_EDGE, "amkbmndfnliijdhojkpoglbnaaahippg")
+            .contains("edge.microsoft.com/extensionwebstorebase/v1/crx"), "Edge CRX download URL");
+
+        // 2. CRX3 / CRX2 extraction & Zip-Slip guard
+        String mv3Manifest = "{\n"
+            + "  \"manifest_version\": 3,\n"
+            + "  \"name\": \"__MSG_appName__\",\n"
+            + "  \"description\": \"__MSG_appDesc__\",\n"
+            + "  \"version\": \"1.4.2\",\n"
+            + "  \"default_locale\": \"en\",\n"
+            + "  \"permissions\": [\"storage\", \"tabs\"],\n"
+            + "  \"action\": { \"default_popup\": \"popup.html\" },\n"
+            + "  \"content_scripts\": [\n"
+            + "    {\n"
+            + "      \"matches\": [\"*://*.github.com/*\", \"https://example.org/*\"],\n"
+            + "      \"exclude_matches\": [\"https://gist.github.com/blocked*\"],\n"
+            + "      \"js\": [\"content.js\"],\n"
+            + "      \"css\": [\"style.css\"],\n"
+            + "      \"run_at\": \"document_start\"\n"
+            + "    }\n"
+            + "  ]\n"
+            + "}";
+        String zhMsgs = "{\"appName\":{\"message\":\"测试扩展\"},\"appDesc\":{\"message\":\"中文描述\"}}";
+        String enMsgs = "{\"appName\":{\"message\":\"Test Ext\"},\"appDesc\":{\"message\":\"English Desc\"}}";
+
+        byte[] cleanZip = buildTestExtensionZipBytes(mv3Manifest, zhMsgs, enMsgs, false);
+        byte[] crx3Bytes = wrapAsCrx3(cleanZip, 64);
+        byte[] crx2Bytes = wrapAsCrx2(cleanZip, 32, 48);
+
+        byte[] extractedFromCrx3 = VeilExtensionManager.extractZipPayloadFromCrx(crx3Bytes);
+        byte[] extractedFromCrx2 = VeilExtensionManager.extractZipPayloadFromCrx(crx2Bytes);
+        assertEquals(cleanZip.length, extractedFromCrx3.length, "CRX3 stripped exact ZIP payload");
+        assertEquals(cleanZip.length, extractedFromCrx2.length, "CRX2 stripped exact ZIP payload");
+        assertTrue(extractedFromCrx3[0] == 'P' && extractedFromCrx3[1] == 'K', "CRX3 starts with PK");
+
+        File p3a6Dir = File.createTempFile("acid_p3a6_", "_dir");
+        p3a6Dir.delete();
+        p3a6Dir.mkdirs();
+        try {
+            File slipDest = new File(p3a6Dir, "slip_test");
+            byte[] evilZip = buildTestExtensionZipBytes(mv3Manifest, null, enMsgs, true);
+            boolean caughtZipSlip = false;
+            try {
+                VeilExtensionManager.unpackZipSafely(evilZip, slipDest);
+            } catch (SecurityException se) {
+                caughtZipSlip = true;
+            }
+            assertTrue(caughtZipSlip, "Zip-Slip traversal entry must throw SecurityException");
+
+            // 3. Staging, locale resolution, compatibility grading & persistence
+            VeilExtensionManager extMgr = new VeilExtensionManager(p3a6Dir);
+            VeilExtensionManager.PreparedInstall prepFull = extMgr.prepareFromLocalArchive("demo.crx", crx3Bytes);
+            assertEquals("测试扩展", prepFull.extension.name, "__MSG_appName__ resolved via zh_CN");
+            assertEquals("中文描述", prepFull.extension.description, "__MSG_appDesc__ resolved via zh_CN");
+            assertEquals("1.4.2", prepFull.extension.version, "Manifest version parsed");
+            assertEquals(VeilExtensionManager.COMPAT_FULL, prepFull.extension.compatLevel, "Storage+tabs+content_scripts -> COMPAT_FULL");
+
+            VeilExtensionManager.VeilExtension installed = extMgr.commitPreparedInstall(prepFull);
+            assertTrue(installed != null && installed.enabled && installed.allowInStealth, "Committed extension enabled & stealth-allowed");
+            assertTrue(new File(extMgr.getExtensionDir(installed.id), "manifest.json").exists(), "manifest.json exists in committed dir");
+
+            // Native alt compatibility grading for webRequestBlocking + proxy
+            String blockedManifest = "{\n"
+                + "  \"manifest_version\": 2,\n"
+                + "  \"name\": \"Proxy Switcher\",\n"
+                + "  \"version\": \"2.0.0\",\n"
+                + "  \"permissions\": [\"proxy\", \"webRequestBlocking\"]\n"
+                + "}";
+            byte[] nativeAltZip = buildTestExtensionZipBytes(blockedManifest, null, null, false);
+            VeilExtensionManager.PreparedInstall prepAlt = extMgr.prepareFromLocalArchive("proxy.zip", nativeAltZip);
+            assertEquals(VeilExtensionManager.COMPAT_NATIVE_ALT, prepAlt.extension.compatLevel, "proxy/webRequestBlocking -> COMPAT_NATIVE_ALT");
+            assertTrue(prepAlt.extension.compatReason != null && !prepAlt.extension.compatReason.isEmpty(), "Compat reason populated");
+            extMgr.discardPreparedInstall(prepAlt);
+
+            // Toggle & reload persistence
+            extMgr.setAllowInStealth(installed.id, false);
+            VeilExtensionManager extReload = new VeilExtensionManager(p3a6Dir);
+            VeilExtensionManager.VeilExtension reloaded = extReload.getExtension(installed.id);
+            assertTrue(reloaded != null && !reloaded.allowInStealth, "allowInStealth=false persisted across reload");
+
+            // 4. URL pattern matcher & stealth gating
+            assertTrue(VeilExtensionRuntime.matchesPattern("<all_urls>", "https://news.ycombinator.com/"),
+                "<all_urls> matches https");
+            assertTrue(!VeilExtensionRuntime.matchesPattern("<all_urls>", "acid://home"),
+                "<all_urls> excludes internal acid://");
+            assertTrue(VeilExtensionRuntime.matchesPattern("*://*.github.com/*", "https://gist.github.com/user"),
+                "Subdomain wildcard matches gist.github.com");
+            assertTrue(VeilExtensionRuntime.matchesPattern("*://*.github.com/*", "https://github.com/user"),
+                "Subdomain wildcard matches apex github.com");
+            assertTrue(!VeilExtensionRuntime.matchesPattern("*://*.github.com/*", "https://notgithub.com/user"),
+                "Subdomain wildcard rejects notgithub.com");
+
+            VeilExtensionManager.ContentScriptRule cs = reloaded.contentScripts.get(0);
+            assertTrue(VeilExtensionRuntime.matchesContentScript(cs, "https://github.com/test"),
+                "Content script matches github.com");
+            assertTrue(!VeilExtensionRuntime.matchesContentScript(cs, "https://gist.github.com/blocked/123"),
+                "exclude_matches overrides matches");
+
+            // Uninstall deletes files & metadata
+            assertTrue(extReload.uninstallExtension(installed.id), "Uninstall returns true");
+            assertTrue(extReload.getExtension(installed.id) == null, "Uninstalled extension removed from registry");
+
+            // 5. Userscript allowInStealth & @acid-stealth metadata persistence
+            String stealthScript = "// ==UserScript==\n"
+                + "// @name         Stealth Helper\n"
+                + "// @version      1.0.0\n"
+                + "// @match        https://example.org/*\n"
+                + "// @acid-stealth true\n"
+                + "// ==/UserScript==\n"
+                + "console.log('hi');\n";
+            UserscriptMeta parsedMeta = UserscriptMeta.parse("stealth_helper.user.js", stealthScript);
+            assertTrue(parsedMeta.allowInStealth, "@acid-stealth true parsed");
+
+            assertTrue(!UserscriptManager.defaultAllowInStealthForFile("anti_app_hijack.user.js"),
+                "anti_app_hijack defaults allowInStealth=false");
+            assertTrue(UserscriptManager.defaultAllowInStealthForFile("custom_user.user.js"),
+                "User scripts default allowInStealth=true");
+
+            File usDir = new File(p3a6Dir, "us_ws");
+            usDir.mkdirs();
+            UserscriptManager usMgr = new UserscriptManager(usDir);
+            UserscriptMeta savedCustom = usMgr.saveScript(null, "// ==UserScript==\n// @name Custom Stealth\n// @match https://alpha.example/*\n// ==/UserScript==\nconsole.log(1);");
+            assertTrue(savedCustom != null && savedCustom.allowInStealth, "Newly created script defaults allowInStealth=true");
+            assertTrue(usMgr.shouldAttachBridgeForPage("https://alpha.example/page", true),
+                "Stealth bridge attaches when matching enabled allowInStealth=true script");
+            usMgr.setAllowInStealth(savedCustom.id, false);
+            assertTrue(!usMgr.shouldAttachBridgeForPage("https://alpha.example/page", true),
+                "Stealth bridge detached when matching script has allowInStealth=false");
+            assertTrue(usMgr.shouldAttachBridgeForPage("https://alpha.example/page", false),
+                "Non-stealth bridge attaches regardless of allowInStealth");
+
+            UserscriptManager usReload = new UserscriptManager(usDir);
+            UserscriptMeta reloadedMeta = usReload.getScriptById(savedCustom.id);
+            assertTrue(reloadedMeta != null && !reloadedMeta.allowInStealth, "Userscript allowInStealth persisted in userscripts_meta.json");
+
+            // 6. Bilingual translations
+            boolean prevEn = AcidLocale.isEn();
+            try {
+                AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+                assertEquals("Extensions", AcidLocale.tr("扩展应用"), "EN extensions menu");
+                assertEquals("Extension Stores", AcidLocale.tr("扩展商店"), "EN extension stores");
+                assertEquals("Stealth", AcidLocale.tr("允许隐身"), "EN userscript stealth chip");
+            } finally {
+                AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
+            }
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(p3a6Dir);
         }
     }
 }

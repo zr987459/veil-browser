@@ -89,6 +89,11 @@ public class AcidIcons {
     public static final int ICON_HEARTBEAT = 56;      // pulse / keep-alive heartbeat
     public static final int ICON_PROXY_SUB = 57;      // proxy subscription / network node route
     public static final int ICON_PRIVACY = 58;        // padlock / site privacy & permissions center
+    public static final int ICON_EXTENSION = 59;      // puzzle piece (extensions hub)
+    public static final int ICON_DEVTOOLS = 60;       // code brackets </> (DevTools)
+    public static final int ICON_CHROME_STORE = 61;   // Chrome Web Store vector ring
+    public static final int ICON_EDGE_STORE = 62;     // Edge Add-ons Store wave orb
+    public static final int ICON_STORE = 63;          // storefront / market bag
 
     /**
      * Parses a subset of SVG path data ("M x y L x y H x V y C x1 y1 x2 y2 x y Z")
@@ -674,6 +679,46 @@ public class AcidIcons {
                 p.addPath(parseSvgPath("M 8.5 10.5 V 7.5 C 8.5 5.2 10.0 3.8 12.0 3.8 C 14.0 3.8 15.5 5.2 15.5 7.5 V 10.5"));
                 p.addCircle(12f, 14.8f, 1.3f, Path.Direction.CW);
                 p.addPath(parseSvgPath("M 12 16.1 V 17.8"));
+                break;
+
+            case ICON_EXTENSION:
+                // Classic jigsaw puzzle piece (extensions)
+                p.addPath(parseSvgPath(
+                    "M 4.5 7.5 H 9.2 C 9.2 5.9 10.4 4.7 12.0 4.7 C 13.6 4.7 14.8 5.9 14.8 7.5 H 19.5 " +
+                    "V 11.4 C 21.0 11.4 22.0 12.5 22.0 14.0 C 22.0 15.5 21.0 16.6 19.5 16.6 V 20.5 " +
+                    "H 14.6 C 14.6 19.0 13.5 18.0 12.0 18.0 C 10.5 18.0 9.4 19.0 9.4 20.5 H 4.5 " +
+                    "V 16.4 C 6.0 16.4 7.0 15.3 7.0 13.9 C 7.0 12.5 6.0 11.4 4.5 11.4 Z"
+                ));
+                break;
+
+            case ICON_DEVTOOLS:
+                // Code angle brackets </>
+                p.addPath(parseSvgPath("M 8.5 7.5 L 3.5 12 L 8.5 16.5"));
+                p.addPath(parseSvgPath("M 15.5 7.5 L 20.5 12 L 15.5 16.5"));
+                p.addPath(parseSvgPath("M 13.5 5.5 L 10.5 18.5"));
+                break;
+
+            case ICON_CHROME_STORE:
+                // Outer ring + center lens + three tangential spokes (Chrome emblem)
+                p.addCircle(12f, 12f, 9.2f, Path.Direction.CW);
+                p.addCircle(12f, 12f, 3.6f, Path.Direction.CW);
+                p.addPath(parseSvgPath("M 12 8.4 H 20.4 M 8.9 13.8 L 4.7 6.5 M 15.1 13.8 L 10.9 21.1"));
+                break;
+
+            case ICON_EDGE_STORE:
+                // Swirl / wave globe (Edge Add-ons emblem)
+                p.addCircle(12f, 12f, 9.2f, Path.Direction.CW);
+                p.addPath(parseSvgPath(
+                    "M 4.2 13.2 C 5.8 8.8 11.5 7.6 16.4 9.8 C 18.6 10.8 19.8 12.8 18.8 14.6 " +
+                    "C 17.6 16.8 13.8 17.0 11.4 15.2 C 9.8 14.0 10.2 11.4 12.4 11.0"
+                ));
+                break;
+
+            case ICON_STORE:
+                // Storefront / extension market bag
+                p.addRoundRect(new RectF(4.5f, 8.5f, 19.5f, 20.5f), 2.5f, 2.5f, Path.Direction.CW);
+                p.addPath(parseSvgPath("M 8.5 8.5 V 7.0 C 8.5 4.8 10.1 3.5 12.0 3.5 C 13.9 3.5 15.5 4.8 15.5 7.0 V 8.5"));
+                p.addPath(parseSvgPath("M 9.2 14.2 L 11.2 16.2 L 15.2 12.2"));
                 break;
 
 

@@ -63,6 +63,14 @@
 
 ---
 
+## Phase 3A.6：Chrome/Edge 双商店扩展中心 + 轻量 CRX 运行时 + 油猴脚本增强（当前阶段）
+- [x] Chrome / Edge 双商店 CRX 解析与安全安装引擎（`VeilExtensionManager`）：支持商店详情页/裸 ID 解析、经当前容器 `VeilProxyManager` 代理拉取或本地 `.crx`/`.zip` 导入、CRX2/CRX3 头剥离、Zip-Slip/文件数/解压容量三重防线、MV2/MV3 `manifest.json` + `_locales`（`__MSG_*__`）解析、三级兼容性评级与 `veil_extensions.json` 持久化
+- [x] 轻量 WebView 扩展运行时与独立 Popup（`VeilExtensionRuntime` + `VeilExtensionPopupDialog`）：支持 `<all_urls>` / 通配符 / `exclude_matches` 注入 CSS/JS、`chrome.*`/`browser.*` API 垫片（`runtime`/`storage`/`i18n`/`tabs`/容器隔离 `cookies`）及 `https://veil-ext.local/<extId>/...` 本地拦截弹窗
+- [x] 统一扩展应用中心、零 CDN DevTools 与商店自动探测横幅（`VeilExtensionsHubSheet` + `VeilDevToolsJs` + `BrowserMenuSheet` + `BrowserActivity`）：收纳已安装扩展、当前页油猴脚本/命令、8 项快捷工具（含零外部 CDN 本地 DevTools 与页内查找）与 4 大商店；访问 Chrome/Edge 商店详情页自动弹出底部一键安装横幅
+- [x] 油猴脚本全面升级（`UserscriptMeta` + `UserscriptManager` + `UserscriptHttpHandler` + `UserscriptSheet`）：`userscripts_meta.json` 持久化 `allowInStealth` 实现隐身模式按脚本精确放行、`GM_xmlhttpRequest` 自动经容器代理端口并读写隔离容器 Cookie、支持新建脚本模板编辑/URL 安装/脚本市场/一键检查更新及 `TestRunner` 第 42 项回归验证
+
+---
+
 ## Phase 3B：多进程 / 更新源切换（后续规划）
 - [ ] 多容器并发与跨容器多进程/独立 `DataDirectorySuffix` 进一步隔离探索
 - [ ] `AboutSheet` / `AppUpdateChecker` 切换至 `zr987459/veil-browser` Releases 源

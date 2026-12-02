@@ -3,11 +3,15 @@ package com.acid.browser;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Typeface;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -16,15 +20,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Userscript Management Sheet & Installer Coordinator built on {@link AcidBottomSheetView}'s
- * sub-page stack, {@link AcidWidgets}, {@link AcidContextMenu}, and {@link AcidDialogs}.
+ * Full-Power Userscript Management Sheet &amp; Installer Coordinator.
  *
- * <p>Improvements:
+ * <p>Features:
  * <ul>
- *   <li>Toggling a script switch updates the row in-place without tearing down the list mid-animation.</li>
- *   <li>Script Detail is promoted from a cramped 3-button dialog to a proper Level-2 {@link SheetPage}
- *       with a pinned footer toolbar.</li>
- *   <li>Remote {@code .user.js} downloads use {@link AcidAsync} and {@link AcidHttp}.</li>
+ *   <li>Top action bar: New Script (template editor), URL Install, Script Markets (Greasy Fork / ScriptCat / OpenUserJS), Check All Updates;</li>
+ *   <li>Per-script {@code allowInStealth} toggle chip so custom userscripts run cleanly in stealth containers while keeping default anti-hijack scripts isolated;</li>
+ *   <li>Quick Edit / Run / Menu Command / Delete actions directly on script cards;</li>
+ *   <li>Large monospace source editor and {@code .user.js} install confirmation preview dialog.</li>
  * </ul>
  */
 public class UserscriptSheet extends AcidBottomSheetView {
@@ -32,9 +35,9 @@ public class UserscriptSheet extends AcidBottomSheetView {
     public interface OnScriptActionListener {
         void onRunScript(UserscriptMeta meta);
         void onScriptsChanged();
-        /** Lists commands scripts registered on the current page; null callback result = none. */
         void onQueryCommands(UserscriptManager.MenuCommandsCallback cb);
         void onRunCommand(UserscriptManager.MenuCommand cmd);
+        void onOpenMarketUrl(String url);
     }
 
     private final UserscriptManager mManager;
@@ -81,7 +84,44 @@ public class UserscriptSheet extends AcidBottomSheetView {
                 if (mManager == null) return;
                 mManager.invalidateCache();
 
-                Context ctx = getContext();
+                final Context ctx = getContext();
+                final boolean en = AcidLocale.isEn();
+
+                // Pinned top 4-action quick bar
+                HorizontalScrollView actionScroll = new HorizontalScrollView(ctx);
+                actionScroll.setHorizontalScrollBarEnabled(false);
+                LinearLayout actionRow = new LinearLayout(ctx);
+                actionRow.setOrientation(LinearLayout.HORIZONTAL);
+                actionRow.setPadding(0, AcidTheme.dp(ctx, 2), 0, AcidTheme.dp(ctx, 6));
+
+                actionRow.addView(buildActionChip(ctx, en ? "＋ New Script" : "＋ 新建脚本", true, new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showCreateScriptEditor();
+                    }
+                }));
+                actionRow.addView(buildActionChip(ctx, en ? "🔗 URL Install" : "🔗 URL 安装", false, new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showImportDialog();
+                    }
+                }));
+                actionRow.addView(buildActionChip(ctx, en ? "🛒 Markets" : "🛒 脚本市场", false, new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showScriptMarketDialog();
+                    }
+                }));
+                actionRow.addView(buildActionChip(ctx, en ? "↻ Check Updates" : "↻ 全部检查更新", false, new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        checkAllUpdates();
+                    }
+                }));
+
+                actionScroll.addView(actionRow);
+                pinned.addView(actionScroll);
+
                 final LinearLayout commandBox = new LinearLayout(ctx);
                 commandBox.setOrientation(LinearLayout.VERTICAL);
                 container.addView(commandBox);
@@ -97,15 +137,38 @@ public class UserscriptSheet extends AcidBottomSheetView {
 
                 container.addView(AcidWidgets.sectionHeader(ctx, mIsDarkMode, "已安装脚本 (" + scripts.size() + ")"));
                 for (int i = 0; i < scripts.size(); i++) {
-                    container.addView(buildScriptRow(ctx, scripts.get(i)));
+                    container.addView(buildScriptCard(ctx, scripts.get(i)));
                 }
             }
-        }).withAction(AcidIcons.ICON_PLUS, "导入脚本", new OnClickListener() {
+        }).withAction(AcidIcons.ICON_PLUS, "新建脚本", new OnClickListener() {
             @Override
             public void onClick(View v) {
-                showImportDialog();
+                showCreateScriptEditor();
             }
         });
+    }
+
+    private View buildActionChip(Context ctx, String text, boolean accentStyle, OnClickListener listener) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        int accent = AcidTheme.accent(mIsDarkMode);
+        tv.setTextColor(accentStyle ? 0xFFFFFFFF : AcidTheme.text(mIsDarkMode));
+        tv.setPadding(AcidTheme.dp(ctx, 11), AcidTheme.dp(ctx, 7), AcidTheme.dp(ctx, 11), AcidTheme.dp(ctx, 7));
+        int fill = accentStyle ? accent : AcidTheme.menuItemBg(mIsDarkMode);
+        int pressed = accentStyle ? AcidTheme.softTint(accent, 210) : AcidTheme.rowPressed(mIsDarkMode);
+        int stroke = accentStyle ? accent : AcidTheme.border(mIsDarkMode);
+        tv.setBackground(AcidTheme.interactiveBg(ctx, fill, pressed, stroke, AcidTheme.RADIUS_PILL));
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        tv.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.rightMargin = AcidTheme.dp(ctx, 8);
+        tv.setLayoutParams(lp);
+        return tv;
     }
 
     /** Fills {@code box} with the commands scripts registered on the page behind this sheet. */
@@ -139,32 +202,57 @@ public class UserscriptSheet extends AcidBottomSheetView {
 
     private static String formatScriptSubtitle(UserscriptMeta meta) {
         StringBuilder sb = new StringBuilder();
-        if (!meta.enabled) sb.append("已停用 · ");
-        sb.append(meta.describeScope());
+        if (!meta.enabled) sb.append(AcidLocale.isEn() ? "Disabled · " : "已停用 · ");
+        sb.append(AcidLocale.tr(meta.describeScope()));
         if (!TextUtils.isEmpty(meta.version)) sb.append(" · v").append(meta.version);
         sb.append(" · ").append(meta.runAt);
         return sb.toString();
     }
 
-    private View buildScriptRow(final Context ctx, final UserscriptMeta meta) {
+    private View buildScriptCard(final Context ctx, final UserscriptMeta meta) {
+        final boolean en = AcidLocale.isEn();
+        final LinearLayout card = AcidWidgets.contentCard(ctx, mIsDarkMode);
+        card.setAlpha(meta.enabled ? 1f : 0.78f);
+
+        // Top row: icon + title/subtitle + switch
+        LinearLayout top = new LinearLayout(ctx);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        final AcidIcons.SvgIconView iconView = new AcidIcons.SvgIconView(
+            ctx, AcidIcons.ICON_FILE,
+            meta.enabled ? AcidTheme.accent(mIsDarkMode) : AcidTheme.iconDisabled(mIsDarkMode),
+            20
+        );
+        top.addView(iconView);
+
+        LinearLayout textCol = new LinearLayout(ctx);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tLp.leftMargin = AcidTheme.dp(ctx, 10);
+        tLp.rightMargin = AcidTheme.dp(ctx, 8);
+        top.addView(textCol, tLp);
+
+        final TextView tvTitle = new TextView(ctx);
+        tvTitle.setText(meta.name + (!TextUtils.isEmpty(meta.version) ? " v" + meta.version : ""));
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+        tvTitle.setTypeface(meta.enabled ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        tvTitle.setTextColor(meta.enabled ? AcidTheme.text(mIsDarkMode) : AcidTheme.muted(mIsDarkMode));
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(tvTitle);
+
+        final TextView tvSub = new TextView(ctx);
+        tvSub.setText(formatScriptSubtitle(meta));
+        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+        tvSub.setTextColor(AcidTheme.muted(mIsDarkMode));
+        tvSub.setMaxLines(2);
+        tvSub.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(tvSub);
+
         final Switch sw = new Switch(ctx);
         sw.setChecked(meta.enabled);
         AcidWidgets.styleSwitch(sw, mIsDarkMode, meta.enabled);
-
-        final AcidWidgets.ListRow rowBuilder = new AcidWidgets.ListRow()
-            .leadingIcon(
-                AcidIcons.ICON_FILE,
-                meta.enabled ? AcidTheme.accent(mIsDarkMode) : AcidTheme.iconDisabled(mIsDarkMode),
-                19
-            )
-            .title(meta.name)
-            .subtitle(formatScriptSubtitle(meta))
-            .dimmed(!meta.enabled)
-            .trailingView(sw);
-
-        final LinearLayout card = rowBuilder.build(ctx, mIsDarkMode);
-
-        // In-place visual update on toggle so the Switch thumb animation completes smoothly!
         sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
@@ -172,28 +260,73 @@ public class UserscriptSheet extends AcidBottomSheetView {
                 if (mManager != null && meta.enabled != isChecked) {
                     mManager.setScriptEnabled(meta.fileName, isChecked);
                     meta.enabled = isChecked;
-                    if (rowBuilder.iconView != null) {
-                        rowBuilder.iconView.setColor(
-                            isChecked ? AcidTheme.accent(mIsDarkMode) : AcidTheme.iconDisabled(mIsDarkMode)
-                        );
-                    }
-                    if (rowBuilder.titleView != null) {
-                        rowBuilder.titleView.setTextColor(
-                            isChecked ? AcidTheme.text(mIsDarkMode) : AcidTheme.muted(mIsDarkMode)
-                        );
-                        rowBuilder.titleView.setTypeface(isChecked ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-                    }
-                    if (rowBuilder.subtitleView != null) {
-                        rowBuilder.subtitleView.setText(AcidLocale.tr(formatScriptSubtitle(meta)));
-                    }
-                    card.setAlpha(isChecked ? 1f : 0.75f);
+                    iconView.setColor(isChecked ? AcidTheme.accent(mIsDarkMode) : AcidTheme.iconDisabled(mIsDarkMode));
+                    tvTitle.setTextColor(isChecked ? AcidTheme.text(mIsDarkMode) : AcidTheme.muted(mIsDarkMode));
+                    tvTitle.setTypeface(isChecked ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                    tvSub.setText(formatScriptSubtitle(meta));
+                    card.setAlpha(isChecked ? 1f : 0.78f);
                     AcidFeedback.info(ctx, (isChecked ? "已启用「" : "已停用「") + meta.name + "」");
-                    if (mActionListener != null) {
-                        mActionListener.onScriptsChanged();
-                    }
+                    if (mActionListener != null) mActionListener.onScriptsChanged();
                 }
             }
         });
+        top.addView(sw);
+        card.addView(top);
+
+        // Bottom row: Stealth toggle chip + quick Edit / Run / Delete buttons
+        LinearLayout actions = new LinearLayout(ctx);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        actLp.topMargin = AcidTheme.dp(ctx, 10);
+        card.addView(actions, actLp);
+
+        final TextView stealthChip = new TextView(ctx);
+        updateStealthChipStyle(ctx, stealthChip, meta.allowInStealth, en);
+        stealthChip.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean next = !meta.allowInStealth;
+                if (mManager != null) {
+                    mManager.setScriptAllowInStealth(meta.fileName, next);
+                }
+                meta.allowInStealth = next;
+                updateStealthChipStyle(ctx, stealthChip, next, en);
+                AcidFeedback.info(
+                    ctx,
+                    next
+                        ? (en ? "Allowed in stealth containers" : "已允许「" + meta.name + "」在隐身容器运行")
+                        : (en ? "Blocked in stealth containers" : "已设为隐身容器静默隔离")
+                );
+                if (mActionListener != null) mActionListener.onScriptsChanged();
+            }
+        });
+        actions.addView(stealthChip);
+
+        View spacer = new View(ctx);
+        actions.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        actions.addView(buildCardMiniIcon(ctx, AcidIcons.ICON_EDIT, AcidTheme.icon(mIsDarkMode), new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showEditor(meta);
+            }
+        }));
+        actions.addView(buildCardMiniIcon(ctx, AcidIcons.ICON_CLICK, AcidTheme.accent(mIsDarkMode), new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeEntireModalFlow();
+                if (mActionListener != null) mActionListener.onRunScript(meta);
+            }
+        }));
+        actions.addView(buildCardMiniIcon(ctx, AcidIcons.ICON_TRASH, AcidTheme.COLOR_RED, new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmDelete(meta);
+            }
+        }));
 
         card.setOnClickListener(new OnClickListener() {
             @Override
@@ -213,12 +346,45 @@ public class UserscriptSheet extends AcidBottomSheetView {
         return card;
     }
 
+    private void updateStealthChipStyle(Context ctx, TextView tv, boolean allowed, boolean en) {
+        tv.setText(allowed
+            ? (en ? "🛡️ Stealth: Allowed" : "🛡️ 隐身容器允许")
+            : (en ? "🛡️ Stealth: Isolated" : "🛡️ 隐身容器隔离"));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_MICRO);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        int col = allowed ? AcidTheme.COLOR_GREEN : AcidTheme.muted(mIsDarkMode);
+        int fill = allowed ? AcidTheme.softTint(AcidTheme.COLOR_GREEN, mIsDarkMode ? 36 : 24) : AcidTheme.menuItemBg(mIsDarkMode);
+        int stroke = allowed ? AcidTheme.softTint(AcidTheme.COLOR_GREEN, 120) : AcidTheme.border(mIsDarkMode);
+        tv.setTextColor(col);
+        tv.setPadding(AcidTheme.dp(ctx, 8), AcidTheme.dp(ctx, 4), AcidTheme.dp(ctx, 8), AcidTheme.dp(ctx, 4));
+        tv.setBackground(AcidTheme.interactiveBg(ctx, fill, AcidTheme.rowPressed(mIsDarkMode), stroke, AcidTheme.RADIUS_PILL));
+    }
+
+    private View buildCardMiniIcon(Context ctx, int iconId, int color, OnClickListener listener) {
+        AcidIcons.SvgIconView btn = new AcidIcons.SvgIconView(ctx, iconId, color, 17);
+        int pad = AcidTheme.dp(ctx, 7);
+        btn.setPadding(pad, pad, pad, pad);
+        btn.setBackground(AcidTheme.interactiveBg(
+            ctx, 0x00000000, AcidTheme.rowPressed(mIsDarkMode), 0, AcidTheme.RADIUS_CONTROL
+        ));
+        btn.setClickable(true);
+        btn.setFocusable(true);
+        btn.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.leftMargin = AcidTheme.dp(ctx, 2);
+        btn.setLayoutParams(lp);
+        return btn;
+    }
+
     private void showScriptContextMenu(View anchor, final UserscriptMeta meta) {
         final Context ctx = getContext();
         List<AcidContextMenu.ActionItem> actions = new ArrayList<AcidContextMenu.ActionItem>();
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_CLICK, "在当前页运行一次", new Runnable() {
             @Override
             public void run() {
+                closeEntireModalFlow();
                 if (mActionListener != null) mActionListener.onRunScript(meta);
             }
         }));
@@ -228,6 +394,20 @@ public class UserscriptSheet extends AcidBottomSheetView {
                 showEditor(meta);
             }
         }));
+        actions.add(new AcidContextMenu.ActionItem(
+            AcidIcons.ICON_STEALTH,
+            meta.allowInStealth ? "设为隐身容器隔离" : "允许在隐身容器运行",
+            new Runnable() {
+                @Override
+                public void run() {
+                    boolean next = !meta.allowInStealth;
+                    mManager.setScriptAllowInStealth(meta.fileName, next);
+                    meta.allowInStealth = next;
+                    refreshActivePage();
+                    if (mActionListener != null) mActionListener.onScriptsChanged();
+                }
+            }
+        ));
         actions.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_RELOAD, "检查更新", new Runnable() {
             @Override
             public void run() {
@@ -264,7 +444,7 @@ public class UserscriptSheet extends AcidBottomSheetView {
     }
 
     // =========================================================================
-    // LEVEL 2: Script Detail Page (Promoted from Cramped Dialog)
+    // LEVEL 2: Script Detail Page
     // =========================================================================
 
     private UserscriptMeta findScriptMetaByFileName(String fileName) {
@@ -304,6 +484,9 @@ public class UserscriptSheet extends AcidBottomSheetView {
                 sb.append(en ? "Status: " : "状态: ").append(meta.enabled
                     ? (en ? "Enabled" : "已启用")
                     : (en ? "Disabled" : "已停用")).append("\n");
+                sb.append(en ? "Stealth Containers: " : "隐身容器: ").append(meta.allowInStealth
+                    ? (en ? "Allowed" : "允许运行")
+                    : (en ? "Isolated (Blocked)" : "静默隔离（不注入）")).append("\n");
                 sb.append(en ? "Scope: " : "生效范围: ").append(AcidLocale.tr(meta.describeScope())).append("\n");
                 sb.append(en ? "Run At: " : "注入时机: ").append(meta.runAt).append("\n");
                 if (!meta.requires.isEmpty()) {
@@ -374,16 +557,24 @@ public class UserscriptSheet extends AcidBottomSheetView {
                         }
                     }
                 );
-                TextView btnUpdate = AcidWidgets.secondaryButton(
-                    ctx, mIsDarkMode, "检查更新", AcidTheme.text(mIsDarkMode),
+                TextView btnStealth = AcidWidgets.secondaryButton(
+                    ctx, mIsDarkMode,
+                    meta.allowInStealth
+                        ? (en ? "Stealth: Allowed" : "隐身容器: 允许")
+                        : (en ? "Stealth: Isolated" : "隐身容器: 隔离"),
+                    meta.allowInStealth ? AcidTheme.COLOR_GREEN : AcidTheme.text(mIsDarkMode),
                     new OnClickListener() {
                         @Override
                         public void onClick(View v) {
-                            checkUpdate(meta);
+                            boolean next = !meta.allowInStealth;
+                            mManager.setScriptAllowInStealth(meta.fileName, next);
+                            meta.allowInStealth = next;
+                            if (mActionListener != null) mActionListener.onScriptsChanged();
+                            refreshActivePage();
                         }
                     }
                 );
-                View secondRow = AcidWidgets.buttonRow(ctx, btnEdit, btnUpdate);
+                View secondRow = AcidWidgets.buttonRow(ctx, btnEdit, btnStealth);
                 LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 );
@@ -399,7 +590,62 @@ public class UserscriptSheet extends AcidBottomSheetView {
         });
     }
 
-    /** Full-screen source editor; saves back to the same file and reloads the engine. */
+    // =========================================================================
+    // Create New Script & Monospace Source Editor
+    // =========================================================================
+
+    public void showCreateScriptEditor() {
+        String template =
+            "// ==UserScript==\n"
+            + "// @name         我的自定义脚本\n"
+            + "// @namespace    https://veil.browser/scripts\n"
+            + "// @version      1.0.0\n"
+            + "// @description  自定义网页增强脚本\n"
+            + "// @author       Veil User\n"
+            + "// @match        *://*/*\n"
+            + "// @grant        GM_setValue\n"
+            + "// @grant        GM_getValue\n"
+            + "// @grant        GM_xmlhttpRequest\n"
+            + "// @grant        GM_registerMenuCommand\n"
+            + "// @run-at       document-idle\n"
+            + "// ==/UserScript==\n\n"
+            + "(function() {\n"
+            + "    'use strict';\n"
+            + "    console.log('[Veil Userscript] Loaded on', location.href);\n"
+            + "})();\n";
+
+        final String fileName = "custom_" + (System.currentTimeMillis() % 100000) + ".user.js";
+        showMonospaceCodeDialog(
+            AcidLocale.isEn() ? "New Userscript" : "新建油猴脚本",
+            template,
+            AcidLocale.isEn() ? "Create & Enable" : "保存并启用",
+            new AcidDialogs.InputSubmitListener() {
+                @Override
+                public boolean onSubmit(String input) {
+                    UserscriptMeta fresh = UserscriptMeta.parse(fileName, input);
+                    if (!fresh.hasMetadata) {
+                        AcidFeedback.warn(getContext(), "缺少 ==UserScript== 元数据块");
+                        return false;
+                    }
+                    String targetFile = UserscriptManager.safeFileName(
+                        !TextUtils.isEmpty(fresh.name) ? fresh.name + "_" + (System.currentTimeMillis() % 10000) : fileName
+                    );
+                    String err = mManager.installUserscript(targetFile, input);
+                    if (err != null) {
+                        AcidFeedback.error(getContext(), "保存失败: " + err);
+                        return false;
+                    }
+                    mManager.setScriptAllowInStealth(targetFile, true);
+                    AcidFeedback.ok(getContext(), "已创建并启用「" + fresh.name + "」");
+                    if (mActionListener != null) mActionListener.onScriptsChanged();
+                    setRootPage(buildScriptsListPage());
+                    return true;
+                }
+            }
+        );
+    }
+
+    /** Full-screen monospace source editor; saves back to the same file and reloads the engine. */
     private void showEditor(final UserscriptMeta meta) {
         final Context ctx = getContext();
         final String original = readScriptSource(meta);
@@ -407,15 +653,10 @@ public class UserscriptSheet extends AcidBottomSheetView {
             AcidFeedback.error(ctx, "无法读取脚本文件");
             return;
         }
-        AcidDialogs.inputMultiLine(
-            ctx, mIsDarkMode,
-            "编辑「" + meta.name + "」",
-            "脚本源码",
+        showMonospaceCodeDialog(
+            (AcidLocale.isEn() ? "Edit " : "编辑「") + meta.name + (AcidLocale.isEn() ? "" : "」"),
             original,
-            "// ==UserScript== ...",
-            12, 40,
-            "保存",
-            "脚本内容不能为空",
+            AcidLocale.isEn() ? "Save" : "保存",
             new AcidDialogs.InputSubmitListener() {
                 @Override
                 public boolean onSubmit(String input) {
@@ -439,11 +680,139 @@ public class UserscriptSheet extends AcidBottomSheetView {
         );
     }
 
+    private void showMonospaceCodeDialog(
+        String title,
+        String initialCode,
+        String positiveLabel,
+        final AcidDialogs.InputSubmitListener listener
+    ) {
+        final Context ctx = getContext();
+        LinearLayout form = new LinearLayout(ctx);
+        form.setOrientation(LinearLayout.VERTICAL);
+
+        final EditText et = new EditText(ctx);
+        et.setText(initialCode);
+        et.setHint("// ==UserScript== ...");
+        et.setTypeface(Typeface.MONOSPACE);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        et.setTextColor(AcidTheme.text(mIsDarkMode));
+        et.setHintTextColor(AcidTheme.muted(mIsDarkMode));
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        et.setMinLines(14);
+        et.setMaxLines(26);
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setPadding(AcidTheme.dp(ctx, 10), AcidTheme.dp(ctx, 10), AcidTheme.dp(ctx, 10), AcidTheme.dp(ctx, 10));
+        et.setBackground(AcidTheme.pillBg(ctx, AcidTheme.menuItemBg(mIsDarkMode), AcidTheme.border(mIsDarkMode), AcidTheme.RADIUS_CONTROL));
+        form.addView(et);
+
+        new AcidDialog(ctx, mIsDarkMode)
+            .setTitle(title)
+            .setCustomView(form)
+            .setPositiveButton(positiveLabel, new AcidDialog.OnActionListener() {
+                @Override
+                public boolean onAction(Dialog dialog) {
+                    String val = et.getText() != null ? et.getText().toString().trim() : "";
+                    if (val.isEmpty()) {
+                        AcidFeedback.warn(ctx, "脚本内容不能为空");
+                        return false;
+                    }
+                    return listener == null || listener.onSubmit(val);
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
     private String readScriptSource(UserscriptMeta meta) {
         java.io.File f = new java.io.File(mManager.getUserscriptsDir(), meta.fileName);
         if (!f.exists()) return null;
-        String src = AcidIo.readFileUtf8OrEmpty(f, 20 * 1024 * 1024);
+        String src = AcidIo.readFileUtf8OrEmpty(f, UserscriptManager.MAX_SCRIPT_BYTES);
         return src.isEmpty() ? null : src;
+    }
+
+    // =========================================================================
+    // Script Markets & Update Checking
+    // =========================================================================
+
+    public void showScriptMarketDialog() {
+        final Context ctx = getContext();
+        final boolean en = AcidLocale.isEn();
+        String[] markets = new String[]{
+            "Greasy Fork (greasyfork.org)",
+            "ScriptCat (scriptcat.org)",
+            "OpenUserJS (openuserjs.org)"
+        };
+        final String[] urls = new String[]{
+            en ? "https://greasyfork.org/en" : "https://greasyfork.org/zh-CN",
+            "https://scriptcat.org/",
+            "https://openuserjs.org/"
+        };
+        AcidDialogs.chooseSingle(
+            ctx, mIsDarkMode,
+            en ? "Open Userscript Market" : "选择脚本市场（点击脚本即可一键安装）",
+            markets, -1,
+            new AcidDialogs.SingleChoiceCallback() {
+                @Override
+                public void onSelected(int index) {
+                    if (index >= 0 && index < urls.length) {
+                        closeEntireModalFlow();
+                        if (mActionListener != null) {
+                            mActionListener.onOpenMarketUrl(urls[index]);
+                        }
+                    }
+                }
+            }
+        );
+    }
+
+    private void checkAllUpdates() {
+        final Context ctx = getContext();
+        if (mManager == null) return;
+        final List<UserscriptMeta> candidates = new ArrayList<UserscriptMeta>();
+        for (UserscriptMeta m : mManager.getScripts()) {
+            if (!UserscriptManager.updateUrlOf(m).isEmpty()) {
+                candidates.add(m);
+            }
+        }
+        if (candidates.isEmpty()) {
+            AcidFeedback.info(ctx, "暂无配置 @updateURL / @downloadURL 的脚本");
+            return;
+        }
+        AcidFeedback.info(ctx, "正在检查 " + candidates.size() + " 个脚本更新...");
+        AcidAsync.run(new AcidAsync.Task<List<UserscriptManager.UpdateInfo>>() {
+            @Override
+            public List<UserscriptManager.UpdateInfo> execute() {
+                List<UserscriptManager.UpdateInfo> updates = new ArrayList<UserscriptManager.UpdateInfo>();
+                for (UserscriptMeta m : candidates) {
+                    UserscriptManager.UpdateInfo info = mManager.checkForUpdate(m);
+                    if (info != null && info.newer) {
+                        updates.add(info);
+                    }
+                }
+                return updates;
+            }
+        }, new AcidAsync.Callback<List<UserscriptManager.UpdateInfo>>() {
+            @Override
+            public void onSuccess(List<UserscriptManager.UpdateInfo> updates) {
+                if (updates == null || updates.isEmpty()) {
+                    AcidFeedback.ok(ctx, "全部脚本均为最新版本");
+                    return;
+                }
+                int updatedCount = 0;
+                for (UserscriptManager.UpdateInfo info : updates) {
+                    String err = mManager.applyUpdate(info.script, info.remoteContent);
+                    if (err == null) updatedCount++;
+                }
+                AcidFeedback.ok(ctx, "已更新 " + updatedCount + " 个脚本");
+                if (mActionListener != null) mActionListener.onScriptsChanged();
+                if (isShowing()) setRootPage(buildScriptsListPage());
+            }
+
+            @Override
+            public void onError(Exception error) {
+                AcidFeedback.error(ctx, "检查更新失败");
+            }
+        });
     }
 
     /** Checks {@code @updateURL} in the background and offers to install a newer version. */
@@ -612,6 +981,9 @@ public class UserscriptSheet extends AcidBottomSheetView {
 
         boolean en = AcidLocale.isEn();
         StringBuilder scopeSb = new StringBuilder();
+        if (!TextUtils.isEmpty(meta.author)) {
+            scopeSb.append(en ? "Author: " : "作者: ").append(meta.author).append('\n');
+        }
         scopeSb.append(en ? "Scope: " : "生效范围: ").append(AcidLocale.tr(meta.describeScope()))
             .append(en ? "\nRun At: " : "\n注入时机: ").append(meta.runAt);
         if (!meta.requires.isEmpty()) {
@@ -638,7 +1010,7 @@ public class UserscriptSheet extends AcidBottomSheetView {
         box.addView(AcidWidgets.codePreviewBox(ctx, mIsDarkMode, content, 360));
 
         new AcidDialog(ctx, mIsDarkMode)
-            .setTitle("安装用户脚本")
+            .setTitle(en ? "🐒 Install Userscript" : "🐒 安装油猴脚本")
             .setCustomView(box)
             .setPositiveButton("安装", new AcidDialog.OnActionListener() {
                 @Override

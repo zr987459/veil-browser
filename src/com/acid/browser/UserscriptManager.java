@@ -38,8 +38,13 @@ public class UserscriptManager {
     private final Context mContext;
     private final File mWorkspaceDir;
     private final File mUserscriptsDir;
+    private final File mStealthMetaFile;
     private final UserscriptStorage mStorage;
     private final UserscriptHttpHandler mHttpHandler;
+    private final Map<String, Boolean> mStealthPolicyMap = new java.util.HashMap<String, Boolean>();
+    private boolean mStealthMetaLoaded = false;
+    private final Map<WebView, String> mWebViewContainerIds =
+        java.util.Collections.synchronizedMap(new WeakHashMap<WebView, String>());
     /** One bridge per WebView so HTTP callbacks return to the tab that asked. */
     private final java.util.Map<WebView, UserscriptNativeBridge> mBridges =
         java.util.Collections.synchronizedMap(new java.util.WeakHashMap<WebView, UserscriptNativeBridge>());
@@ -81,6 +86,7 @@ public class UserscriptManager {
         if (!mUserscriptsDir.exists()) {
             mUserscriptsDir.mkdirs();
         }
+        mStealthMetaFile = new File(mUserscriptsDir, "userscripts_meta.json");
         mStorage = new UserscriptStorage(mWorkspaceDir);
         mHttpHandler = new UserscriptHttpHandler();
         mDepResolver = new UserscriptDependencyResolver(mUserscriptsDir);
@@ -98,9 +104,26 @@ public class UserscriptManager {
         if (!mUserscriptsDir.exists()) {
             mUserscriptsDir.mkdirs();
         }
+        mStealthMetaFile = new File(mUserscriptsDir, "userscripts_meta.json");
         mStorage = new UserscriptStorage(mWorkspaceDir);
         mHttpHandler = new UserscriptHttpHandler();
         mDepResolver = new UserscriptDependencyResolver(mUserscriptsDir);
+    }
+
+    public void setProxyPortProvider(UserscriptHttpHandler.ProxyPortProvider provider) {
+        if (mHttpHandler != null) {
+            mHttpHandler.setProxyPortProvider(provider);
+        }
+    }
+
+    public void setContainerIdForWebView(WebView wv, String containerId) {
+        if (wv == null) return;
+        String norm = VeilContainerManager.normalizeContainerId(containerId);
+        mWebViewContainerIds.put(wv, norm);
+        synchronized (mBridges) {
+            UserscriptNativeBridge b = mBridges.get(wv);
+            if (b != null) b.setContainerId(norm);
+        }
     }
 
     public File getWorkspaceDir() {
@@ -121,7 +144,7 @@ public class UserscriptManager {
 
     /** Hosts that get the {@code window.external.Tampermonkey} facade (same list as Via). */
     private static final String[] SCRIPT_SITES = {
-        "greasyfork.org", "userscript.zone", "openuserjs.org", "sleazyfork.org"
+        "greasyfork.org", "userscript.zone", "openuserjs.org", "sleazyfork.org", "scriptcat.org"
     };
 
     public static boolean isScriptSite(String url) {
@@ -149,11 +172,39 @@ public class UserscriptManager {
     }
 
     public boolean hasApplicableEnabledScripts(String url) {
+        return hasApplicableEnabledScripts(url, false);
+    }
+
+    public boolean hasApplicableEnabledScripts(String url, boolean isStealth) {
         if (url == null || url.isEmpty()) return false;
         for (UserscriptMeta m : loadedScripts()) {
-            if (m.enabled && m.appliesTo(url)) return true;
+            if (!m.enabled) continue;
+            if (isStealth && !m.allowInStealth) continue;
+            if (m.appliesTo(url)) return true;
         }
         return false;
+    }
+
+    public List<UserscriptMeta> getApplicableScripts(String url, boolean isStealth) {
+        List<UserscriptMeta> out = new ArrayList<UserscriptMeta>();
+        if (url == null || url.isEmpty()) return out;
+        for (UserscriptMeta m : loadedScripts()) {
+            if (!m.enabled) continue;
+            if (isStealth && !m.allowInStealth) continue;
+            if (m.appliesTo(url)) out.add(m);
+        }
+        return out;
+    }
+
+    /**
+     * Pure-testable gatekeeper deciding whether the native GM bridge should be mounted on {@code url}.
+     * In stealth mode, mounts ONLY when at least 1 enabled &amp; {@code allowInStealth=true} script matches.
+     */
+    public boolean shouldAttachBridgeForPage(String url, boolean isStealth) {
+        if (isStealth) {
+            return hasApplicableEnabledScripts(url, true);
+        }
+        return hasApplicableEnabledScripts(url, false) || isScriptSite(url);
     }
 
     public void setStealthHideBridge(boolean hide) {
@@ -173,9 +224,6 @@ public class UserscriptManager {
                 mPerWebViewStealthHide.put(wv, Boolean.FALSE);
             }
         }
-        if (hide) {
-            detachFromWebView(wv);
-        }
     }
 
     public boolean isStealthHideBridge(WebView wv) {
@@ -190,12 +238,17 @@ public class UserscriptManager {
 
     public void syncBridgeAttachment(WebView wv, String url) {
         if (wv == null) return;
-        if (isStealthHideBridge(wv)) {
-            detachFromWebView(wv);
+        boolean stealth = isStealthHideBridge(wv);
+        if (stealth) {
+            if (hasApplicableEnabledScripts(url, true)) {
+                attachToWebViewInternal(wv);
+            } else {
+                detachFromWebView(wv);
+            }
             return;
         }
         if (hasAnyEnabledScript() || isScriptSite(url)) {
-            attachToWebView(wv);
+            attachToWebViewInternal(wv);
         } else {
             detachFromWebView(wv);
         }
@@ -213,11 +266,17 @@ public class UserscriptManager {
 
     public void injectBootstrap(WebView wv, String url) {
         if (wv == null || url == null || url.isEmpty()) return;
-        if (isStealthHideBridge(wv)) {
+        if (url.startsWith("about:") || url.startsWith("data:") || url.startsWith("file://")) return;
+        boolean stealth = isStealthHideBridge(wv);
+        boolean scriptSite = !stealth && isScriptSite(url);
+        boolean applicable = hasApplicableEnabledScripts(url, stealth);
+
+        if (stealth && !applicable) {
+            // Strictly remove __acid_gm_host__ when no allowInStealth script applies to this page.
             detachFromWebView(wv);
             return;
         }
-        boolean scriptSite = isScriptSite(url);
+
         UserscriptNativeBridge existing;
         synchronized (mBridges) {
             existing = mBridges.get(wv);
@@ -225,16 +284,14 @@ public class UserscriptManager {
         if (existing != null) {
             existing.setAllowIsInstalledProbe(scriptSite);
         }
-        if (url.startsWith("about:") || url.startsWith("data:") || url.startsWith("file://")) return;
-        boolean applicable = hasApplicableEnabledScripts(url);
         if (!scriptSite && !applicable) {
             // Do not leak __acid_bootstrapped or native bridge onto ordinary pages when no script applies.
-            if (!hasAnyEnabledScript()) {
+            if (stealth || !hasAnyEnabledScript()) {
                 detachFromWebView(wv);
             }
             return;
         }
-        attachToWebView(wv);
+        attachToWebViewInternal(wv);
         UserscriptNativeBridge bridge;
         synchronized (mBridges) {
             bridge = mBridges.get(wv);
@@ -405,14 +462,25 @@ public class UserscriptManager {
     public void attachToWebView(WebView wv) {
         if (wv == null) return;
         if (isStealthHideBridge(wv)) {
-            detachFromWebView(wv);
-            return;
+            String url = null;
+            try { url = wv.getUrl(); } catch (Exception ignored) {}
+            if (!hasApplicableEnabledScripts(url, true)) {
+                detachFromWebView(wv);
+                return;
+            }
         }
+        attachToWebViewInternal(wv);
+    }
+
+    private void attachToWebViewInternal(WebView wv) {
+        if (wv == null) return;
         try {
             synchronized (mBridges) {
                 UserscriptNativeBridge bridge = mBridges.get(wv);
                 if (bridge == null) {
                     bridge = new UserscriptNativeBridge(mContext, mStorage, mHttpHandler, null);
+                    String cid = mWebViewContainerIds.get(wv);
+                    if (cid != null) bridge.setContainerId(cid);
                     bridge.setTokenProvider(new UserscriptNativeBridge.TokenProvider() {
                         @Override
                         public String tokenFor(String scriptId) {
@@ -481,9 +549,89 @@ public class UserscriptManager {
         invalidateCache();
     }
 
+    private void ensureStealthMetaLoaded() {
+        if (mStealthMetaLoaded) return;
+        mStealthMetaLoaded = true;
+        mStealthPolicyMap.clear();
+        if (mStealthMetaFile != null && mStealthMetaFile.isFile()) {
+            String raw = AcidIo.readFileUtf8OrEmpty(mStealthMetaFile, 512 * 1024);
+            if (!raw.trim().isEmpty()) {
+                try {
+                    JSONObject obj = new JSONObject(raw);
+                    JSONObject stealthObj = obj.optJSONObject("allowInStealth");
+                    if (stealthObj != null) {
+                        java.util.Iterator<?> keys = stealthObj.keys();
+                        while (keys.hasNext()) {
+                            String k = String.valueOf(keys.next());
+                            mStealthPolicyMap.put(k, Boolean.valueOf(stealthObj.optBoolean(k, true)));
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "Failed to parse userscripts_meta.json", e);
+                }
+            }
+        }
+    }
+
+    private void saveStealthMeta() {
+        if (mStealthMetaFile == null) return;
+        try {
+            JSONObject root = new JSONObject();
+            JSONObject stealthObj = new JSONObject();
+            for (Map.Entry<String, Boolean> e : mStealthPolicyMap.entrySet()) {
+                stealthObj.put(e.getKey(), e.getValue() != null && e.getValue().booleanValue());
+            }
+            root.put("version", 1);
+            root.put("allowInStealth", stealthObj);
+            AcidIo.writeFileUtf8Safe(mStealthMetaFile, root.toString());
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to save userscripts_meta.json", e);
+        }
+    }
+
+    public static boolean defaultAllowInStealthForFile(String fileName) {
+        if ("anti_app_hijack.user.js".equals(fileName)) {
+            return false;
+        }
+        return true;
+    }
+
+    private boolean resolveAllowInStealth(UserscriptMeta meta) {
+        ensureStealthMetaLoaded();
+        Boolean stored = mStealthPolicyMap.get(meta.fileName);
+        if (stored != null) return stored.booleanValue();
+        if (meta.explicitAllowInStealth != null) return meta.explicitAllowInStealth.booleanValue();
+        return defaultAllowInStealthForFile(meta.fileName);
+    }
+
+    public boolean setScriptAllowInStealth(String fileName, boolean allow) {
+        if (fileName == null || fileName.trim().isEmpty()) return false;
+        synchronized (mScripts) {
+            ensureStealthMetaLoaded();
+            mStealthPolicyMap.put(fileName, Boolean.valueOf(allow));
+            saveStealthMeta();
+            for (UserscriptMeta m : mScripts) {
+                if (fileName.equals(m.fileName)) {
+                    m.allowInStealth = allow;
+                }
+            }
+        }
+        return true;
+    }
+
+    public boolean isScriptAllowedInStealth(String fileName) {
+        synchronized (mScripts) {
+            ensureStealthMetaLoaded();
+            Boolean stored = mStealthPolicyMap.get(fileName);
+            if (stored != null) return stored.booleanValue();
+            return defaultAllowInStealthForFile(fileName);
+        }
+    }
+
     private List<UserscriptMeta> loadedScripts() {
         synchronized (mScripts) {
             if (!mCacheLoaded) {
+                ensureStealthMetaLoaded();
                 mScripts.clear();
                 File[] files = mUserscriptsDir.listFiles();
                 if (files != null) {
@@ -491,7 +639,9 @@ public class UserscriptManager {
                         if (!f.isFile() || !f.getName().endsWith(".js")) continue;
                         String code = AcidIo.readFileUtf8OrEmpty(f, MAX_SCRIPT_BYTES);
                         if (code.isEmpty()) continue;
-                        mScripts.add(UserscriptMeta.parse(f.getName(), code));
+                        UserscriptMeta meta = UserscriptMeta.parse(f.getName(), code);
+                        meta.allowInStealth = resolveAllowInStealth(meta);
+                        mScripts.add(meta);
                     }
                 }
                 Collections.sort(mScripts, new Comparator<UserscriptMeta>() {
@@ -523,9 +673,11 @@ public class UserscriptManager {
      */
     public void injectRuntimeAndUserscripts(WebView wv, String url, String runAt) {
         if (wv == null) return;
+        boolean stealth = isStealthHideBridge(wv);
         try {
             for (UserscriptMeta meta : loadedScripts()) {
                 if (!meta.enabled) continue;
+                if (stealth && !meta.allowInStealth) continue;
                 if (!runAt.equals(meta.runAt)) continue;
                 if (!meta.appliesTo(url)) continue;
                 injectOne(wv, meta);
@@ -537,10 +689,14 @@ public class UserscriptManager {
 
     /**
      * Runs a single script on demand, ignoring its {@code @run-at} phase but still honouring
-     * its {@code @match}. Used by the menu buttons and by the agent's preview action.
+     * its {@code @match} and stealth container policy. Used by the menu buttons and by the agent's preview action.
      */
     public boolean runScriptNow(WebView wv, UserscriptMeta meta) {
         if (wv == null || meta == null) return false;
+        if (isStealthHideBridge(wv) && !meta.allowInStealth) {
+            Log.i(TAG, "Script " + meta.fileName + " is disallowed in stealth containers");
+            return false;
+        }
         String url = null;
         try {
             url = wv.getUrl();
@@ -564,7 +720,8 @@ public class UserscriptManager {
      */
     private void injectOne(final WebView wv, final UserscriptMeta meta) {
         if (wv == null || meta == null || meta.body == null || meta.body.trim().isEmpty()) return;
-        attachToWebView(wv);
+        if (isStealthHideBridge(wv) && !meta.allowInStealth) return;
+        attachToWebViewInternal(wv);
 
         List<String> cached = mDepResolver.loadRequiresCachedOnly(meta);
         if (cached != null) {
@@ -757,6 +914,16 @@ public class UserscriptManager {
         if (!AcidIo.writeFileUtf8Safe(f, content)) {
             return "写入文件失败: " + f.getAbsolutePath();
         }
+        synchronized (mScripts) {
+            ensureStealthMetaLoaded();
+            if (!mStealthPolicyMap.containsKey(safeName)) {
+                boolean allow = meta.explicitAllowInStealth != null
+                    ? meta.explicitAllowInStealth.booleanValue()
+                    : defaultAllowInStealthForFile(safeName);
+                mStealthPolicyMap.put(safeName, Boolean.valueOf(allow));
+                saveStealthMeta();
+            }
+        }
         mDepResolver.prefetchDependenciesAsync(meta, null);
         invalidateCache();
         Log.i(TAG, "Installed " + safeName + " (" + meta.describeScope() + ")");
@@ -861,6 +1028,12 @@ public class UserscriptManager {
             boolean ok = f.delete();
             if (ok) {
                 mStorage.clear(f.getName());
+                synchronized (mScripts) {
+                    ensureStealthMetaLoaded();
+                    if (mStealthPolicyMap.remove(f.getName()) != null) {
+                        saveStealthMeta();
+                    }
+                }
                 invalidateCache();
             }
             return ok;

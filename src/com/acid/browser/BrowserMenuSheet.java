@@ -45,6 +45,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         void onOpenModelProviderConfig();
         void onOpenAbout();
         void onOpenMcp();
+        void onOpenExtensionsHub();
         void onOpenUserscripts();
         void onOpenSkills();
         void onOpenAdBlock();
@@ -483,7 +484,10 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
             @Override public void run() { if (listener != null) listener.onOpenSettings(); }
         }));
 
-        // Page 2 (5 items)
+        // Page 2
+        list.add(TileSpec.route(AcidIcons.ICON_EXTENSION, "扩展应用", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenExtensionsHub(); }
+        }));
         list.add(TileSpec.route(AcidIcons.ICON_MODEL, "模型配置", new Runnable() {
             @Override public void run() { if (listener != null) listener.onOpenModelProviderConfig(); }
         }));

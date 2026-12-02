@@ -63,6 +63,7 @@ public class UserscriptNativeBridge {
     private ValueChangeSink mValueSink;
     private WeakReference<WebView> mWebViewRef;
     private volatile boolean mAllowIsInstalledProbe = false;
+    private volatile String mContainerId = VeilContainerManager.DEFAULT_CONTAINER_ID;
 
     /** Permissive form (no token, no grant checks); kept for tests and tooling. */
     public UserscriptNativeBridge(
@@ -137,6 +138,14 @@ public class UserscriptNativeBridge {
 
     public void setAllowIsInstalledProbe(boolean allow) {
         mAllowIsInstalledProbe = allow;
+    }
+
+    public void setContainerId(String containerId) {
+        mContainerId = VeilContainerManager.normalizeContainerId(containerId);
+    }
+
+    public String getContainerId() {
+        return mContainerId;
     }
 
     public WebView getWebView() {
@@ -266,7 +275,7 @@ public class UserscriptNativeBridge {
             if ("xmlhttpRequest".equals(action)) {
                 WebView wv = getWebView();
                 if (wv != null && mHttpHandler != null) {
-                    mHttpHandler.executeRequest(wv, args);
+                    mHttpHandler.executeRequest(wv, args, mContainerId);
                     return "true";
                 }
                 return "false";

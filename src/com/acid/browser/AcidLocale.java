@@ -1920,5 +1920,59 @@ public final class AcidLocale {
         EN_MAP.put("已清除「", "Cleared \"");
         EN_MAP.put("」数据 (", "\" data (");
         EN_MAP.put(" 条 Cookie)", " cookies)");
+
+        // Phase 3A.6: Dual-Store Extensions Hub & Userscripts
+        EN_MAP.put("扩展应用", "Extensions");
+        EN_MAP.put("扩展与工具", "Extensions & Tools");
+        EN_MAP.put("扩展管理", "Extension Manager");
+        EN_MAP.put("管理扩展", "Manage");
+        EN_MAP.put("已安装扩展", "Installed Extensions");
+        EN_MAP.put("快捷工具", "Quick Tools");
+        EN_MAP.put("扩展商店", "Extension Stores");
+        EN_MAP.put("商店下载", "Install URL");
+        EN_MAP.put("本地导入", "Import File");
+        EN_MAP.put("暂无已安装扩展，点击下方商店或「本地导入」安装 Chrome / Edge CRX 扩展",
+            "No extensions installed. Open a store below or tap Import File to install Chrome / Edge CRX.");
+        EN_MAP.put("完整兼容", "Full Compat");
+        EN_MAP.put("部分兼容", "Partial Compat");
+        EN_MAP.put("推荐原生替代", "Native Alt");
+        EN_MAP.put("打开弹窗", "Open Popup");
+        EN_MAP.put("选项页", "Options");
+        EN_MAP.put("启用扩展", "Enable Extension");
+        EN_MAP.put("隐身可用", "Allow in Stealth");
+        EN_MAP.put("允许隐身", "Stealth");
+        EN_MAP.put("卸载扩展", "Uninstall Extension");
+        EN_MAP.put("确认安装扩展", "Confirm Extension Install");
+        EN_MAP.put("安装扩展", "Install Extension");
+        EN_MAP.put("解析扩展中...", "Parsing extension...");
+        EN_MAP.put("已安装扩展「", "Installed extension \"");
+        EN_MAP.put("未安装任何扩展", "No extensions installed");
+        EN_MAP.put("页内查找", "Find in Page");
+        EN_MAP.put("开发者工具", "DevTools");
+        EN_MAP.put("多容器切换", "Containers");
+        EN_MAP.put("代理订阅池", "Proxy Pool");
+        EN_MAP.put("油猴脚本", "Userscripts");
+        EN_MAP.put("一键清数据", "Privacy Data");
+        EN_MAP.put("添加桌面App", "Add to Home");
+        EN_MAP.put("Chrome 应用商店", "Chrome Web Store");
+        EN_MAP.put("Edge 外接程序", "Edge Add-ons");
+        EN_MAP.put("脚本猫市场", "ScriptCat");
+        EN_MAP.put("当前页脚本", "Page Scripts");
+        EN_MAP.put("当前页面运行脚本: ", "Scripts on page: ");
+        EN_MAP.put("从商店链接 / 扩展 ID 安装", "Install from Store URL / ID");
+        EN_MAP.put("输入 Chrome/Edge 扩展商店链接或 32 位扩展 ID...",
+            "Paste Chrome/Edge store URL or 32-char extension ID...");
+        EN_MAP.put("开始下载并解析", "Download & Parse");
+        EN_MAP.put("扩展权限与兼容性声明", "Permissions & Compatibility");
+        EN_MAP.put("当前版本声明权限: 无特殊权限", "Declared permissions: None");
+        EN_MAP.put("+ 新建脚本", "+ New Script");
+        EN_MAP.put("新建用户脚本", "New Userscript");
+        EN_MAP.put("URL 安装", "URL Install");
+        EN_MAP.put("脚本市场", "Markets");
+        EN_MAP.put("全部更新", "Check Updates");
+        EN_MAP.put("选择脚本市场", "Choose Script Market");
+        EN_MAP.put("确定要卸载扩展「", "Uninstall extension \"");
+        EN_MAP.put("」吗？其本地存储也会被一并删除。", "\"? Local storage will also be removed.");
+        EN_MAP.put("已卸载扩展", "Extension uninstalled");
     }
 }

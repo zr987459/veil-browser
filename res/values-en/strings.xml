@@ -123,6 +123,21 @@
     <string name="clear_capsule_site_data">Clear Site Data</string>
     <string name="clear_current_container_history">Clear Current Container History</string>
 
+    <!-- Veil Phase 3A.6: Dual-Store Extensions Hub & Userscripts -->
+    <string name="menu_extensions_hub">Extensions</string>
+    <string name="extensions_hub_title">Extensions &amp; Tools</string>
+    <string name="extensions_section_installed">Installed Extensions</string>
+    <string name="extensions_section_tools">Quick Tools</string>
+    <string name="extensions_section_stores">Extension Stores</string>
+    <string name="extensions_manage_btn">Manage</string>
+    <string name="extensions_install_store_btn">Install URL</string>
+    <string name="extensions_import_local_btn">Import File</string>
+    <string name="userscript_allow_stealth">Stealth</string>
+    <string name="userscript_new_script">+ New Script</string>
+    <string name="userscript_url_install">URL Install</string>
+    <string name="userscript_markets">Markets</string>
+    <string name="userscript_check_updates">Check Updates</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">OK</string>
     <string name="action_cancel">Cancel</string>

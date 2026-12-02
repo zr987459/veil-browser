@@ -56,6 +56,10 @@ public class UserscriptMeta {
     public String runAt = RUN_AT_IDLE;
     /** Whether this script is active. Can be toggled on/off in the userscripts sheet. */
     public boolean enabled = true;
+    /** Whether this script is allowed to run inside isolated stealth containers. */
+    public boolean allowInStealth = true;
+    /** Explicit header override if {@code @acid-stealth} was declared. */
+    public Boolean explicitAllowInStealth = null;
 
     /** Script source with the metadata block stripped. */
     public String body = "";
@@ -174,6 +178,10 @@ public class UserscriptMeta {
             }
         } else if ("acid-enabled".equals(key) || "enabled".equals(key)) {
             enabled = !"false".equalsIgnoreCase(value) && !"0".equals(value);
+        } else if ("acid-stealth".equals(key)) {
+            boolean allow = !"false".equalsIgnoreCase(value) && !"0".equals(value);
+            allowInStealth = allow;
+            explicitAllowInStealth = Boolean.valueOf(allow);
         }
     }
 
@@ -387,6 +395,7 @@ public class UserscriptMeta {
             o.put("runAt", runAt);
             o.put("scope", describeScope());
             o.put("enabled", enabled);
+            o.put("allowInStealth", allowInStealth);
             o.put("hasMetadata", hasMetadata);
             o.put("noFrames", noFrames);
             o.put("unwrap", unwrap);

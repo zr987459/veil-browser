@@ -123,6 +123,21 @@
     <string name="clear_capsule_site_data">清除本网站数据</string>
     <string name="clear_current_container_history">清空当前容器历史</string>
 
+    <!-- Veil Phase 3A.6: Dual-Store Extensions Hub & Userscripts -->
+    <string name="menu_extensions_hub">扩展应用</string>
+    <string name="extensions_hub_title">扩展与工具</string>
+    <string name="extensions_section_installed">已安装扩展</string>
+    <string name="extensions_section_tools">快捷工具</string>
+    <string name="extensions_section_stores">扩展商店</string>
+    <string name="extensions_manage_btn">管理扩展</string>
+    <string name="extensions_install_store_btn">商店下载</string>
+    <string name="extensions_import_local_btn">本地导入</string>
+    <string name="userscript_allow_stealth">允许隐身</string>
+    <string name="userscript_new_script">+ 新建脚本</string>
+    <string name="userscript_url_install">URL 安装</string>
+    <string name="userscript_markets">脚本市场</string>
+    <string name="userscript_check_updates">全部更新</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">确定</string>
     <string name="action_cancel">取消</string>

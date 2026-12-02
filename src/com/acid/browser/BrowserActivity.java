@@ -47,6 +47,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     public static final int REQUEST_CODE_AGENT_ATTACH = 0x4644;
     public static final int REQUEST_CODE_IMPORT_BOOKMARKS = 0x4645;
     public static final int REQUEST_CODE_IMPORT_BACKUP_ZIP = 0x4646;
+    public static final int REQUEST_CODE_IMPORT_EXTENSION = 0x4647;
 
     private BrowserDataStore mDataStore;
     private BrowserController mController;
@@ -126,6 +127,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private VeilCookieKeepAliveSheet mCookieKeepAliveSheet;
     private VeilProxySubscriptionSheet mProxySubSheet;
     private VeilPrivacyCenterSheet mVeilPrivacyCenterSheet;
+    private VeilExtensionsHubSheet mExtensionsHubSheet;
     private BrowserSettingsSheet mSettingsSheet;
     private AboutSheet mAboutSheet;
     private McpSheet mMcpSheet;
@@ -153,6 +155,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private boolean mAgentInputFocused = false;
     private TextView mInAppToastView;
     private int mInAppToastLevel = AcidFeedback.LEVEL_INFO;
+    private LinearLayout mFindInPageBar;
+    private EditText mFindInPageInput;
+    private LinearLayout mStoreDetectBar;
+    private TextView mStoreDetectLabel;
+    private TextView mStoreDetectActionBtn;
+    private String mDetectedStoreType = null;
+    private String mDetectedStoreExtId = null;
+    private String mDismissedStoreExtId = null;
     private static final int REQUEST_CODE_SITE_PERMISSIONS = 102;
     private BrowserController.RuntimePermissionCallback mPendingRuntimePermissionCallback = null;
     private String[] mPendingRuntimePermissions = null;
@@ -673,6 +683,13 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 public void onRunCommand(UserscriptManager.MenuCommand cmd) {
                     if (mController != null) mController.runUserscriptCommand(cmd);
                 }
+
+                @Override
+                public void onOpenMarketUrl(String url) {
+                    if (mController != null && url != null) {
+                        mController.loadUrl(url, true);
+                    }
+                }
             }
         );
         attachModalSheet(mUserscriptSheet);
@@ -802,6 +819,116 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
         );
         attachModalSheet(mVeilPrivacyCenterSheet);
+
+        // 7b. Extensions Hub & Tools Center
+        mExtensionsHubSheet = new VeilExtensionsHubSheet(
+            this,
+            mController.getExtensionManager(),
+            mController.getExtensionRuntime(),
+            mController.getUserscriptManager(),
+            mController.getContainerManager(),
+            new VeilExtensionsHubSheet.HubActionListener() {
+                @Override
+                public String getCurrentUrl() {
+                    BrowserController.TabSession cur = mController.getActiveTab();
+                    return cur != null ? cur.url : "";
+                }
+
+                @Override
+                public String getCurrentContainerId() {
+                    return mController.getActiveContainerId();
+                }
+
+                @Override
+                public boolean isCurrentStealth() {
+                    VeilContainerEnv.Profile p = mController.getContainerEnv();
+                    return p != null && p.isIsolated();
+                }
+
+                @Override
+                public void onOpenUrl(String url) {
+                    if (url != null) mController.loadUrl(url, true);
+                }
+
+                @Override
+                public void onOpenUrlInContainer(String url, String containerId) {
+                    if (url != null) mController.openNewTabInContainer(url, containerId, true);
+                }
+
+                @Override
+                public void onOpenUserscripts() {
+                    mUserscriptSheet.renderScripts();
+                    mOverlayStack.openRootModal(mUserscriptSheet);
+                }
+
+                @Override
+                public void onRunUserscript(UserscriptMeta meta) {
+                    boolean ok = mController.runUserscriptNow(meta);
+                    if (ok) {
+                        AcidFeedback.ok(BrowserActivity.this, "已执行「" + meta.name + "」");
+                    } else {
+                        AcidFeedback.warn(BrowserActivity.this, "「" + meta.name + "」当前不可执行");
+                    }
+                }
+
+                @Override
+                public void onQueryUserscriptCommands(UserscriptManager.MenuCommandsCallback cb) {
+                    mController.queryUserscriptCommands(cb);
+                }
+
+                @Override
+                public void onRunUserscriptCommand(UserscriptManager.MenuCommand cmd) {
+                    mController.runUserscriptCommand(cmd);
+                }
+
+                @Override
+                public void onFindInPage() {
+                    showFindInPageBar();
+                }
+
+                @Override
+                public void onAddToHomeScreen() {
+                    WebAppShortcutManager.promptInstallCurrentTab(BrowserActivity.this, mController, mIsDarkMode);
+                }
+
+                @Override
+                public void onOpenContainers() {
+                    if (mVeilContainerSheet != null) {
+                        mVeilContainerSheet.renderContent();
+                        mOverlayStack.openRootModal(mVeilContainerSheet);
+                    }
+                }
+
+                @Override
+                public void onOpenPrivacyCenter() {
+                    openPrivacyCenterSheet(null, null, VeilPrivacyCenterSheet.TAB_CURRENT_SITE);
+                }
+
+                @Override
+                public void onOpenProxySubscriptions() {
+                    if (mProxySubSheet != null) {
+                        mProxySubSheet.prepareBrowseMode();
+                        mOverlayStack.openRootModal(mProxySubSheet);
+                    }
+                }
+
+                @Override
+                public void onToggleDevTools() {
+                    mController.toggleDevToolsOnActiveTab();
+                }
+
+                @Override
+                public void onRequestImportLocalExtension() {
+                    requestLocalExtensionImportPicker();
+                }
+
+                @Override
+                public void onExtensionsChanged() {
+                    updateStoreDetectBanner();
+                }
+            }
+        );
+        attachModalSheet(mExtensionsHubSheet);
 
         // 8. Model Provider Configuration
         mProviderConfigSheet = new ModelProviderConfigSheet(
@@ -1138,6 +1265,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 if (mMcpSheet != null) {
                     mMcpSheet.renderContent();
                     mOverlayStack.openRootModal(mMcpSheet);
+                }
+            }
+
+            @Override
+            public void onOpenExtensionsHub() {
+                if (mExtensionsHubSheet != null) {
+                    mExtensionsHubSheet.renderContent();
+                    mOverlayStack.openRootModal(mExtensionsHubSheet);
                 }
             }
 
@@ -1545,6 +1680,12 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
+        mFindInPageBar = buildFindInPageBar();
+        mFindInPageBar.setVisibility(View.GONE);
+        mMainContentLayout.addView(mFindInPageBar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
         // --- Center Viewport ---
         mCenterFrame = new WindowPixelCopyCapturer.MaskingFrameLayout(this);
         mWebViewContainer = new FrameLayout(this);
@@ -1572,6 +1713,13 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
         mMainContentLayout.addView(mCenterFrame, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+
+        // --- Chrome / Edge Store Auto-Detect Extension Install Banner ---
+        mStoreDetectBar = buildStoreDetectBar();
+        mStoreDetectBar.setVisibility(View.GONE);
+        mMainContentLayout.addView(mStoreDetectBar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
         // --- Bottom Same-Site Multi-Account Quick-Switch Strip ---
@@ -2038,12 +2186,13 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         AcidBottomSheetView[] allSheets = new AcidBottomSheetView[]{
             mSettingsSheet, mAboutSheet, mMcpSheet, mAdBlockSheet, mStealthSheet,
             mVeilContainerSheet, mCookieKeepAliveSheet, mProxySubSheet, mVeilPrivacyCenterSheet,
-            mUserscriptSheet, mSkillSheet, mBookmarksHistorySheet,
+            mExtensionsHubSheet, mUserscriptSheet, mSkillSheet, mBookmarksHistorySheet,
             mDownloadsSheet, mDownloadConfirmSheet, mSessionsSheet,
             mModelSelectorSheet, mProviderConfigSheet
         };
         updateContainerBadge();
         updateAccountStrip();
+        updateStoreDetectBanner();
         for (AcidBottomSheetView s : allSheets) {
             if (s == null) continue;
             if (s.isShowing()) {
@@ -2573,6 +2722,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         updateAddressBarVisual();
         updateContainerBadge();
         updateAccountStrip();
+        styleFindInPageBar();
+        styleStoreDetectBar();
         mProgressBar.setBackgroundColor(accent);
 
         if (mBtnTabs != null) {
@@ -2654,6 +2805,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 }
                 updateNavButtons();
                 updateAccountStrip();
+                updateStoreDetectBanner();
             }
         });
     }
@@ -2785,6 +2937,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 mIconTabs.setCount(tabCount);
                 updateNavButtons();
                 updateAccountStrip();
+                updateStoreDetectBanner();
                 if (mTabsOverview != null && mTabsOverview.isShowing()) {
                     mTabsOverview.renderTabsGrid();
                 }
@@ -3758,7 +3911,217 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             handleBackupZipImportResult(resultCode, data);
             return;
         }
+        if (requestCode == REQUEST_CODE_IMPORT_EXTENSION) {
+            handleLocalExtensionImportResult(resultCode, data);
+            return;
+        }
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private void requestLocalExtensionImportPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, REQUEST_CODE_IMPORT_EXTENSION);
+        } catch (Throwable t) {
+            AcidFeedback.error(this, "无法打开文件选择器");
+        }
+    }
+
+    private void handleLocalExtensionImportResult(int resultCode, Intent data) {
+        if (resultCode != RESULT_OK || data == null || data.getData() == null || mExtensionsHubSheet == null) {
+            return;
+        }
+        final Uri uri = data.getData();
+        AcidAsync.run(new AcidAsync.Task<byte[]>() {
+            @Override
+            public byte[] execute() throws Exception {
+                java.io.InputStream is = getContentResolver().openInputStream(uri);
+                if (is == null) throw new java.io.IOException("Cannot open file");
+                try {
+                    return AcidIo.readBytesCapped(is, VeilExtensionManager.MAX_CRX_DOWNLOAD_BYTES);
+                } finally {
+                    is.close();
+                }
+            }
+        }, new AcidAsync.Callback<byte[]>() {
+            @Override
+            public void onSuccess(byte[] bytes) {
+                String hint = uri.getLastPathSegment();
+                mExtensionsHubSheet.startLocalArchiveInstall(hint != null ? hint : "extension.crx", bytes);
+            }
+
+            @Override
+            public void onError(Exception error) {
+                AcidFeedback.error(BrowserActivity.this, "读取扩展文件失败: "
+                    + (error != null && error.getMessage() != null ? error.getMessage() : "IO error"));
+            }
+        });
+    }
+
+    private LinearLayout buildFindInPageBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(10), dp(6), dp(8), dp(6));
+
+        mFindInPageInput = new EditText(this);
+        mFindInPageInput.setHint(AcidLocale.isEn() ? "Find in page..." : "在当前网页中查找...");
+        mFindInPageInput.setSingleLine(true);
+        mFindInPageInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+        mFindInPageInput.setPadding(dp(10), dp(6), dp(10), dp(6));
+        mFindInPageInput.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (mController != null) mController.findAllInActivePage(s != null ? s.toString() : "");
+            }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        });
+        bar.addView(mFindInPageInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        AcidIcons.SvgIconView btnPrev = new AcidIcons.SvgIconView(this, AcidIcons.ICON_CHEVRON_UP, AcidTheme.icon(mIsDarkMode), 18);
+        btnPrev.setPadding(dp(8), dp(8), dp(8), dp(8));
+        btnPrev.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { if (mController != null) mController.findNextInActivePage(false); }
+        });
+        bar.addView(btnPrev);
+
+        AcidIcons.SvgIconView btnNext = new AcidIcons.SvgIconView(this, AcidIcons.ICON_CHEVRON_DOWN, AcidTheme.icon(mIsDarkMode), 18);
+        btnNext.setPadding(dp(8), dp(8), dp(8), dp(8));
+        btnNext.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { if (mController != null) mController.findNextInActivePage(true); }
+        });
+        bar.addView(btnNext);
+
+        AcidIcons.SvgIconView btnClose = new AcidIcons.SvgIconView(this, AcidIcons.ICON_CLOSE, AcidTheme.icon(mIsDarkMode), 18);
+        btnClose.setPadding(dp(8), dp(8), dp(8), dp(8));
+        btnClose.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { hideFindInPageBar(); }
+        });
+        bar.addView(btnClose);
+        return bar;
+    }
+
+    private void styleFindInPageBar() {
+        if (mFindInPageBar == null) return;
+        mFindInPageBar.setBackgroundColor(AcidTheme.surface(mIsDarkMode));
+        if (mFindInPageInput != null) {
+            mFindInPageInput.setTextColor(AcidTheme.text(mIsDarkMode));
+            mFindInPageInput.setHintTextColor(AcidTheme.muted(mIsDarkMode));
+            mFindInPageInput.setBackground(AcidTheme.pillBg(
+                this, AcidTheme.menuItemBg(mIsDarkMode), AcidTheme.border(mIsDarkMode), AcidTheme.RADIUS_CONTROL
+            ));
+        }
+    }
+
+    private void showFindInPageBar() {
+        if (mFindInPageBar == null) return;
+        styleFindInPageBar();
+        mFindInPageBar.setVisibility(View.VISIBLE);
+        if (mFindInPageInput != null) {
+            mFindInPageInput.requestFocus();
+            android.view.inputmethod.InputMethodManager imm =
+                (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(mFindInPageInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    private void hideFindInPageBar() {
+        if (mFindInPageBar != null) mFindInPageBar.setVisibility(View.GONE);
+        if (mFindInPageInput != null) mFindInPageInput.setText("");
+        if (mController != null) mController.clearFindInActivePage();
+    }
+
+    private LinearLayout buildStoreDetectBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(12), dp(7), dp(8), dp(7));
+
+        mStoreDetectLabel = new TextView(this);
+        mStoreDetectLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+        mStoreDetectLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        mStoreDetectLabel.setSingleLine(true);
+        mStoreDetectLabel.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(mStoreDetectLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        mStoreDetectActionBtn = new TextView(this);
+        mStoreDetectActionBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+        mStoreDetectActionBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        mStoreDetectActionBtn.setTextColor(Color.WHITE);
+        mStoreDetectActionBtn.setPadding(dp(11), dp(5), dp(11), dp(5));
+        mStoreDetectActionBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (mExtensionsHubSheet != null && mDetectedStoreType != null && mDetectedStoreExtId != null) {
+                    mExtensionsHubSheet.startStoreInstall(mDetectedStoreType, mDetectedStoreExtId);
+                }
+            }
+        });
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        aLp.leftMargin = dp(8);
+        bar.addView(mStoreDetectActionBtn, aLp);
+
+        AcidIcons.SvgIconView btnDismiss = new AcidIcons.SvgIconView(this, AcidIcons.ICON_CLOSE, AcidTheme.muted(mIsDarkMode), 16);
+        btnDismiss.setPadding(dp(8), dp(6), dp(6), dp(6));
+        btnDismiss.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                mDismissedStoreExtId = mDetectedStoreExtId;
+                if (mStoreDetectBar != null) mStoreDetectBar.setVisibility(View.GONE);
+            }
+        });
+        bar.addView(btnDismiss);
+        return bar;
+    }
+
+    private void styleStoreDetectBar() {
+        if (mStoreDetectBar == null) return;
+        int accent = AcidTheme.accent(mIsDarkMode);
+        mStoreDetectBar.setBackgroundColor(AcidTheme.softTint(accent, mIsDarkMode ? 38 : 22));
+        if (mStoreDetectLabel != null) mStoreDetectLabel.setTextColor(AcidTheme.text(mIsDarkMode));
+        if (mStoreDetectActionBtn != null) {
+            mStoreDetectActionBtn.setBackground(AcidTheme.pillBg(this, accent, 0, AcidTheme.RADIUS_PILL));
+        }
+    }
+
+    private void updateStoreDetectBanner() {
+        if (mStoreDetectBar == null || mController == null) return;
+        if (mIsFullscreenMode || mIsPwaStandalone || isChromeLockedByAgent()) {
+            mStoreDetectBar.setVisibility(View.GONE);
+            return;
+        }
+        BrowserController.TabSession tab = mController.getActiveTab();
+        String url = tab != null ? tab.url : "";
+        VeilExtensionManager.ParsedStoreRef ref = VeilExtensionManager.parseStoreInput(url);
+        if (ref == null || ref.extensionId.equals(mDismissedStoreExtId)) {
+            mDetectedStoreType = null;
+            mDetectedStoreExtId = null;
+            mStoreDetectBar.setVisibility(View.GONE);
+            return;
+        }
+        mDetectedStoreType = ref.store;
+        mDetectedStoreExtId = ref.extensionId;
+        boolean installed = mController.getExtensionManager() != null
+            && mController.getExtensionManager().getExtension(ref.extensionId) != null;
+        boolean en = AcidLocale.isEn();
+        String storeName = VeilExtensionManager.STORE_EDGE.equals(ref.store) ? "Edge" : "Chrome";
+        if (installed) {
+            mStoreDetectLabel.setText(en
+                ? ("🧩 " + storeName + " extension already installed")
+                : ("🧩 检测到 " + storeName + " 扩展（已安装，可重新安装更新）"));
+            mStoreDetectActionBtn.setText(en ? "Reinstall" : "更新安装");
+        } else {
+            mStoreDetectLabel.setText(en
+                ? ("🧩 " + storeName + " extension detected · One-tap install")
+                : ("🧩 检测到 " + storeName + " 扩展 · 一键安装到 Veil"));
+            mStoreDetectActionBtn.setText(en ? "Install" : "安装");
+        }
+        styleStoreDetectBar();
+        mStoreDetectBar.setVisibility(View.VISIBLE);
     }
 
     private BrowserBackupManager.WorkspaceTarget createBackupWorkspaceTarget() {

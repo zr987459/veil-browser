@@ -13,6 +13,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -31,7 +33,16 @@ public class UserscriptHttpHandler {
     private static final int DEFAULT_TIMEOUT_MS = 15000;
     private static final int MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MB safe cap for JS evaluation
 
+    public interface ProxyPortProvider {
+        int getActiveLocalProxyPort();
+    }
+
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private volatile ProxyPortProvider mProxyPortProvider;
+
+    public void setProxyPortProvider(ProxyPortProvider provider) {
+        mProxyPortProvider = provider;
+    }
 
     /** In-flight requests by script-chosen id, so GM_xmlhttpRequest(...).abort() works. */
     private final java.util.concurrent.ConcurrentHashMap<String, Inflight> mInflight =
@@ -45,6 +56,10 @@ public class UserscriptHttpHandler {
     }
 
     public void executeRequest(final WebView webView, final JSONObject details) {
+        executeRequest(webView, details, VeilContainerManager.DEFAULT_CONTAINER_ID);
+    }
+
+    public void executeRequest(final WebView webView, final JSONObject details, final String containerId) {
         if (details == null) return;
 
         final String reqId = details.optString("id", "");
@@ -58,7 +73,7 @@ public class UserscriptHttpHandler {
         flight.handle = AcidAsync.run(new AcidAsync.Task<JSONObject>() {
             @Override
             public JSONObject execute() throws Exception {
-                return doHttpRequest(details, flight);
+                return doHttpRequest(details, flight, null, containerId);
             }
         }, new AcidAsync.Callback<JSONObject>() {
             @Override
@@ -119,14 +134,15 @@ public class UserscriptHttpHandler {
     }
 
     JSONObject executeRequestForTest(JSONObject details, AcidHttp.UrlValidator validator) throws Exception {
-        return doHttpRequest(details, new Inflight(), validator);
+        return doHttpRequest(details, new Inflight(), validator, null);
     }
 
-    private JSONObject doHttpRequest(JSONObject details, Inflight flight) throws Exception {
-        return doHttpRequest(details, flight, null);
-    }
-
-    private JSONObject doHttpRequest(JSONObject details, Inflight flight, AcidHttp.UrlValidator validatorOverride) throws Exception {
+    private JSONObject doHttpRequest(
+        JSONObject details,
+        Inflight flight,
+        AcidHttp.UrlValidator validatorOverride,
+        String containerId
+    ) throws Exception {
         String urlStr = details.optString("url", "").trim();
         if (urlStr.isEmpty()) {
             throw new IllegalArgumentException("Missing request url");
@@ -162,6 +178,12 @@ public class UserscriptHttpHandler {
         String statusText = "";
         Map<String, List<String>> headerFields = null;
 
+        int localProxyPort = mProxyPortProvider != null ? mProxyPortProvider.getActiveLocalProxyPort() : 0;
+        Proxy proxy = localProxyPort > 0
+            ? new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", localProxyPort))
+            : Proxy.NO_PROXY;
+        CookieManager cookieMgr = resolveCookieManager(containerId);
+
         boolean connected = false;
         for (int redirects = 0; redirects <= AcidHttp.MAX_REDIRECTS; redirects++) {
             URL url = new URL(currentUrl);
@@ -170,7 +192,7 @@ public class UserscriptHttpHandler {
             } else {
                 validateAllowedHttpTarget(url);
             }
-            HttpURLConnection nextConn = (HttpURLConnection) url.openConnection();
+            HttpURLConnection nextConn = (HttpURLConnection) url.openConnection(proxy);
             conn = nextConn;
             flight.conn = nextConn;
             boolean transferOwnership = false;
@@ -181,11 +203,10 @@ public class UserscriptHttpHandler {
                 nextConn.setInstanceFollowRedirects(false); // Manually handle redirects to enforce security policy and sync cookies
                 nextConn.setRequestProperty("User-Agent", ua);
 
-                // Inject site cookies if available
+                // Inject site cookies if available (isolated to the tab's container)
                 try {
-                    CookieManager cm = CookieManager.getInstance();
-                    if (cm != null) {
-                        String cookie = cm.getCookie(currentUrl);
+                    if (cookieMgr != null) {
+                        String cookie = cookieMgr.getCookie(currentUrl);
                         if (cookie != null && !cookie.isEmpty()) {
                             nextConn.setRequestProperty("Cookie", cookie);
                         }
@@ -215,7 +236,7 @@ public class UserscriptHttpHandler {
                 statusText = nextConn.getResponseMessage();
                 if (statusText == null) statusText = "";
 
-                // Synchronize Set-Cookie headers back to CookieManager
+                // Synchronize Set-Cookie headers back to isolated container CookieManager
                 headerFields = nextConn.getHeaderFields();
                 if (headerFields != null) {
                     for (Map.Entry<String, List<String>> entry : headerFields.entrySet()) {
@@ -223,9 +244,8 @@ public class UserscriptHttpHandler {
                         if (key != null && "set-cookie".equalsIgnoreCase(key)) {
                             for (String val : entry.getValue()) {
                                 try {
-                                    CookieManager cm = CookieManager.getInstance();
-                                    if (cm != null && val != null) {
-                                        cm.setCookie(currentUrl, val);
+                                    if (cookieMgr != null && val != null) {
+                                        cookieMgr.setCookie(currentUrl, val);
                                     }
                                 } catch (Throwable ignored) {}
                             }
@@ -273,9 +293,8 @@ public class UserscriptHttpHandler {
         }
 
         try {
-            CookieManager cm = CookieManager.getInstance();
-            if (cm != null) {
-                cm.flush();
+            if (cookieMgr != null) {
+                cookieMgr.flush();
             }
         } catch (Throwable ignored) {}
 
@@ -435,6 +454,17 @@ public class UserscriptHttpHandler {
                 }
             }
         });
+    }
+
+    private static CookieManager resolveCookieManager(String containerId) {
+        try {
+            if (containerId != null && !containerId.trim().isEmpty()) {
+                return VeilContainerManager.getCookieManagerForContainer(containerId);
+            }
+            return CookieManager.getInstance();
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     /**
