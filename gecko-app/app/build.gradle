@@ -12,7 +12,7 @@ def hasReleaseKeystore = releaseKeystorePath != null && !releaseKeystorePath.tri
 
 android {
     namespace "com.ziro.veil.gecko"
-    compileSdk 35
+    compileSdk 36
 
     defaultConfig {
         applicationId "com.ziro.veil.gecko"
