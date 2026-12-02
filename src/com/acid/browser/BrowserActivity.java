@@ -3935,30 +3935,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             return;
         }
         final Uri uri = data.getData();
-        AcidAsync.run(new AcidAsync.Task<byte[]>() {
-            @Override
-            public byte[] execute() throws Exception {
-                java.io.InputStream is = getContentResolver().openInputStream(uri);
-                if (is == null) throw new java.io.IOException("Cannot open file");
-                try {
-                    return AcidIo.readBytesCapped(is, VeilExtensionManager.MAX_CRX_DOWNLOAD_BYTES);
-                } finally {
-                    is.close();
-                }
-            }
-        }, new AcidAsync.Callback<byte[]>() {
-            @Override
-            public void onSuccess(byte[] bytes) {
-                String hint = uri.getLastPathSegment();
-                mExtensionsHubSheet.startLocalArchiveInstall(hint != null ? hint : "extension.crx", bytes);
-            }
-
-            @Override
-            public void onError(Exception error) {
-                AcidFeedback.error(BrowserActivity.this, "读取扩展文件失败: "
-                    + (error != null && error.getMessage() != null ? error.getMessage() : "IO error"));
-            }
-        });
+        String hint = uri.getLastPathSegment();
+        mExtensionsHubSheet.startLocalArchiveUriInstall(hint != null ? hint : "extension.crx", uri);
     }
 
     private LinearLayout buildFindInPageBar() {

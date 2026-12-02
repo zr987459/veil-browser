@@ -820,6 +820,38 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
         });
     }
 
+    public void startLocalArchiveUriInstall(final String fileNameHint, final android.net.Uri uri) {
+        final Context ctx = getContext();
+        if (mExtManager == null || uri == null) return;
+        final boolean en = AcidLocale.isEn();
+        AcidFeedback.info(ctx, en ? "Unpacking extension archive..." : "正在流式解包扩展文件...");
+        AcidAsync.run(new AcidAsync.Task<VeilExtensionManager.PreparedInstall>() {
+            @Override
+            public VeilExtensionManager.PreparedInstall execute() throws Exception {
+                java.io.InputStream is = ctx.getContentResolver().openInputStream(uri);
+                if (is == null) {
+                    throw new java.io.IOException("Cannot open file");
+                }
+                try {
+                    return mExtManager.prepareFromLocalStream(fileNameHint, is);
+                } finally {
+                    is.close();
+                }
+            }
+        }, new AcidAsync.Callback<VeilExtensionManager.PreparedInstall>() {
+            @Override
+            public void onSuccess(VeilExtensionManager.PreparedInstall prepared) {
+                showInstallConfirmDialog(prepared);
+            }
+
+            @Override
+            public void onError(Exception error) {
+                String msg = error != null && error.getMessage() != null ? error.getMessage() : "Invalid package";
+                AcidFeedback.error(ctx, (en ? "Unpack failed: " : "解包失败: ") + msg);
+            }
+        });
+    }
+
     public void showInstallConfirmDialog(final VeilExtensionManager.PreparedInstall prepared) {
         final Context ctx = getContext();
         if (prepared == null || mExtManager == null) return;

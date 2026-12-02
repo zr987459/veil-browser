@@ -246,7 +246,10 @@ public final class VeilExtensionRuntime {
     // =========================================================================
 
     public boolean hasMatchingExtensions(String url, boolean isStealth) {
-        if (mManager == null || url == null || isInternalBlockedUrl(url)) return false;
+        if (mManager == null || url == null || isInternalBlockedUrl(url)
+            || VeilContainerEnv.isSensitiveAuthUrl(url)) {
+            return false;
+        }
         for (VeilExtensionManager.ExtensionRecord rec : mManager.listExtensions()) {
             if (!rec.enabled) continue;
             if (isStealth && !rec.allowInStealth) continue;
@@ -257,6 +260,10 @@ public final class VeilExtensionRuntime {
             }
         }
         return false;
+    }
+
+    public boolean shouldAttachBridgeForPage(String url, boolean isStealth) {
+        return hasMatchingExtensions(url, isStealth);
     }
 
     public void syncPageBridge(WebView wv, String url, String containerId, boolean isStealth) {
@@ -285,7 +292,12 @@ public final class VeilExtensionRuntime {
         boolean isStealth,
         String runAt
     ) {
-        if (wv == null || mManager == null || url == null || isInternalBlockedUrl(url)) return;
+        if (wv == null) return;
+        if (mManager == null || url == null || isInternalBlockedUrl(url)
+            || VeilContainerEnv.isSensitiveAuthUrl(url)) {
+            detachFromWebView(wv);
+            return;
+        }
         List<VeilExtensionManager.ExtensionRecord> records = mManager.listExtensions();
         boolean anyMatched = false;
 
@@ -655,6 +667,14 @@ public final class VeilExtensionRuntime {
 
     private void attachBridge(WebView wv, String containerId, boolean isPopup) {
         if (wv == null) return;
+        if (!isPopup) {
+            String curUrl = null;
+            try { curUrl = wv.getUrl(); } catch (Exception ignored) {}
+            if (VeilContainerEnv.isSensitiveAuthUrl(curUrl)) {
+                detachFromWebView(wv);
+                return;
+            }
+        }
         String normCid = VeilContainerManager.normalizeContainerId(containerId);
         synchronized (mPageBridges) {
             ExtNativeBridge existing = mPageBridges.get(wv);

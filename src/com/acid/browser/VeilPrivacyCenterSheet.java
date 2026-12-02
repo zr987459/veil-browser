@@ -275,6 +275,14 @@ public class VeilPrivacyCenterSheet extends AcidBottomSheetView {
                     }
                 )
             ));
+
+            if (VeilContainerEnv.isGoogleAuthUrl(finalUrl)) {
+                container.addView(AcidWidgets.descriptionText(
+                    ctx,
+                    mIsDarkMode,
+                    "提示：若之前旧版曾在 Google 登录失败并被种下风控 Cookie，请先点击上方「清除当前网站 Cookie 与存储」后再重新登录。"
+                ));
+            }
         } else {
             LinearLayout infoCard = AcidWidgets.contentCard(ctx, mIsDarkMode);
             TextView tvInfo = new TextView(ctx);
@@ -402,7 +410,30 @@ public class VeilPrivacyCenterSheet extends AcidBottomSheetView {
                         AcidFeedback.info(ctx, isChecked ? "已开启阻止媒体自动播放" : "已允许媒体自动播放");
                     }
                 }
+            ),
+            AcidWidgets.switchRow(
+                ctx,
+                mIsDarkMode,
+                AcidIcons.ICON_SHIELD,
+                AcidTheme.COLOR_GREEN,
+                "Google 登录兼容模式",
+                "登录 accounts.google.com 时自动切换纯净兼容 UA 防「浏览器不安全」拦截，登录后自动恢复原容器指纹",
+                pm.isGoogleSignInCompatEnabled(),
+                new AcidWidgets.OnToggleListener() {
+                    @Override
+                    public void onToggle(boolean isChecked) {
+                        pm.setGoogleSignInCompatEnabled(isChecked);
+                        mController.syncPrivacySettingsToTabs();
+                        AcidFeedback.info(ctx, isChecked ? "已开启 Google 登录兼容模式" : "已关闭 Google 登录兼容模式");
+                    }
+                }
             )
+        ));
+
+        container.addView(AcidWidgets.descriptionText(
+            ctx,
+            mIsDarkMode,
+            "提示：若旧版曾登录 Google 失败，建议先到「当前网站 → 清除当前网站 Cookie 与存储」清理失败缓存后再重试。"
         ));
 
         container.addView(AcidWidgets.sectionHeader(ctx, mIsDarkMode, "默认硬件权限策略"));

@@ -166,6 +166,22 @@ async function runTests() {
   assert(!offer.sdp.includes('192.168.1.10'), 'Host candidate stripped from SDP');
   assert(offer.sdp.includes('typ relay'), 'Relay candidate preserved in SDP');
 
+  // 4. Google Auth Compat JS checks (extracted from buildGoogleAuthCompatScript)
+  const compatMatch = src.match(/buildGoogleAuthCompatScript\(\)\s*\{[\s\S]*?return String\.join\("\\n",\s*([\s\S]*?)\n\s*\);/);
+  assert(compatMatch, 'Could not locate buildGoogleAuthCompatScript in VeilAntiDetectJs.java');
+  const compatJs = compatMatch[1].split('\n').map((l) => {
+    const t = l.trim().replace(/,$/, '');
+    return t.startsWith('"') ? JSON.parse(t) : '';
+  }).join('\n');
+  new vm.Script(compatJs, { filename: 'veil_google_auth_compat.js' });
+  const cAuth = makeRealm('https://accounts.google.com/v3/signin');
+  Object.defineProperty(cAuth.Navigator.prototype, 'userAgentData', { get: () => ({ brands: [] }), configurable: true });
+  cAuth.chrome = { runtime: {} };
+  vm.runInNewContext(compatJs, cAuth);
+  assert.strictEqual(cAuth.navigator.userAgentData, undefined, 'userAgentData hidden in Google auth compat');
+  assert.strictEqual(cAuth.navigator.webdriver, false, 'webdriver hidden in Google auth compat');
+  assert.strictEqual(cAuth.chrome, undefined, 'window.chrome hidden in Google auth compat');
+
   console.log('[VeilTests] VeilAntiDetectJs VM behavioral checks passed!');
 }
 

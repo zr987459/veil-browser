@@ -264,8 +264,13 @@ public final class TestRunner {
         });
 
         // 42. Phase 3A.6: Dual-Store Chrome/Edge CRX Extension Engine, Runtime Matcher & Userscript Stealth Policy
-        run("42. Phase 3A.6: Dual-Store CRX2/CRX3 Parser, Zip-Slip Guard, Pattern Matcher & Userscript allowInStealth", new TestCase() {
+        run("42. Phase 3A.6: Dual-Store CRX2/CRX3 Parser, Streaming Unpack, Zip-Slip Guard, Pattern Matcher & Userscript allowInStealth", new TestCase() {
             @Override public void execute() throws Exception { testPhase3a6DualStoreExtensionsAndUserscripts(); }
+        });
+
+        // 43. Phase 3A.7: Google Sign-In Compatibility, Clean UserAgentMetadata, Zero-Bridge Auth Isolation & Large Extension Limits
+        run("43. Phase 3A.7: Google Sign-In Compat, Sanitized UserAgentMetadata, Zero-Bridge Auth Isolation & Privacy Switch", new TestCase() {
+            @Override public void execute() throws Exception { testPhase3a7GoogleSignInCompatAndCleanMetadata(); }
         });
 
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
@@ -7878,6 +7883,11 @@ public final class TestRunner {
         assertEquals(cleanZip.length, extractedFromCrx2.length, "CRX2 stripped exact ZIP payload");
         assertTrue(extractedFromCrx3[0] == 'P' && extractedFromCrx3[1] == 'K', "CRX3 starts with PK");
 
+        assertEquals(80 * 1024 * 1024, VeilExtensionManager.MAX_CRX_DOWNLOAD_BYTES, "Raised CRX download limit to 80 MB");
+        assertEquals(200L * 1024L * 1024L, VeilExtensionManager.MAX_UNPACKED_BYTES, "Raised unpacked limit to 200 MB");
+        assertEquals(10_000, VeilExtensionManager.MAX_ZIP_ENTRIES, "Raised max zip entries to 10,000");
+        assertTrue(VeilExtensionManager.DOWNLOAD_TIMEOUT_MS >= 45_000, "Download timeout >= 45s for large proxy CRX");
+
         File p3a6Dir = File.createTempFile("acid_p3a6_", "_dir");
         p3a6Dir.delete();
         p3a6Dir.mkdirs();
@@ -7892,8 +7902,32 @@ public final class TestRunner {
             }
             assertTrue(caughtZipSlip, "Zip-Slip traversal entry must throw SecurityException");
 
-            // 3. Staging, locale resolution, compatibility grading & persistence
+            // Streaming CRX3 / CRX2 / ZIP unpack + temp cleanup
             VeilExtensionManager extMgr = new VeilExtensionManager(p3a6Dir);
+            VeilExtensionManager.PreparedInstall prepStreamCrx2 = extMgr.prepareFromLocalStream(
+                "stream_crx2.crx", new java.io.ByteArrayInputStream(crx2Bytes)
+            );
+            assertEquals("测试扩展", prepStreamCrx2.manifest.name, "Streaming CRX2 unpack resolved localized name");
+            extMgr.discardPreparedInstall(prepStreamCrx2);
+
+            boolean caughtStreamZipSlip = false;
+            try {
+                VeilExtensionManager.PreparedInstall badStream = extMgr.prepareFromLocalStream(
+                    "evil.crx", new java.io.ByteArrayInputStream(wrapAsCrx3(evilZip, 16))
+                );
+                extMgr.discardPreparedInstall(badStream);
+            } catch (SecurityException se) {
+                caughtStreamZipSlip = true;
+            }
+            assertTrue(caughtStreamZipSlip, "Streaming CRX unpack also enforces Zip-Slip guard");
+
+            File stagingDir = new File(p3a6Dir, "extensions_staging");
+            File[] leftoverTmp = stagingDir.listFiles(new java.io.FilenameFilter() {
+                @Override public boolean accept(File d, String n) { return n != null && n.endsWith(".crx.tmp"); }
+            });
+            assertTrue(leftoverTmp == null || leftoverTmp.length == 0, "Streaming CRX temp file cleaned up immediately");
+
+            // 3. Staging, locale resolution, compatibility grading & persistence
             VeilExtensionManager.PreparedInstall prepFull = extMgr.prepareFromLocalArchive("demo.crx", crx3Bytes);
             assertEquals("测试扩展", prepFull.manifest.name, "__MSG_appName__ resolved via zh_CN");
             assertEquals("中文描述", prepFull.manifest.description, "__MSG_appDesc__ resolved via zh_CN");
@@ -8012,6 +8046,166 @@ public final class TestRunner {
             }
         } finally {
             SkillStorageVault.deleteRecursiveSafe(p3a6Dir);
+        }
+    }
+
+    private static void testPhase3a7GoogleSignInCompatAndCleanMetadata() throws Exception {
+        // 1. Google auth & sensitive URL matching (including anti-spoofing)
+        assertTrue(VeilContainerEnv.isGoogleAuthUrl("https://accounts.google.com/v3/signin/identifier"),
+            "accounts.google.com matched");
+        assertTrue(VeilContainerEnv.isGoogleAuthUrl("https://accounts.google.com"),
+            "bare accounts.google.com matched");
+        assertTrue(VeilContainerEnv.isGoogleAuthUrl("https://sub.accounts.google.com/oauth"),
+            "*.accounts.google.com matched");
+        assertTrue(VeilContainerEnv.isGoogleAuthUrl("https://accounts.youtube.com/accounts/SetSID"),
+            "accounts.youtube.com matched");
+        assertTrue(VeilContainerEnv.isGoogleAuthUrl("https://consent.google.com/m?continue=https://www.google.com"),
+            "consent.google.com matched");
+        assertTrue(!VeilContainerEnv.isGoogleAuthUrl("https://www.google.com/search?q=veil"),
+            "www.google.com excluded");
+        assertTrue(!VeilContainerEnv.isGoogleAuthUrl("https://mail.google.com/mail/u/0/"),
+            "mail.google.com excluded");
+        assertTrue(!VeilContainerEnv.isGoogleAuthUrl("https://aistudio.google.com/"),
+            "aistudio.google.com excluded");
+        assertTrue(!VeilContainerEnv.isGoogleAuthUrl("https://evilaccounts.google.com/"),
+            "evilaccounts.google.com suffix spoof rejected");
+        assertTrue(!VeilContainerEnv.isGoogleAuthUrl("https://accounts.google.com.evil.org/"),
+            "accounts.google.com.evil.org domain spoof rejected");
+        assertTrue(VeilContainerEnv.isSensitiveAuthUrl("https://accounts.google.com/ServiceLogin"),
+            "isSensitiveAuthUrl covers Google auth");
+
+        // 2. Default container UserAgentMetadata sanitization + Firefox Sign-In UA check
+        assertTrue(VeilContainerEnv.UA_GOOGLE_SIGNIN_FIREFOX.contains("Firefox/136.0")
+            && VeilContainerEnv.UA_GOOGLE_SIGNIN_FIREFOX.contains("Android 14; Mobile")
+            && !VeilContainerEnv.UA_GOOGLE_SIGNIN_FIREFOX.contains("Chrome")
+            && !VeilContainerEnv.UA_GOOGLE_SIGNIN_FIREFOX.contains("; wv"),
+            "UA_GOOGLE_SIGNIN_FIREFOX format valid");
+
+        java.util.List<androidx.webkit.UserAgentMetadata.BrandVersion> origBrands =
+            new java.util.ArrayList<androidx.webkit.UserAgentMetadata.BrandVersion>();
+        origBrands.add(new androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
+            .setBrand("Android WebView")
+            .setMajorVersion("131")
+            .setFullVersion("131.0.6778.200")
+            .build());
+        origBrands.add(new androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
+            .setBrand("Chromium")
+            .setMajorVersion("131")
+            .setFullVersion("131.0.6778.200")
+            .build());
+        origBrands.add(new androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
+            .setBrand("Not_A Brand")
+            .setMajorVersion("24")
+            .setFullVersion("24.0.0.0")
+            .build());
+        androidx.webkit.UserAgentMetadata origMeta = new androidx.webkit.UserAgentMetadata.Builder()
+            .setBrandVersionList(origBrands)
+            .setPlatform("Android")
+            .setPlatformVersion("14.0.0")
+            .setArchitecture("")
+            .setModel("Pixel 8")
+            .setMobile(true)
+            .build();
+        androidx.webkit.UserAgentMetadata sanitized =
+            VeilContainerEnv.buildSanitizedMobileMetadata(origMeta, "131.0.6778.200");
+        assertTrue(sanitized != null, "Sanitized metadata non-null");
+        boolean sawGoogleChrome = false;
+        boolean sawAndroidWebView = false;
+        boolean sawChromium = false;
+        for (androidx.webkit.UserAgentMetadata.BrandVersion bv : sanitized.getBrandVersionList()) {
+            if ("Google Chrome".equals(bv.getBrand())) sawGoogleChrome = true;
+            if ("Android WebView".equals(bv.getBrand())) sawAndroidWebView = true;
+            if ("Chromium".equals(bv.getBrand())) sawChromium = true;
+        }
+        assertTrue(sawGoogleChrome && !sawAndroidWebView && sawChromium,
+            "Android WebView replaced by Google Chrome while retaining Chromium");
+        assertEquals("Pixel 8", sanitized.getModel(), "Real device model preserved in sanitized metadata");
+        assertTrue(sanitized.isMobile(), "Mobile flag preserved");
+
+        // 3. Zero-bridge isolation on sensitive auth URLs & on-demand extension bridge
+        File p3a7Dir = File.createTempFile("acid_p3a7_", "_dir");
+        p3a7Dir.delete();
+        p3a7Dir.mkdirs();
+        try {
+            File usDir = new File(p3a7Dir, "us");
+            usDir.mkdirs();
+            UserscriptManager usMgr = new UserscriptManager(usDir);
+            usMgr.installUserscript(
+                "global_test.user.js",
+                "// ==UserScript==\n// @name Global\n// @match *://*/*\n// @acid-stealth true\n// ==/UserScript==\nconsole.log(1);"
+            );
+            assertTrue(usMgr.shouldAttachBridgeForPage("https://example.org/article", false),
+                "Userscript bridge attaches on normal matching page");
+            assertTrue(!usMgr.shouldAttachBridgeForPage("https://accounts.google.com/v3/signin", false),
+                "Userscript bridge blocked on accounts.google.com (non-stealth)");
+            assertTrue(!usMgr.shouldAttachBridgeForPage("https://accounts.google.com/v3/signin", true),
+                "Userscript bridge blocked on accounts.google.com (stealth)");
+            assertTrue(!usMgr.shouldAttachBridgeForPage("https://consent.google.com/m", false),
+                "Userscript bridge blocked on consent.google.com");
+            assertTrue(usMgr.getApplicableScripts("https://accounts.google.com/v3/signin", false).isEmpty(),
+                "No applicable userscripts returned for Google auth page");
+
+            VeilExtensionManager extMgr = new VeilExtensionManager(p3a7Dir);
+            String scopedManifest = "{\n"
+                + "  \"manifest_version\": 3,\n"
+                + "  \"name\": \"Scoped Helper\",\n"
+                + "  \"version\": \"1.0.0\",\n"
+                + "  \"content_scripts\": [{\"matches\": [\"https://example.org/*\"], \"js\": [\"content.js\"]}]\n"
+                + "}";
+            byte[] scopedZip = buildTestExtensionZipBytes(scopedManifest, null, null, false);
+            VeilExtensionManager.PreparedInstall prep = extMgr.prepareFromLocalArchive("scoped.zip", scopedZip);
+            extMgr.commitPreparedInstall(prep);
+            VeilExtensionRuntime extRt = new VeilExtensionRuntime(extMgr);
+            assertTrue(extRt.shouldAttachBridgeForPage("https://example.org/app", false),
+                "Extension bridge attaches when extension matches example.org");
+            assertTrue(!extRt.shouldAttachBridgeForPage("https://www.google.com/", false),
+                "Extension bridge stays detached on non-matching www.google.com");
+
+            String allUrlsManifest = "{\n"
+                + "  \"manifest_version\": 3,\n"
+                + "  \"name\": \"All Sites Helper\",\n"
+                + "  \"version\": \"1.0.0\",\n"
+                + "  \"content_scripts\": [{\"matches\": [\"<all_urls>\"], \"js\": [\"content.js\"]}]\n"
+                + "}";
+            byte[] allZip = buildTestExtensionZipBytes(allUrlsManifest, null, null, false);
+            VeilExtensionManager.PreparedInstall prepAll = extMgr.prepareFromLocalArchive("all.zip", allZip);
+            extMgr.commitPreparedInstall(prepAll);
+            assertTrue(extRt.shouldAttachBridgeForPage("https://www.google.com/", false),
+                "Extension bridge attaches on normal page for <all_urls> extension");
+            assertTrue(!extRt.shouldAttachBridgeForPage("https://accounts.google.com/v3/signin", false),
+                "Extension bridge blocked on accounts.google.com even with <all_urls> extension");
+            assertTrue(!extRt.shouldAttachBridgeForPage("https://accounts.youtube.com/accounts/SetSID", true),
+                "Extension bridge blocked on accounts.youtube.com in stealth");
+
+            // 4. Minimal Google Auth Compat JS verification (must NOT touch Canvas/WebGL/Audio/WebRTC)
+            String authJs = VeilAntiDetectJs.buildGoogleAuthCompatScript();
+            assertTrue(authJs.contains("userAgentData") && authJs.contains("webdriver") && authJs.contains("chrome"),
+                "Google auth compat JS hides userAgentData, webdriver, chrome");
+            assertTrue(!authJs.contains("toDataURL") && !authJs.contains("WebGLRenderingContext")
+                && !authJs.contains("getChannelData") && !authJs.contains("RTCPeerConnection"),
+                "Google auth compat JS does not interfere with Canvas/WebGL/Audio/WebRTC");
+
+            // 5. VeilSitePrivacyManager googleSignInCompatEnabled persistence & locale
+            File privFile = new File(p3a7Dir, "veil_site_privacy.json");
+            VeilSitePrivacyManager pm1 = new VeilSitePrivacyManager(privFile);
+            assertTrue(pm1.isGoogleSignInCompatEnabled(), "googleSignInCompatEnabled defaults to true");
+            pm1.setGoogleSignInCompatEnabled(false);
+            VeilSitePrivacyManager pm2 = new VeilSitePrivacyManager(privFile);
+            assertTrue(!pm2.isGoogleSignInCompatEnabled(), "googleSignInCompatEnabled=false persisted");
+            pm2.setGoogleSignInCompatEnabled(true);
+            VeilSitePrivacyManager pm3 = new VeilSitePrivacyManager(privFile);
+            assertTrue(pm3.isGoogleSignInCompatEnabled(), "googleSignInCompatEnabled=true persisted");
+
+            boolean prevEn = AcidLocale.isEn();
+            try {
+                AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+                assertEquals("Google Sign-In Compatibility", AcidLocale.tr("Google 登录兼容模式"), "EN Google compat switch");
+                assertEquals("Google Sign-In compatibility enabled", AcidLocale.tr("已开启 Google 登录兼容模式"), "EN Google compat toast");
+            } finally {
+                AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
+            }
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(p3a7Dir);
         }
     }
 }

@@ -72,6 +72,7 @@ public final class VeilSitePrivacyManager {
     private boolean mBlockAutoplayMedia = false;
     private boolean mDefaultBlockLocation = false;
     private boolean mDefaultBlockCamera = false;
+    private boolean mGoogleSignInCompatEnabled = true;
 
     public VeilSitePrivacyManager(Context context) {
         this(context != null ? new File(context.getFilesDir(), FILE_NAME) : null);
@@ -395,6 +396,19 @@ public final class VeilSitePrivacyManager {
         if (changed) saveSync();
     }
 
+    public boolean isGoogleSignInCompatEnabled() {
+        synchronized (mLock) { return mGoogleSignInCompatEnabled; }
+    }
+
+    public void setGoogleSignInCompatEnabled(boolean enabled) {
+        boolean changed;
+        synchronized (mLock) {
+            changed = mGoogleSignInCompatEnabled != enabled;
+            mGoogleSignInCompatEnabled = enabled;
+        }
+        if (changed) saveSync();
+    }
+
     // ------------------------------------------------------------------ Persistence
 
     private void load() {
@@ -405,6 +419,7 @@ public final class VeilSitePrivacyManager {
             mBlockAutoplayMedia = false;
             mDefaultBlockLocation = false;
             mDefaultBlockCamera = false;
+            mGoogleSignInCompatEnabled = true;
 
             if (mFile == null || !mFile.exists() || !mFile.isFile()) return;
             try {
@@ -416,6 +431,7 @@ public final class VeilSitePrivacyManager {
                 mBlockAutoplayMedia = root.optBoolean("blockAutoplayMedia", false);
                 mDefaultBlockLocation = root.optBoolean("defaultBlockLocation", false);
                 mDefaultBlockCamera = root.optBoolean("defaultBlockCamera", false);
+                mGoogleSignInCompatEnabled = root.optBoolean("googleSignInCompatEnabled", true);
 
                 JSONObject sitesObj = root.optJSONObject("sitePermissions");
                 if (sitesObj != null) {
@@ -465,6 +481,7 @@ public final class VeilSitePrivacyManager {
                 root.put("blockAutoplayMedia", mBlockAutoplayMedia);
                 root.put("defaultBlockLocation", mDefaultBlockLocation);
                 root.put("defaultBlockCamera", mDefaultBlockCamera);
+                root.put("googleSignInCompatEnabled", mGoogleSignInCompatEnabled);
 
                 JSONObject sitesObj = new JSONObject();
                 for (Map.Entry<String, Map<String, String>> entry : mSitePolicies.entrySet()) {

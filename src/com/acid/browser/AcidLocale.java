@@ -1873,6 +1873,15 @@ public final class AcidLocale {
             "Requires a user gesture to play media with audio");
         EN_MAP.put("已开启阻止媒体自动播放", "Media autoplay blocking enabled");
         EN_MAP.put("已允许媒体自动播放", "Media autoplay allowed");
+        EN_MAP.put("Google 登录兼容模式", "Google Sign-In Compatibility");
+        EN_MAP.put("登录 accounts.google.com 时自动切换纯净兼容 UA 防「浏览器不安全」拦截，登录后自动恢复原容器指纹",
+            "Temporarily switches to a clean compatible UA on accounts.google.com to bypass \"browser may not be secure\" blocks, then restores container profile");
+        EN_MAP.put("已开启 Google 登录兼容模式", "Google Sign-In compatibility enabled");
+        EN_MAP.put("已关闭 Google 登录兼容模式", "Google Sign-In compatibility disabled");
+        EN_MAP.put("提示：若之前旧版曾在 Google 登录失败并被种下风控 Cookie，请先点击上方「清除当前网站 Cookie 与存储」后再重新登录。",
+            "Tip: If Google sign-in previously failed on an older version, tap \"Clear Site Cookies & Storage\" above before retrying.");
+        EN_MAP.put("提示：若旧版曾登录 Google 失败，建议先到「当前网站 → 清除当前网站 Cookie 与存储」清理失败缓存后再重试。",
+            "Tip: If Google sign-in previously failed on an older version, clear the site cookies & storage under Current Site before retrying.");
         EN_MAP.put("默认硬件权限策略", "Default Hardware Permission Policy");
         EN_MAP.put("默认拒绝位置权限请求", "Deny Location Requests by Default");
         EN_MAP.put("未单独授权的网站请求定位时直接拒绝，不再弹窗",

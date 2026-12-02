@@ -138,6 +138,11 @@
     <string name="userscript_markets">脚本市场</string>
     <string name="userscript_check_updates">全部更新</string>
 
+    <!-- Veil Phase 3A.7: Google Sign-In Compat & Large Extension Streaming -->
+    <string name="google_signin_compat_title">Google 登录兼容模式</string>
+    <string name="google_signin_compat_desc">登录 accounts.google.com 时自动切换纯净兼容 UA 防「浏览器不安全」拦截，登录后自动恢复原容器指纹</string>
+    <string name="google_signin_clear_hint">提示：若旧版曾登录 Google 失败，建议先到「当前网站 → 清除当前网站 Cookie 与存储」清理失败缓存后再重试。</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">确定</string>
     <string name="action_cancel">取消</string>

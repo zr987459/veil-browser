@@ -150,6 +150,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public VeilPinchZoom pinchZoom = null;
         public ScriptHandler veilScriptHandler = null;
         public String lastAppliedVeilKey = "";
+        public volatile boolean googleAuthCompatActive = false;
+        public volatile int googleAuthReloadGuard = 0;
+        public volatile String googleAuthLastRedirectUrl = "";
         public Bitmap snapshot = null;
 
         public TabSession(int id, WebView webView) {
@@ -1256,6 +1259,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         if (tab.title == null || tab.title.isEmpty()) {
             tab.title = targetUrl;
         }
+        syncGoogleAuthCompatForTargetUrl(tab, targetUrl);
         loadWebViewUrlWithVeilHeaders(tab, tab.webView, targetUrl);
     }
 
@@ -2201,6 +2205,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     });
                     return true;
                 }
+                if (handleGoogleAuthNavigationPreIntercept(tab, view, url)) {
+                    return true;
+                }
                 return handleUrlIntercept(tab, url);
             }
 
@@ -2237,6 +2244,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         });
                         return true;
                     }
+                    if (handleGoogleAuthNavigationPreIntercept(tab, view, u)) {
+                        return true;
+                    }
                     return handleUrlIntercept(tab, u);
                 }
                 return false;
@@ -2257,24 +2267,56 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     cancelPendingFileChooser("navigated");
                 }
                 mUploadManager.cancelForTab(tab.id, "navigated");
-                // Fallback for older WebViews lacking DOCUMENT_START_SCRIPT support
-                VeilContainerEnv.Profile tabEnv = getProfileForTab(tab);
-                if (tabEnv != null && tabEnv.isIsolated() && tab.veilScriptHandler == null
-                    && url != null && !url.startsWith("file://") && !url.startsWith("about:")
-                    && !url.startsWith("data:") && !url.startsWith("acid://")) {
-                    String effectiveUa = VeilContainerEnv.buildEffectiveUa(mContext, tabEnv, tab.isDesktopMode, null);
-                    String fallbackJs = VeilAntiDetectJs.build(mContext, tabEnv, tab.isDesktopMode, effectiveUa, "acid://");
-                    if (fallbackJs != null && !fallbackJs.isEmpty()) {
-                        view.evaluateJavascript(fallbackJs, null);
+
+                // 302 server-side redirect fallback: switch into/out of Google Sign-In compat mode immediately
+                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    if (isGoogleSignInCompatEnabled() && VeilContainerEnv.isGoogleAuthUrl(url)) {
+                        if (!tab.googleAuthCompatActive) {
+                            enterGoogleAuthCompatMode(tab);
+                            if (tab.googleAuthReloadGuard < 1) {
+                                tab.googleAuthReloadGuard++;
+                                tab.googleAuthLastRedirectUrl = url;
+                                view.stopLoading();
+                                loadWebViewUrlWithVeilHeaders(tab, view, url);
+                                return;
+                            }
+                        }
+                    } else if (tab.googleAuthCompatActive && !VeilContainerEnv.isGoogleAuthUrl(url)) {
+                        exitGoogleAuthCompatMode(tab);
                     }
                 }
-                // Install the phase bootstrap first; it reports document-start / end / idle
-                // back to us when the page really reaches them.
-                mUserscriptManager.injectBootstrap(view, url);
-                if (mExtensionRuntime != null) {
-                    mExtensionRuntime.injectMatchingExtensions(
-                        view, url, tab.containerId, tabEnv != null && tabEnv.isIsolated(), "document_start"
-                    );
+
+                VeilContainerEnv.Profile tabEnv = getProfileForTab(tab);
+                if (tab.googleAuthCompatActive || VeilContainerEnv.isGoogleAuthUrl(url)) {
+                    if (tab.googleAuthCompatActive && tab.veilScriptHandler == null
+                        && url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                        view.evaluateJavascript(VeilAntiDetectJs.buildGoogleAuthCompatScript(), null);
+                    }
+                    if (mUserscriptManager != null) {
+                        mUserscriptManager.detachFromWebView(view);
+                    }
+                    if (mExtensionRuntime != null) {
+                        mExtensionRuntime.detachFromWebView(view);
+                    }
+                } else {
+                    // Fallback for older WebViews lacking DOCUMENT_START_SCRIPT support
+                    if (tabEnv != null && tabEnv.isIsolated() && tab.veilScriptHandler == null
+                        && url != null && !url.startsWith("file://") && !url.startsWith("about:")
+                        && !url.startsWith("data:") && !url.startsWith("acid://")) {
+                        String effectiveUa = VeilContainerEnv.buildEffectiveUa(mContext, tabEnv, tab.isDesktopMode, null);
+                        String fallbackJs = VeilAntiDetectJs.build(mContext, tabEnv, tab.isDesktopMode, effectiveUa, "acid://");
+                        if (fallbackJs != null && !fallbackJs.isEmpty()) {
+                            view.evaluateJavascript(fallbackJs, null);
+                        }
+                    }
+                    // Install the phase bootstrap first; it reports document-start / end / idle
+                    // back to us when the page really reaches them.
+                    mUserscriptManager.injectBootstrap(view, url);
+                    if (mExtensionRuntime != null) {
+                        mExtensionRuntime.injectMatchingExtensions(
+                            view, url, tab.containerId, tabEnv != null && tabEnv.isIsolated(), "document_start"
+                        );
+                    }
                 }
                 AdBlockManager.getInstance(mContext).injectElementHidingCss(view, url);
                 if (mDataStore != null && mDataStore.isDoNotTrackEnabled()) {
@@ -2296,14 +2338,23 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             public void onPageFinished(WebView view, String url) {
                 tab.isLoading = false;
                 tab.url = url;
-                // Userscript phases are driven by the page bootstrap now; onPageFinished is
-                // only a safety net for pages whose bootstrap never fired (e.g. JS disabled).
-                mUserscriptManager.injectBootstrap(view, url);
-                if (mExtensionRuntime != null) {
-                    VeilContainerEnv.Profile finEnv = getProfileForTab(tab);
-                    mExtensionRuntime.injectMatchingExtensions(
-                        view, url, tab.containerId, finEnv != null && finEnv.isIsolated(), "document_idle"
-                    );
+                if (tab.googleAuthCompatActive || VeilContainerEnv.isGoogleAuthUrl(url)) {
+                    if (mUserscriptManager != null) {
+                        mUserscriptManager.detachFromWebView(view);
+                    }
+                    if (mExtensionRuntime != null) {
+                        mExtensionRuntime.detachFromWebView(view);
+                    }
+                } else {
+                    // Userscript phases are driven by the page bootstrap now; onPageFinished is
+                    // only a safety net for pages whose bootstrap never fired (e.g. JS disabled).
+                    mUserscriptManager.injectBootstrap(view, url);
+                    if (mExtensionRuntime != null) {
+                        VeilContainerEnv.Profile finEnv = getProfileForTab(tab);
+                        mExtensionRuntime.injectMatchingExtensions(
+                            view, url, tab.containerId, finEnv != null && finEnv.isIsolated(), "document_idle"
+                        );
+                    }
                 }
                 AdBlockManager.getInstance(mContext).injectElementHidingCss(view, url);
                 if (tab.isDesktopMode && DesktopViewportManager.isEligibleUrl(url)) {
@@ -2459,6 +2510,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         ? sourceTab.containerId
                         : VeilContainerManager.DEFAULT_CONTAINER_ID;
                     TabSession newTab = createTabInternal(null, switchToNew, false, initialDesktop, targetContainerId);
+                    if (sourceTab != null && sourceTab.googleAuthCompatActive && isGoogleSignInCompatEnabled()) {
+                        enterGoogleAuthCompatMode(newTab);
+                    }
                     if (transferBinding) {
                         setAgentBoundTabId(newTab.id);
                     }
@@ -2848,8 +2902,104 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         );
     }
 
+    private boolean isGoogleSignInCompatEnabled() {
+        return mSitePrivacyManager == null || mSitePrivacyManager.isGoogleSignInCompatEnabled();
+    }
+
+    private void syncGoogleAuthCompatForTargetUrl(TabSession tab, String url) {
+        if (tab == null || tab.webView == null) return;
+        if (isGoogleSignInCompatEnabled() && VeilContainerEnv.isGoogleAuthUrl(url)) {
+            if (!tab.googleAuthCompatActive) {
+                enterGoogleAuthCompatMode(tab);
+            }
+        } else if (tab.googleAuthCompatActive && !VeilContainerEnv.isGoogleAuthUrl(url)) {
+            exitGoogleAuthCompatMode(tab);
+        } else if (!VeilContainerEnv.isGoogleAuthUrl(url)) {
+            tab.googleAuthReloadGuard = 0;
+            tab.googleAuthLastRedirectUrl = "";
+        }
+    }
+
+    private boolean handleGoogleAuthNavigationPreIntercept(TabSession tab, WebView view, String url) {
+        if (tab == null || tab.webView == null || url == null) return false;
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false;
+        if (isGoogleSignInCompatEnabled() && VeilContainerEnv.isGoogleAuthUrl(url)) {
+            if (!tab.googleAuthCompatActive) {
+                enterGoogleAuthCompatMode(tab);
+                if (tab.googleAuthReloadGuard < 1) {
+                    tab.googleAuthReloadGuard++;
+                    tab.googleAuthLastRedirectUrl = url;
+                    loadWebViewUrlWithVeilHeaders(tab, view != null ? view : tab.webView, url);
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (tab.googleAuthCompatActive && !VeilContainerEnv.isGoogleAuthUrl(url)) {
+            exitGoogleAuthCompatMode(tab);
+        }
+        return false;
+    }
+
+    private void enterGoogleAuthCompatMode(TabSession tab) {
+        if (tab == null || tab.webView == null) return;
+        tab.googleAuthCompatActive = true;
+        VeilContainerEnv.applyGoogleSignInCompatToWebSettings(tab.webView.getSettings());
+        if (mUserscriptManager != null) {
+            mUserscriptManager.detachFromWebView(tab.webView);
+        }
+        if (mExtensionRuntime != null) {
+            mExtensionRuntime.detachFromWebView(tab.webView);
+        }
+        installGoogleAuthCompatDocumentStartScript(tab);
+    }
+
+    private void exitGoogleAuthCompatMode(TabSession tab) {
+        if (tab == null || tab.webView == null) return;
+        if (!tab.googleAuthCompatActive) return;
+        tab.googleAuthCompatActive = false;
+        tab.googleAuthReloadGuard = 0;
+        tab.googleAuthLastRedirectUrl = "";
+        applyIdentityToSettings(tab, tab.isDesktopMode);
+        installVeilDocumentStartScript(tab, true);
+        VeilContainerEnv.Profile tabEnv = getProfileForTab(tab);
+        if (mUserscriptManager != null) {
+            mUserscriptManager.syncBridgeAttachment(tab.webView, tab.url);
+        }
+        if (mExtensionRuntime != null) {
+            mExtensionRuntime.syncPageBridge(tab.webView, tab.url, tab.containerId, tabEnv != null && tabEnv.isIsolated());
+        }
+    }
+
+    private void installGoogleAuthCompatDocumentStartScript(TabSession tab) {
+        if (tab == null || tab.webView == null) return;
+        String key = tab.containerId + "|google_auth_compat";
+        if (tab.veilScriptHandler != null && key.equals(tab.lastAppliedVeilKey)) {
+            return;
+        }
+        removeVeilScriptHandler(tab);
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                String compatJs = VeilAntiDetectJs.buildGoogleAuthCompatScript();
+                if (compatJs != null && !compatJs.isEmpty()) {
+                    tab.veilScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                        tab.webView, compatJs, Collections.singleton("*")
+                    );
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "addDocumentStartJavaScript (Google auth compat) failed", t);
+            tab.veilScriptHandler = null;
+        }
+        tab.lastAppliedVeilKey = key;
+    }
+
     private void applyIdentityToSettings(TabSession tab, boolean desktopMode) {
         if (tab == null || tab.webView == null) return;
+        if (tab.googleAuthCompatActive && isGoogleSignInCompatEnabled()) {
+            VeilContainerEnv.applyGoogleSignInCompatToWebSettings(tab.webView.getSettings());
+            return;
+        }
         VeilContainerEnv.Profile env = getProfileForTab(tab);
         VeilContainerEnv.applyToWebSettings(mContext, tab.webView.getSettings(), env, desktopMode, null);
     }
@@ -2867,6 +3017,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
     private void installVeilDocumentStartScript(TabSession tab, boolean forceReinstall) {
         if (tab == null || tab.webView == null) return;
+        if (tab.googleAuthCompatActive && isGoogleSignInCompatEnabled()) {
+            if (forceReinstall) {
+                tab.lastAppliedVeilKey = "";
+            }
+            installGoogleAuthCompatDocumentStartScript(tab);
+            return;
+        }
         VeilContainerEnv.Profile env = getProfileForTab(tab);
         boolean gpcEnabled = mSitePrivacyManager != null && mSitePrivacyManager.isGpcEnabled();
         if (env == null || !env.isIsolated()) {
@@ -2949,7 +3106,11 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     t.webView.getSettings().setMediaPlaybackRequiresUserGesture(blockAutoplay);
                 }
             } catch (Throwable ignored) {}
-            installVeilDocumentStartScript(t, true);
+            if (t.googleAuthCompatActive && !isGoogleSignInCompatEnabled()) {
+                exitGoogleAuthCompatMode(t);
+            } else {
+                installVeilDocumentStartScript(t, true);
+            }
         }
     }
 
@@ -3803,6 +3964,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             tab.lastHistoryTitle = "";
         }
         tab.url = url;
+        syncGoogleAuthCompatForTargetUrl(tab, url);
         if (mUserscriptManager != null) {
             mUserscriptManager.syncBridgeAttachment(tab.webView, url);
         }

@@ -176,7 +176,7 @@ public class UserscriptManager {
     }
 
     public boolean hasApplicableEnabledScripts(String url, boolean isStealth) {
-        if (url == null || url.isEmpty()) return false;
+        if (url == null || url.isEmpty() || VeilContainerEnv.isSensitiveAuthUrl(url)) return false;
         for (UserscriptMeta m : loadedScripts()) {
             if (!m.enabled) continue;
             if (isStealth && !m.allowInStealth) continue;
@@ -187,7 +187,7 @@ public class UserscriptManager {
 
     public List<UserscriptMeta> getApplicableScripts(String url, boolean isStealth) {
         List<UserscriptMeta> out = new ArrayList<UserscriptMeta>();
-        if (url == null || url.isEmpty()) return out;
+        if (url == null || url.isEmpty() || VeilContainerEnv.isSensitiveAuthUrl(url)) return out;
         for (UserscriptMeta m : loadedScripts()) {
             if (!m.enabled) continue;
             if (isStealth && !m.allowInStealth) continue;
@@ -198,13 +198,21 @@ public class UserscriptManager {
 
     /**
      * Pure-testable gatekeeper deciding whether the native GM bridge should be mounted on {@code url}.
+     * Always returns {@code false} on Google/sensitive auth URLs.
      * In stealth mode, mounts ONLY when at least 1 enabled &amp; {@code allowInStealth=true} script matches.
      */
     public boolean shouldAttachBridgeForPage(String url, boolean isStealth) {
+        if (VeilContainerEnv.isSensitiveAuthUrl(url)) {
+            return false;
+        }
         if (isStealth) {
             return hasApplicableEnabledScripts(url, true);
         }
         return hasApplicableEnabledScripts(url, false) || isScriptSite(url);
+    }
+
+    public boolean shouldAttachBridgeForPage(WebView wv, String url) {
+        return shouldAttachBridgeForPage(url, isStealthHideBridge(wv));
     }
 
     public void setStealthHideBridge(boolean hide) {
@@ -238,20 +246,11 @@ public class UserscriptManager {
 
     public void syncBridgeAttachment(WebView wv, String url) {
         if (wv == null) return;
-        boolean stealth = isStealthHideBridge(wv);
-        if (stealth) {
-            if (hasApplicableEnabledScripts(url, true)) {
-                attachToWebViewInternal(wv);
-            } else {
-                detachFromWebView(wv);
-            }
+        if (VeilContainerEnv.isSensitiveAuthUrl(url) || !shouldAttachBridgeForPage(wv, url)) {
+            detachFromWebView(wv);
             return;
         }
-        if (hasAnyEnabledScript() || isScriptSite(url)) {
-            attachToWebViewInternal(wv);
-        } else {
-            detachFromWebView(wv);
-        }
+        attachToWebViewInternal(wv);
     }
 
     public void detachFromWebView(WebView wv) {
@@ -267,6 +266,10 @@ public class UserscriptManager {
     public void injectBootstrap(WebView wv, String url) {
         if (wv == null || url == null || url.isEmpty()) return;
         if (url.startsWith("about:") || url.startsWith("data:") || url.startsWith("file://")) return;
+        if (VeilContainerEnv.isSensitiveAuthUrl(url)) {
+            detachFromWebView(wv);
+            return;
+        }
         boolean stealth = isStealthHideBridge(wv);
         boolean scriptSite = !stealth && isScriptSite(url);
         boolean applicable = hasApplicableEnabledScripts(url, stealth);
@@ -286,9 +289,7 @@ public class UserscriptManager {
         }
         if (!scriptSite && !applicable) {
             // Do not leak __acid_bootstrapped or native bridge onto ordinary pages when no script applies.
-            if (stealth || !hasAnyEnabledScript()) {
-                detachFromWebView(wv);
-            }
+            detachFromWebView(wv);
             return;
         }
         attachToWebViewInternal(wv);
@@ -461,9 +462,13 @@ public class UserscriptManager {
 
     public void attachToWebView(WebView wv) {
         if (wv == null) return;
+        String url = null;
+        try { url = wv.getUrl(); } catch (Exception ignored) {}
+        if (VeilContainerEnv.isSensitiveAuthUrl(url)) {
+            detachFromWebView(wv);
+            return;
+        }
         if (isStealthHideBridge(wv)) {
-            String url = null;
-            try { url = wv.getUrl(); } catch (Exception ignored) {}
             if (!hasApplicableEnabledScripts(url, true)) {
                 detachFromWebView(wv);
                 return;
@@ -673,6 +678,10 @@ public class UserscriptManager {
      */
     public void injectRuntimeAndUserscripts(WebView wv, String url, String runAt) {
         if (wv == null) return;
+        if (VeilContainerEnv.isSensitiveAuthUrl(url)) {
+            detachFromWebView(wv);
+            return;
+        }
         boolean stealth = isStealthHideBridge(wv);
         try {
             for (UserscriptMeta meta : loadedScripts()) {
@@ -702,6 +711,11 @@ public class UserscriptManager {
             url = wv.getUrl();
         } catch (Exception e) {
             Log.w(TAG, "Could not read the current URL before running " + meta.fileName, e);
+        }
+        if (VeilContainerEnv.isSensitiveAuthUrl(url)) {
+            detachFromWebView(wv);
+            Log.i(TAG, "Refusing to run userscript " + meta.fileName + " on sensitive auth page");
+            return false;
         }
         if (!meta.appliesTo(url)) {
             Log.i(TAG, "Script " + meta.fileName + " does not apply to " + url);

@@ -138,6 +138,11 @@
     <string name="userscript_markets">Markets</string>
     <string name="userscript_check_updates">Check Updates</string>
 
+    <!-- Veil Phase 3A.7: Google Sign-In Compat & Large Extension Streaming -->
+    <string name="google_signin_compat_title">Google Sign-In Compatibility</string>
+    <string name="google_signin_compat_desc">Temporarily switches to a clean compatible UA on accounts.google.com to bypass "browser may not be secure" blocks, then restores container profile</string>
+    <string name="google_signin_clear_hint">Tip: If Google sign-in previously failed on an older version, clear the site cookies &amp; storage under Current Site before retrying.</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">OK</string>
     <string name="action_cancel">Cancel</string>

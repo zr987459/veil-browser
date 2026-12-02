@@ -71,6 +71,14 @@
 
 ---
 
+## Phase 3A.7：Google 登录兼容模式 + 零原生桥隔离 + 大型扩展流式解包（当前阶段）
+- [x] 全容器 `UserAgentMetadata` 净化（`VeilContainerEnv`）：默认容器手机模式下消除 `"Android WebView"` 品牌标识并替换为 `"Google Chrome"`；新增 `UA_GOOGLE_SIGNIN_FIREFOX` 与 `applyGoogleSignInCompatToWebSettings`
+- [x] Google 认证域精准识别与零原生桥隔离（`VeilContainerEnv.isGoogleAuthUrl` / `UserscriptManager` / `VeilExtensionRuntime`）：`accounts.google.com`、`*.accounts.google.com`、`accounts.youtube.com` 与 `consent.google.com` 强制卸载 `__acid_gm_host__` 与 `__veil_ext_host__`；`VeilExtensionRuntime` 在普通页面亦改为仅在存在匹配启用扩展时按需挂载桥
+- [x] 无感 Google 登录兼容模式与开关（`BrowserController` + `VeilAntiDetectJs.buildGoogleAuthCompatScript` + `VeilSitePrivacyManager` + `VeilPrivacyCenterSheet`）：支持请求前切换与 302 重定向即时回退、离开认证域自动恢复原容器指纹、隐私中心开关与失败缓存清理提示
+- [x] 大型扩展限额扩容与流式直落盘解包（`VeilExtensionManager` + `VeilExtensionsHubSheet` + `BrowserActivity`）：下载上限提升至 80 MB（超时 45s）、解压上限提升至 200 MB / 10,000 文件；CRX 下载与本地导入全程走临时文件 + 流式 CRX 头跳过（`openZipStreamFromCrx` / `unpackCrxFileSafely`）彻底消除大包 OOM，并纳入 `TestRunner` 第 42–43 项回归验证
+
+---
+
 ## Phase 3B：多进程 / 更新源切换（后续规划）
 - [ ] 多容器并发与跨容器多进程/独立 `DataDirectorySuffix` 进一步隔离探索
 - [ ] `AboutSheet` / `AppUpdateChecker` 切换至 `zr987459/veil-browser` Releases 源

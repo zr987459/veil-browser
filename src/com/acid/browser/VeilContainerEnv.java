@@ -74,6 +74,9 @@ public final class VeilContainerEnv {
     public static final String WEBRTC_BLOCK = "block";
     public static final String WEBRTC_OFF = "off";
 
+    public static final String UA_GOOGLE_SIGNIN_FIREFOX =
+        "Mozilla/5.0 (Android 14; Mobile; rv:136.0) Gecko/136.0 Firefox/136.0";
+
     public static final int MOBILE_VIEWPORT_W = 390;
     public static final int MOBILE_VIEWPORT_H = 844;
     public static final int DESKTOP_VIEWPORT_W = 1280;
@@ -882,6 +885,194 @@ public final class VeilContainerEnv {
         return new String[]{brand, major, full};
     }
 
+    // ------------------------------------------------------------------ Google Sign-In & Sensitive Auth Matching
+
+    public static String extractHttpHost(String url) {
+        if (url == null) return "";
+        String s = url.trim();
+        if (s.isEmpty()) return "";
+        int schemeIdx = s.indexOf("://");
+        if (schemeIdx <= 0) return "";
+        String scheme = s.substring(0, schemeIdx).toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            return "";
+        }
+        String rest = s.substring(schemeIdx + 3);
+        int slash = rest.indexOf('/');
+        if (slash >= 0) rest = rest.substring(0, slash);
+        int bs = rest.indexOf('\\');
+        if (bs >= 0) rest = rest.substring(0, bs);
+        int q = rest.indexOf('?');
+        if (q >= 0) rest = rest.substring(0, q);
+        int hash = rest.indexOf('#');
+        if (hash >= 0) rest = rest.substring(0, hash);
+        int at = rest.lastIndexOf('@');
+        if (at >= 0) rest = rest.substring(at + 1);
+        rest = rest.trim();
+        if (rest.isEmpty()) return "";
+        if (rest.startsWith("[")) {
+            int close = rest.indexOf(']');
+            if (close <= 1) return "";
+            rest = rest.substring(0, close + 1);
+        } else {
+            int colon = rest.lastIndexOf(':');
+            if (colon > 0 && rest.indexOf(':') == colon) {
+                rest = rest.substring(0, colon);
+            }
+        }
+        rest = rest.toLowerCase(Locale.ROOT);
+        while (rest.endsWith(".")) rest = rest.substring(0, rest.length() - 1);
+        return rest;
+    }
+
+    public static boolean isGoogleAuthUrl(String url) {
+        String host = extractHttpHost(url);
+        if (host.isEmpty()) return false;
+        return "accounts.google.com".equals(host)
+            || host.endsWith(".accounts.google.com")
+            || "accounts.youtube.com".equals(host)
+            || host.endsWith(".accounts.youtube.com")
+            || "consent.google.com".equals(host)
+            || host.endsWith(".consent.google.com");
+    }
+
+    public static boolean isSensitiveAuthUrl(String url) {
+        return isGoogleAuthUrl(url);
+    }
+
+    /**
+     * Builds mobile {@link UserAgentMetadata} preserving real device platform/arch/model
+     * and GREASE brand while forcefully replacing any {@code "Android WebView"} brand
+     * with {@code "Google Chrome"} so default/native containers never expose WebView in
+     * {@code Sec-CH-UA} or {@code navigator.userAgentData.brands}.
+     */
+    public static UserAgentMetadata buildSanitizedMobileMetadata(
+        UserAgentMetadata baseMeta,
+        String fullVer
+    ) {
+        return buildSanitizedMobileMetadata(baseMeta, null, null, fullVer);
+    }
+
+    public static UserAgentMetadata buildSanitizedMobileMetadata(
+        UserAgentMetadata baseMeta,
+        String[] grease,
+        String majorVer,
+        String fullVer
+    ) {
+        String gBrand = (grease != null && grease.length > 0 && grease[0] != null && !grease[0].trim().isEmpty())
+            ? grease[0] : "Not(A:Brand";
+        String gMajor = (grease != null && grease.length > 1 && grease[1] != null && !grease[1].trim().isEmpty())
+            ? grease[1] : "99";
+        String gFull = (grease != null && grease.length > 2 && grease[2] != null && !grease[2].trim().isEmpty())
+            ? grease[2] : (gMajor + ".0.0.0");
+
+        String resolvedFull = (baseMeta != null && baseMeta.getFullVersion() != null && !baseMeta.getFullVersion().trim().isEmpty())
+            ? baseMeta.getFullVersion().trim()
+            : ((fullVer != null && !fullVer.trim().isEmpty()) ? fullVer.trim() : "131.0.0.0");
+        int dot = resolvedFull.indexOf('.');
+        String resolvedMajor = (majorVer != null && !majorVer.trim().isEmpty())
+            ? majorVer.trim()
+            : (dot > 0 ? resolvedFull.substring(0, dot) : resolvedFull);
+
+        List<UserAgentMetadata.BrandVersion> sanitizedBrands = new ArrayList<UserAgentMetadata.BrandVersion>();
+        boolean hasGoogleChrome = false;
+        boolean hasChromium = false;
+        if (baseMeta != null && baseMeta.getBrandVersionList() != null) {
+            for (UserAgentMetadata.BrandVersion bv : baseMeta.getBrandVersionList()) {
+                if (bv == null || bv.getBrand() == null || bv.getBrand().trim().isEmpty()) continue;
+                String b = bv.getBrand().trim();
+                String bMaj = (bv.getMajorVersion() != null && !bv.getMajorVersion().trim().isEmpty())
+                    ? bv.getMajorVersion().trim() : resolvedMajor;
+                String bFull = (bv.getFullVersion() != null && !bv.getFullVersion().trim().isEmpty())
+                    ? bv.getFullVersion().trim() : resolvedFull;
+
+                if ("Android WebView".equalsIgnoreCase(b) || "Google Chrome".equalsIgnoreCase(b)) {
+                    if (!hasGoogleChrome) {
+                        sanitizedBrands.add(new UserAgentMetadata.BrandVersion.Builder()
+                            .setBrand("Google Chrome")
+                            .setMajorVersion(bMaj)
+                            .setFullVersion(bFull)
+                            .build());
+                        hasGoogleChrome = true;
+                    }
+                } else {
+                    if ("Chromium".equalsIgnoreCase(b)) {
+                        hasChromium = true;
+                    }
+                    sanitizedBrands.add(new UserAgentMetadata.BrandVersion.Builder()
+                        .setBrand(b)
+                        .setMajorVersion(bMaj)
+                        .setFullVersion(bFull)
+                        .build());
+                }
+            }
+        }
+        if (sanitizedBrands.isEmpty()) {
+            sanitizedBrands.add(new UserAgentMetadata.BrandVersion.Builder()
+                .setBrand(gBrand).setMajorVersion(gMajor).setFullVersion(gFull).build());
+        }
+        if (!hasChromium) {
+            sanitizedBrands.add(new UserAgentMetadata.BrandVersion.Builder()
+                .setBrand("Chromium").setMajorVersion(resolvedMajor).setFullVersion(resolvedFull).build());
+        }
+        if (!hasGoogleChrome) {
+            sanitizedBrands.add(new UserAgentMetadata.BrandVersion.Builder()
+                .setBrand("Google Chrome").setMajorVersion(resolvedMajor).setFullVersion(resolvedFull).build());
+        }
+
+        String platform = (baseMeta != null && baseMeta.getPlatform() != null && !baseMeta.getPlatform().trim().isEmpty())
+            ? baseMeta.getPlatform().trim() : "Android";
+        String platformVer = (baseMeta != null && baseMeta.getPlatformVersion() != null && !baseMeta.getPlatformVersion().trim().isEmpty())
+            ? baseMeta.getPlatformVersion().trim() : "14.0.0";
+        String arch = (baseMeta != null && baseMeta.getArchitecture() != null && !baseMeta.getArchitecture().trim().isEmpty())
+            ? baseMeta.getArchitecture().trim() : "arm";
+        int bitness = (baseMeta != null && baseMeta.getBitness() > 0) ? baseMeta.getBitness() : 64;
+        String model = (baseMeta != null && baseMeta.getModel() != null) ? baseMeta.getModel() : "";
+
+        return new UserAgentMetadata.Builder()
+            .setBrandVersionList(sanitizedBrands)
+            .setFullVersion(resolvedFull)
+            .setPlatform(platform)
+            .setPlatformVersion(platformVer)
+            .setArchitecture(arch)
+            .setBitness(bitness)
+            .setModel(model)
+            .setMobile(true)
+            .setWow64(false)
+            .build();
+    }
+
+    @SuppressLint("RequiresFeature")
+    public static void applyGoogleSignInCompatToWebSettings(WebSettings ws) {
+        if (ws == null) return;
+        try {
+            // Capture real device metadata & GREASE before overriding for auth flow
+            resolveGreaseBrand(ws);
+            try {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(ws, Collections.<String>emptySet());
+                }
+            } catch (Throwable ignored) {}
+
+            ws.setUserAgentString(UA_GOOGLE_SIGNIN_FIREFOX);
+
+            try {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+                    UserAgentMetadata emptyBrandsMeta = new UserAgentMetadata.Builder()
+                        .setBrandVersionList(Collections.<UserAgentMetadata.BrandVersion>emptyList())
+                        .setPlatform("Android")
+                        .setPlatformVersion("14.0.0")
+                        .setMobile(true)
+                        .setWow64(false)
+                        .build();
+                    WebSettingsCompat.setUserAgentMetadata(ws, emptyBrandsMeta);
+                }
+            } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            Log.w(TAG, "applyGoogleSignInCompatToWebSettings failed", t);
+        }
+    }
+
     // ------------------------------------------------------------------ UA & WebSettings Application
 
     public static String buildEffectiveUa(Context ctx, Profile p, boolean desktopMode) {
@@ -955,9 +1146,12 @@ public final class VeilContainerEnv {
                 String ua = buildEffectiveUa(ctx, p, effectiveDesktop, overrideUa);
                 ws.setUserAgentString(ua);
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
-                    if (!effectiveDesktop && sDefaultUserAgentMetadata != null) {
-                        WebSettingsCompat.setUserAgentMetadata(ws, sDefaultUserAgentMetadata);
-                    } else if (effectiveDesktop) {
+                    if (!effectiveDesktop) {
+                        UserAgentMetadata sanitizedMobileMeta = buildSanitizedMobileMetadata(
+                            sDefaultUserAgentMetadata, grease, majorVer, fullVer
+                        );
+                        WebSettingsCompat.setUserAgentMetadata(ws, sanitizedMobileMeta);
+                    } else {
                         List<UserAgentMetadata.BrandVersion> brands = Arrays.asList(
                             new UserAgentMetadata.BrandVersion.Builder()
                                 .setBrand(grease[0]).setMajorVersion(grease[1]).setFullVersion(grease[2]).build(),

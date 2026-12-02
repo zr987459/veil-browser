@@ -9,9 +9,11 @@ import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
@@ -58,10 +60,10 @@ public final class VeilExtensionManager {
     public static final String METADATA_FILE = "veil_extensions.json";
     public static final String EXTENSIONS_DIR_NAME = "extensions";
 
-    public static final int DOWNLOAD_TIMEOUT_MS = 20_000;
-    public static final int MAX_CRX_DOWNLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
-    public static final int MAX_ZIP_ENTRIES = 1500;
-    public static final long MAX_UNPACKED_BYTES = 40L * 1024L * 1024L; // 40 MB
+    public static final int DOWNLOAD_TIMEOUT_MS = 45_000;
+    public static final int MAX_CRX_DOWNLOAD_BYTES = 80 * 1024 * 1024; // 80 MB
+    public static final int MAX_ZIP_ENTRIES = 10_000;
+    public static final long MAX_UNPACKED_BYTES = 200L * 1024L * 1024L; // 200 MB
 
     private static final Pattern EXT_ID_PATTERN = Pattern.compile("^[a-p]{32}$");
     private static final Pattern EXT_ID_SEARCH_PATTERN = Pattern.compile("(?<![a-z0-9])([a-p]{32})(?![a-z0-9])");
@@ -422,7 +424,43 @@ public final class VeilExtensionManager {
         return downloadCrxBytes(store, extId, resolveActiveProxyPort());
     }
 
+    public void downloadCrxToFile(String store, String extId, File targetFile) throws IOException {
+        downloadCrxToFile(store, extId, resolveActiveProxyPort(), targetFile);
+    }
+
     public static byte[] downloadCrxBytes(String store, String extId, int localProxyPort) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        downloadCrxToOutputStream(store, extId, localProxyPort, bos);
+        return bos.toByteArray();
+    }
+
+    public static void downloadCrxToFile(String store, String extId, int localProxyPort, File targetFile) throws IOException {
+        if (targetFile == null) {
+            throw new IOException("Target CRX file is null");
+        }
+        File parent = targetFile.getParentFile();
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs();
+        }
+        FileOutputStream fos = new FileOutputStream(targetFile);
+        boolean ok = false;
+        try {
+            downloadCrxToOutputStream(store, extId, localProxyPort, fos);
+            ok = true;
+        } finally {
+            try { fos.close(); } catch (IOException ignored) {}
+            if (!ok && targetFile.exists()) {
+                targetFile.delete();
+            }
+        }
+    }
+
+    private static void downloadCrxToOutputStream(
+        String store,
+        String extId,
+        int localProxyPort,
+        java.io.OutputStream out
+    ) throws IOException {
         String currentUrl = buildCrxDownloadUrl(store, extId);
         Proxy proxy = localProxyPort > 0
             ? new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", localProxyPort))
@@ -452,22 +490,25 @@ public final class VeilExtensionManager {
                 if (code < 200 || code >= 300) {
                     throw new IOException("CRX download failed: HTTP " + code);
                 }
-                int contentLen = conn.getContentLength();
+                long contentLen = conn.getContentLengthLong();
                 if (contentLen > MAX_CRX_DOWNLOAD_BYTES) {
-                    throw new IOException("Extension package exceeds 25 MB limit");
+                    throw new IOException("Extension package exceeds "
+                        + (MAX_CRX_DOWNLOAD_BYTES / (1024 * 1024)) + " MB limit");
                 }
                 InputStream in = conn.getInputStream();
                 try {
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
+                    byte[] buf = new byte[16384];
+                    long total = 0L;
                     int n;
                     while ((n = in.read(buf)) != -1) {
-                        if (bos.size() + n > MAX_CRX_DOWNLOAD_BYTES) {
-                            throw new IOException("Extension package exceeds 25 MB limit");
+                        total += n;
+                        if (total > MAX_CRX_DOWNLOAD_BYTES) {
+                            throw new IOException("Extension package exceeds "
+                                + (MAX_CRX_DOWNLOAD_BYTES / (1024 * 1024)) + " MB limit");
                         }
-                        bos.write(buf, 0, n);
+                        out.write(buf, 0, n);
                     }
-                    return bos.toByteArray();
+                    return;
                 } finally {
                     in.close();
                 }
@@ -534,12 +575,114 @@ public final class VeilExtensionManager {
     }
 
     /**
+     * Streaming CRX2/CRX3/ZIP header skipper: returns an {@link InputStream} positioned at the
+     * first byte of the embedded ZIP archive without buffering the full CRX payload in memory.
+     */
+    public static InputStream openZipStreamFromCrx(InputStream in) throws IOException {
+        if (in == null) {
+            throw new IllegalArgumentException("Empty extension archive stream");
+        }
+        byte[] magic = new byte[4];
+        readFully(in, magic, 0, 4);
+        // Standard ZIP: PK\x03\x04
+        if (magic[0] == 0x50 && magic[1] == 0x4B && magic[2] == 0x03 && magic[3] == 0x04) {
+            PushbackInputStream pbis = new PushbackInputStream(in, 4);
+            pbis.unread(magic, 0, 4);
+            return pbis;
+        }
+        // CRX magic: "Cr24"
+        if (magic[0] != 0x43 || magic[1] != 0x72 || magic[2] != 0x32 || magic[3] != 0x34) {
+            throw new IllegalArgumentException("Invalid CRX/ZIP header magic");
+        }
+        byte[] hdr8 = new byte[8];
+        readFully(in, hdr8, 0, 8);
+        long version = readUint32LE(hdr8, 0);
+        long skipBytes;
+        if (version == 2L) {
+            long pubKeyLen = readUint32LE(hdr8, 4);
+            byte[] sigBuf = new byte[4];
+            readFully(in, sigBuf, 0, 4);
+            long sigLen = readUint32LE(sigBuf, 0);
+            skipBytes = pubKeyLen + sigLen;
+        } else if (version == 3L) {
+            skipBytes = readUint32LE(hdr8, 4);
+        } else {
+            throw new IllegalArgumentException("Unsupported CRX version: " + version);
+        }
+
+        if (skipBytes < 0L || skipBytes > 16L * 1024L * 1024L) {
+            throw new IllegalArgumentException("Invalid CRX header length: " + skipBytes);
+        }
+        skipFully(in, skipBytes);
+
+        byte[] zipSig = new byte[2];
+        readFully(in, zipSig, 0, 2);
+        if (zipSig[0] != 0x50 || zipSig[1] != 0x4B) {
+            throw new IllegalArgumentException("CRX payload is not a valid ZIP archive");
+        }
+        PushbackInputStream pbis = new PushbackInputStream(in, 4);
+        pbis.unread(zipSig, 0, 2);
+        return pbis;
+    }
+
+    private static void readFully(InputStream in, byte[] buf, int off, int len) throws IOException {
+        int read = 0;
+        while (read < len) {
+            int n = in.read(buf, off + read, len - read);
+            if (n < 0) {
+                throw new IllegalArgumentException("Truncated CRX/ZIP header");
+            }
+            read += n;
+        }
+    }
+
+    private static void skipFully(InputStream in, long n) throws IOException {
+        long remaining = n;
+        byte[] skipBuf = new byte[4096];
+        while (remaining > 0) {
+            int toRead = (int) Math.min(skipBuf.length, remaining);
+            int r = in.read(skipBuf, 0, toRead);
+            if (r < 0) {
+                throw new IllegalArgumentException("Truncated CRX archive before ZIP payload");
+            }
+            remaining -= r;
+        }
+    }
+
+    /**
+     * Unpacks a CRX2, CRX3, or plain ZIP file directly to {@code targetDir} via streaming I/O
+     * without allocating the archive as a single byte array.
+     */
+    public static void unpackCrxFileSafely(File crxOrZipFile, File targetDir) throws IOException {
+        if (crxOrZipFile == null || !crxOrZipFile.isFile() || crxOrZipFile.length() < 4L) {
+            throw new IOException("Extension archive file is missing or empty");
+        }
+        FileInputStream fis = new FileInputStream(crxOrZipFile);
+        try {
+            InputStream zipStream = openZipStreamFromCrx(fis);
+            unpackZipStreamSafely(zipStream, targetDir);
+        } finally {
+            try { fis.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    /**
      * Unpacks a ZIP archive into {@code targetDir} with strict Zip-Slip, entry count,
      * and decompressed byte ceiling protections.
      */
     public static void unpackZipSafely(byte[] zipBytes, File targetDir) throws IOException {
         if (zipBytes == null || zipBytes.length == 0) {
             throw new IOException("Empty ZIP payload");
+        }
+        unpackZipStreamSafely(new ByteArrayInputStream(zipBytes), targetDir);
+    }
+
+    /**
+     * Streaming version of {@link #unpackZipSafely(byte[], File)} avoiding large heap buffers.
+     */
+    public static void unpackZipStreamSafely(InputStream zipStream, File targetDir) throws IOException {
+        if (zipStream == null) {
+            throw new IOException("Empty ZIP stream");
         }
         if (targetDir == null) {
             throw new IOException("Target directory is null");
@@ -557,10 +700,10 @@ public final class VeilExtensionManager {
         int entryCount = 0;
         long totalBytes = 0L;
 
-        ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes));
+        ZipInputStream zis = new ZipInputStream(zipStream);
         try {
             ZipEntry entry;
-            byte[] buf = new byte[8192];
+            byte[] buf = new byte[16384];
             while ((entry = zis.getNextEntry()) != null) {
                 entryCount++;
                 if (entryCount > MAX_ZIP_ENTRIES) {
@@ -597,7 +740,8 @@ public final class VeilExtensionManager {
                     while ((n = zis.read(buf)) != -1) {
                         totalBytes += n;
                         if (totalBytes > MAX_UNPACKED_BYTES) {
-                            throw new IOException("Unpacked extension exceeds 40 MB size limit");
+                            throw new IOException("Unpacked extension exceeds "
+                                + (MAX_UNPACKED_BYTES / (1024L * 1024L)) + " MB size limit");
                         }
                         fos.write(buf, 0, n);
                     }
@@ -1008,9 +1152,17 @@ public final class VeilExtensionManager {
         if (!isValidExtensionId(extId)) {
             throw new IllegalArgumentException("无效的 32 位扩展 ID");
         }
+        ensureDirs();
         String normId = extId.trim().toLowerCase(Locale.ROOT);
-        byte[] crxBytes = downloadCrxBytes(store, normId);
-        return prepareFromArchiveBytes(normId, store, crxBytes);
+        File tempArchive = new File(mStagingRootDir, normId + "_" + System.currentTimeMillis() + ".crx.tmp");
+        try {
+            downloadCrxToFile(store, normId, tempArchive);
+            return prepareFromArchiveFile(normId, store, tempArchive);
+        } finally {
+            if (tempArchive.exists()) {
+                tempArchive.delete();
+            }
+        }
     }
 
     public PreparedInstall prepareFromLocalArchive(String fileNameHint, byte[] archiveBytes) throws IOException {
@@ -1019,6 +1171,55 @@ public final class VeilExtensionManager {
         }
         String extId = deriveLocalExtensionId(fileNameHint, archiveBytes);
         return prepareFromArchiveBytes(extId, STORE_LOCAL, archiveBytes);
+    }
+
+    public PreparedInstall prepareFromLocalStream(String fileNameHint, InputStream in) throws IOException {
+        if (in == null) {
+            throw new IOException("扩展文件流为空");
+        }
+        ensureDirs();
+        File tempArchive = new File(mStagingRootDir, "local_" + System.currentTimeMillis() + ".crx.tmp");
+        try {
+            FileOutputStream fos = new FileOutputStream(tempArchive);
+            try {
+                byte[] buf = new byte[16384];
+                long total = 0L;
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > MAX_CRX_DOWNLOAD_BYTES) {
+                        throw new IOException("Extension package exceeds "
+                            + (MAX_CRX_DOWNLOAD_BYTES / (1024 * 1024)) + " MB limit");
+                    }
+                    fos.write(buf, 0, n);
+                }
+            } finally {
+                fos.close();
+            }
+            if (tempArchive.length() == 0L) {
+                throw new IOException("扩展文件为空");
+            }
+            String extId = deriveLocalExtensionId(fileNameHint, tempArchive);
+            return prepareFromArchiveFile(extId, STORE_LOCAL, tempArchive);
+        } finally {
+            if (tempArchive.exists()) {
+                tempArchive.delete();
+            }
+        }
+    }
+
+    public PreparedInstall prepareFromArchiveFile(String extId, String store, File archiveFile) throws IOException {
+        ensureDirs();
+        File stagingDir = new File(mStagingRootDir, extId + "_" + System.currentTimeMillis());
+        try {
+            unpackCrxFileSafely(archiveFile, stagingDir);
+            ManifestInfo manifest = parseManifestAndLocales(stagingDir, extId);
+            CompatReport compat = evaluateCompatibility(manifest, extId);
+            return new PreparedInstall(extId, store != null ? store : STORE_LOCAL, stagingDir, manifest, compat);
+        } catch (IOException | RuntimeException e) {
+            deleteRecursive(stagingDir);
+            throw e;
+        }
     }
 
     public PreparedInstall prepareFromArchiveBytes(String extId, String store, byte[] archiveBytes) throws IOException {
@@ -1086,6 +1287,28 @@ public final class VeilExtensionManager {
         if (prepared != null && prepared.stagingDir != null) {
             deleteRecursive(prepared.stagingDir);
         }
+    }
+
+    public static String deriveLocalExtensionId(String fileNameHint, File archiveFile) {
+        byte[] prefix = null;
+        if (archiveFile != null && archiveFile.isFile()) {
+            try {
+                FileInputStream fis = new FileInputStream(archiveFile);
+                try {
+                    byte[] buf = new byte[4096];
+                    int read = 0;
+                    while (read < buf.length) {
+                        int n = fis.read(buf, read, buf.length - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    prefix = Arrays.copyOf(buf, read);
+                } finally {
+                    fis.close();
+                }
+            } catch (Exception ignored) {}
+        }
+        return deriveLocalExtensionId(fileNameHint, prefix);
     }
 
     public static String deriveLocalExtensionId(String fileNameHint, byte[] bytes) {
