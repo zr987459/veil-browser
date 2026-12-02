@@ -464,12 +464,13 @@ public class VeilPrivacyCenterSheet extends AcidBottomSheetView {
         int cColor = parseColorSafe(curC.color, accent);
 
         Set<String> hosts = new LinkedHashSet<String>();
-        String activeUrl = mInspectedUrl;
-        if (TextUtils.isEmpty(activeUrl)) {
+        String tmpActiveUrl = mInspectedUrl;
+        if (TextUtils.isEmpty(tmpActiveUrl)) {
             BrowserController.TabSession active = mController.getActiveTab();
-            if (active != null && active.url != null) activeUrl = active.url;
+            if (active != null && active.url != null) tmpActiveUrl = active.url;
         }
-        String currentRegHost = VeilCookieManager.extractRegistrableHost(activeUrl);
+        final String activeUrl = tmpActiveUrl != null ? tmpActiveUrl : "";
+        final String currentRegHost = VeilCookieManager.extractRegistrableHost(activeUrl);
         if (!currentRegHost.isEmpty()) {
             hosts.add(currentRegHost);
         }
