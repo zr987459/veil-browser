@@ -322,7 +322,7 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
                         }
                     }
                 ));
-                AcidContextMenu.show(tile, items, mIsDarkMode);
+                AcidContextMenu.showForAnchor(ctx, tile, mIsDarkMode, extName, items);
                 return true;
             }
         });

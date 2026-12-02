@@ -304,7 +304,7 @@ public final class VeilGeckoRuntime {
                         VeilProxySubscriptionManager.ProxyNode node = subManager != null ? subManager.getNode(nodeId) : null;
                         if (node != null) {
                             if (node.isDirectTunnelSupported()) {
-                                VeilProxyTunnel.ProxyEndpoint ep = node.toDirectEndpoint();
+                                VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(node.rawProxyUrl);
                                 if (ep != null) {
                                     directSpecs.put(c.id, buildEndpointSpec(ep));
                                     continue;

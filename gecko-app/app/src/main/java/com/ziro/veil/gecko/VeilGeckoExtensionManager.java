@@ -21,7 +21,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import com.acid.browser.AcidTheme;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -345,7 +344,9 @@ public class VeilGeckoExtensionManager {
     activePopupDialog = dialog;
 
     float density = activity.getResources().getDisplayMetrics().density;
-    boolean dark = AcidTheme.isDarkMode();
+    boolean dark = (activity.getResources().getConfiguration().uiMode
+        & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+        == android.content.res.Configuration.UI_MODE_NIGHT_YES;
 
     LinearLayout root = new LinearLayout(activity);
     root.setOrientation(LinearLayout.VERTICAL);
