@@ -25,10 +25,27 @@ public final class ElementContextMenu {
         final String imageUrl,
         final boolean isDarkMode
     ) {
+        show(context, controller, anchor, touchX, touchY, linkUrl, imageUrl, null, isDarkMode);
+    }
+
+    public static void show(
+        final Context context,
+        final BrowserController controller,
+        final View anchor,
+        final int touchX,
+        final int touchY,
+        final String linkUrl,
+        final String imageUrl,
+        final String containerId,
+        final boolean isDarkMode
+    ) {
         if (context == null || controller == null || anchor == null) return;
         final boolean hasLink = linkUrl != null && !linkUrl.isEmpty();
         final boolean hasImage = imageUrl != null && !imageUrl.isEmpty();
         if (!hasLink && !hasImage) return;
+        final String targetCid = (containerId != null && !containerId.trim().isEmpty())
+            ? containerId
+            : (controller.getActiveTab() != null ? controller.getActiveTab().containerId : VeilContainerManager.DEFAULT_CONTAINER_ID);
 
         List<AcidContextMenu.ActionItem> items = new ArrayList<AcidContextMenu.ActionItem>();
         String header = hasLink ? linkUrl : imageUrl;
@@ -76,14 +93,14 @@ public final class ElementContextMenu {
                 items.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_PLUS, "后台打开", new Runnable() {
                     @Override
                     public void run() {
-                        controller.createNewTab(linkUrl, false);
+                        controller.openNewTabInContainer(linkUrl, targetCid, false);
                         AcidFeedback.info(context, "已在后台打开新标签");
                     }
                 }));
                 items.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_TABS, "新标签页打开", new Runnable() {
                     @Override
                     public void run() {
-                        controller.createNewTab(linkUrl, true);
+                        controller.openNewTabInContainer(linkUrl, targetCid, true);
                     }
                 }));
             }
@@ -92,13 +109,13 @@ public final class ElementContextMenu {
                 items.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_FILE_IMAGE, "查看图片", new Runnable() {
                     @Override
                     public void run() {
-                        controller.createNewTab(imageUrl, true);
+                        controller.openNewTabInContainer(imageUrl, targetCid, true);
                     }
                 }));
-                items.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_DOWNLOAD, "下载图片", new Runnable() {
+                items.add(new AcidContextMenu.ActionItem(AcidIcons.ICON_DOWNLOAD, "保存图片", new Runnable() {
                     @Override
                     public void run() {
-                        controller.getDownloadCoordinator().startDownload(imageUrl, null, null, null, "image/*", 0);
+                        controller.triggerGeckoAwareDownload(imageUrl, null, null, "image/*", -1L, targetCid);
                     }
                 }));
             }

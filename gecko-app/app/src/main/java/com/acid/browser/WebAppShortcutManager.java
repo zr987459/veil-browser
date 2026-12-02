@@ -148,6 +148,16 @@ public final class WebAppShortcutManager {
         return lower.startsWith("http://") || lower.startsWith("https://");
     }
 
+    public static String resolveShortcutUrl(boolean usingGecko, String tabUrl, String webViewUrl) {
+        if (usingGecko) {
+            return tabUrl;
+        }
+        if (webViewUrl != null && !webViewUrl.trim().isEmpty()) {
+            return webViewUrl;
+        }
+        return tabUrl;
+    }
+
     public static void promptInstallCurrentTab(
         final Activity activity,
         final BrowserController controller,
@@ -156,8 +166,9 @@ public final class WebAppShortcutManager {
         if (activity == null || controller == null) return;
         final BrowserController.TabSession tab = controller.getActiveTab();
         final WebView wv = tab != null ? tab.webView : null;
+        final boolean usingGecko = tab != null && tab.usingGecko;
         final String rawUrl = tab != null ? tab.url : null;
-        final String url = (wv != null && !TextUtils.isEmpty(wv.getUrl())) ? wv.getUrl() : rawUrl;
+        final String url = resolveShortcutUrl(usingGecko, rawUrl, wv != null ? wv.getUrl() : null);
         if (!isShortcutSupportedUrl(url)) {
             Toast.makeText(activity, AcidLocale.tr("请先打开一个网页再添加到桌面"), Toast.LENGTH_SHORT).show();
             return;
@@ -165,6 +176,10 @@ public final class WebAppShortcutManager {
 
         final String fallbackTitle = tab != null ? tab.title : "";
         final VeilContainerManager.Container activeContainer = controller.getActiveContainer();
+        if (usingGecko) {
+            showShortcutDialog(activity, url, fallbackTitle, null, null, isDarkMode, activeContainer);
+            return;
+        }
         final Bitmap webViewFavicon = (wv != null) ? safeCopyBitmap(wv.getFavicon()) : null;
 
         if (wv != null) {

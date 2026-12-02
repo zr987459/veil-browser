@@ -605,6 +605,10 @@ public final class VeilContainerManager {
      * Deletes containers with {@code keep == false} that are not bound to any currently open tab.
      */
     public int cleanupUnusedNonKeptContainers(Collection<String> activeContainerIds) {
+        return cleanupUnusedNonKeptContainersReturningIds(activeContainerIds).size();
+    }
+
+    public List<String> cleanupUnusedNonKeptContainersReturningIds(Collection<String> activeContainerIds) {
         Set<String> active = new HashSet<String>();
         if (activeContainerIds != null) {
             for (String s : activeContainerIds) {
@@ -628,7 +632,7 @@ public final class VeilContainerManager {
                 deleteWebViewProfileAsync(id);
             }
         }
-        return toDelete.size();
+        return toDelete;
     }
 
     public boolean recordKnownSiteHost(String containerId, String urlOrHost) {

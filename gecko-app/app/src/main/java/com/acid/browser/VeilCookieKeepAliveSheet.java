@@ -951,6 +951,10 @@ public class VeilCookieKeepAliveSheet extends AcidBottomSheetView {
     private void extractAndCopyLocalStorage(final Context ctx) {
         if (mController == null) return;
         BrowserController.TabSession tab = mController.getActiveTab();
+        if (tab != null && tab.usingGecko) {
+            AcidFeedback.warn(ctx, AcidLocale.tr("Gecko 引擎网页暂不支持直接提取 localStorage，请使用 Cookie 导入/导出"));
+            return;
+        }
         if (tab == null || tab.webView == null || resolveCurrentPageUrl().isEmpty()) {
             AcidFeedback.warn(ctx, AcidLocale.tr("请先打开一个网页"));
             return;

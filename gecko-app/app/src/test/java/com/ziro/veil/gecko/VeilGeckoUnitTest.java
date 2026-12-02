@@ -11,14 +11,21 @@ import com.acid.browser.NetscapeBookmarkCodec;
 import com.acid.browser.TabBackNavigationPolicy;
 import com.acid.browser.VeilContainerManager;
 import com.acid.browser.VeilCookieManager;
+import com.acid.browser.VeilKeepAliveManager;
 import com.acid.browser.VeilMihomoEngine;
 import com.acid.browser.VeilProxySubscriptionManager;
 import com.acid.browser.VeilProxyTunnel;
+import com.acid.browser.VeilSitePrivacyManager;
+import com.acid.browser.WebAppShortcutManager;
+import com.acid.browser.download.DownloadCoordinator;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.json.JSONObject;
 import org.junit.Test;
 
 public class VeilGeckoUnitTest {
@@ -197,5 +204,68 @@ public class VeilGeckoUnitTest {
     assertTrue(exported.contains("https://chatgpt.com"));
     assertTrue(exported.contains("AI Tools"));
     assertFalse(exported.contains("javascript:alert"));
+  }
+
+  @Test
+  public void proxyFailClosedSpecAndKeepAliveCookieBridge() {
+    JSONObject failClosed = VeilGeckoRuntime.buildFailClosedSpec();
+    assertEquals("failClosed", failClosed.optString("type"));
+    JSONObject direct = VeilGeckoRuntime.buildDirectSpec();
+    assertEquals("direct", direct.optString("type"));
+
+    VeilCookieManager.CookieEntry parsed =
+        VeilKeepAliveManager.parseSetCookieHeader(
+            "SID=xyz123; Domain=.example.com; Path=/app; Secure; HttpOnly; SameSite=Lax; Max-Age=3600",
+            "https://sub.example.com/app/home");
+    assertNotNull(parsed);
+    assertEquals("SID", parsed.name);
+    assertEquals("xyz123", parsed.value);
+    assertEquals(".example.com", parsed.domain);
+    assertEquals("/app", parsed.path);
+    assertTrue(parsed.secure);
+    assertTrue(parsed.httpOnly);
+    assertEquals("lax", parsed.sameSite);
+    assertTrue(parsed.expirationDate > 0.0);
+
+    VeilCookieManager.CookieEntry expired =
+        new VeilCookieManager.CookieEntry("OLD", "1", ".example.com", "/", false, false, "", 1000.0);
+    VeilCookieManager.CookieEntry wrongPath =
+        new VeilCookieManager.CookieEntry("ADMIN", "2", ".example.com", "/admin", false, false, "", 0.0);
+    VeilCookieManager.CookieEntry secureOnly =
+        new VeilCookieManager.CookieEntry("SEC", "3", ".example.com", "/", true, true, "lax", 0.0);
+    List<VeilCookieManager.CookieEntry> list = Arrays.asList(parsed, expired, wrongPath, secureOnly);
+
+    String httpsHeader = VeilKeepAliveManager.buildCookieHeaderForUrl(list, "https://sub.example.com/app/home");
+    assertTrue(httpsHeader.contains("SID=xyz123"));
+    assertTrue(httpsHeader.contains("SEC=3"));
+    assertFalse(httpsHeader.contains("OLD=1"));
+    assertFalse(httpsHeader.contains("ADMIN=2"));
+
+    String httpHeader = VeilKeepAliveManager.buildCookieHeaderForUrl(list, "http://sub.example.com/app/home");
+    assertFalse(httpHeader.contains("SID=xyz123"));
+    assertFalse(httpHeader.contains("SEC=3"));
+  }
+
+  @Test
+  public void geckoShortcutUrlAndDownloadCookieCacheAndPermissions() {
+    assertEquals(
+        "https://x.com/home",
+        WebAppShortcutManager.resolveShortcutUrl(true, "https://x.com/home", "file:///android_asset/homepage/index.html"));
+    assertEquals(
+        "https://github.com",
+        WebAppShortcutManager.resolveShortcutUrl(false, "https://fallback.test", "https://github.com"));
+
+    String dlUrl = "https://cdn.example.com/file.zip";
+    DownloadCoordinator.cacheExternalCookieHeader(dlUrl, "token=abc");
+    assertEquals("token=abc", DownloadCoordinator.resolveExternalCookieHeader(dlUrl));
+    DownloadCoordinator.cacheExternalCookieHeader(dlUrl, null);
+    assertNull(DownloadCoordinator.resolveExternalCookieHeader(dlUrl));
+
+    assertEquals(
+        VeilSitePrivacyManager.PERM_NOTIFICATIONS,
+        VeilSitePrivacyManager.normalizePermissionType("notification"));
+    assertEquals(
+        VeilSitePrivacyManager.PERM_NOTIFICATIONS,
+        VeilSitePrivacyManager.normalizePermissionType("notifications"));
   }
 }

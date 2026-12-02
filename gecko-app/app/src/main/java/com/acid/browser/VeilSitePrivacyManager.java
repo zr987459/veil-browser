@@ -33,6 +33,7 @@ public final class VeilSitePrivacyManager {
     public static final String PERM_CAMERA = "camera";
     public static final String PERM_GEOLOCATION = "geolocation";
     public static final String PERM_PROTECTED_MEDIA = "protected_media";
+    public static final String PERM_NOTIFICATIONS = "notifications";
 
     public static final String[] ALL_PERMISSIONS = new String[]{
         PERM_MICROPHONE,
@@ -71,6 +72,7 @@ public final class VeilSitePrivacyManager {
     private final Map<String, Map<String, String>> mSitePolicies =
         new LinkedHashMap<String, Map<String, String>>();
 
+    private boolean mAntiTrackingEnabled = true;
     private boolean mBlockThirdPartyCookies = false;
     private boolean mGpcEnabled = true;
     private boolean mBlockAutoplayMedia = false;
@@ -99,6 +101,9 @@ public final class VeilSitePrivacyManager {
         if (PERM_GEOLOCATION.equals(s) || "location".equals(s) || "geo".equals(s)) return PERM_GEOLOCATION;
         if (PERM_PROTECTED_MEDIA.equals(s) || "drm".equals(s) || "protectedmedia".equals(s)) {
             return PERM_PROTECTED_MEDIA;
+        }
+        if (PERM_NOTIFICATIONS.equals(s) || "notification".equals(s)) {
+            return PERM_NOTIFICATIONS;
         }
         return "";
     }
@@ -349,6 +354,19 @@ public final class VeilSitePrivacyManager {
         if (changed) saveSync();
     }
 
+    public boolean isAntiTrackingEnabled() {
+        synchronized (mLock) { return mAntiTrackingEnabled; }
+    }
+
+    public void setAntiTrackingEnabled(boolean enabled) {
+        boolean changed;
+        synchronized (mLock) {
+            changed = mAntiTrackingEnabled != enabled;
+            mAntiTrackingEnabled = enabled;
+        }
+        if (changed) saveSync();
+    }
+
     public boolean isGpcEnabled() {
         synchronized (mLock) { return mGpcEnabled; }
     }
@@ -448,6 +466,7 @@ public final class VeilSitePrivacyManager {
     private void load() {
         synchronized (mLock) {
             mSitePolicies.clear();
+            mAntiTrackingEnabled = true;
             mBlockThirdPartyCookies = false;
             mGpcEnabled = true;
             mBlockAutoplayMedia = false;
@@ -461,6 +480,7 @@ public final class VeilSitePrivacyManager {
                 String raw = AcidIo.readFileUtf8(mFile);
                 if (raw == null || raw.trim().isEmpty()) return;
                 JSONObject root = new JSONObject(raw);
+                mAntiTrackingEnabled = root.optBoolean("antiTrackingEnabled", true);
                 mBlockThirdPartyCookies = root.optBoolean("blockThirdPartyCookies", false);
                 mGpcEnabled = root.optBoolean("gpcEnabled", true);
                 mBlockAutoplayMedia = root.optBoolean("blockAutoplayMedia", false);
@@ -517,6 +537,7 @@ public final class VeilSitePrivacyManager {
             JSONObject root = new JSONObject();
             try {
                 root.put("version", 1);
+                root.put("antiTrackingEnabled", mAntiTrackingEnabled);
                 root.put("blockThirdPartyCookies", mBlockThirdPartyCookies);
                 root.put("gpcEnabled", mGpcEnabled);
                 root.put("blockAutoplayMedia", mBlockAutoplayMedia);

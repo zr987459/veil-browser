@@ -757,6 +757,7 @@ public class VeilContainerSheet extends AcidBottomSheetView {
                                 VeilContainerManager.Container created = mgr.createContainerWithProfile(
                                     label, draftProfile[0], rawProxy, draftKeep[0]
                                 );
+                                mController.syncGeckoProxyRoutesAsync();
                                 mController.openNewTabInContainer(null, created.id, true);
                                 notifyContainersChanged();
                                 AcidFeedback.info(ctx, AcidLocale.tr("已创建并切换到容器: ") + created.label);

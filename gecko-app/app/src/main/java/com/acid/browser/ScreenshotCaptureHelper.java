@@ -8,6 +8,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.util.Base64;
 import android.util.Log;
+import android.view.View;
 import android.webkit.WebView;
 
 import org.json.JSONArray;
@@ -747,6 +748,100 @@ public class ScreenshotCaptureHelper {
         } finally {
             recycleQuietly(ownedHwBmp);
             recycleQuietly(rawBmp);
+            recycleQuietly(scaledBmp);
+        }
+    }
+
+    /**
+     * Captures and encodes a screenshot from a GeckoView hardware pixel bitmap on the UI thread.
+     */
+    public CaptureResult captureGeckoBitmapOnUiThread(
+        View geckoView,
+        int tabId,
+        boolean desktopMode,
+        String url,
+        String title,
+        int jpegQuality,
+        boolean saveAsPng,
+        Bitmap hwBitmap
+    ) {
+        if (geckoView == null) {
+            recycleQuietly(hwBitmap);
+            return CaptureResult.error("NO_TARGET_TAB", "GeckoView is unavailable.");
+        }
+        int viewW = geckoView.getWidth();
+        int viewH = geckoView.getHeight();
+        if (viewW <= 0 || viewH <= 0) {
+            recycleQuietly(hwBitmap);
+            return CaptureResult.error(
+                "VIEW_NOT_LAID_OUT",
+                "GeckoView has zero dimensions (" + viewW + "x" + viewH + ")."
+            );
+        }
+        if (hwBitmap == null || hwBitmap.isRecycled()) {
+            return CaptureResult.error("SCREENSHOT_FAILED", "GeckoView capturePixels returned null bitmap.");
+        }
+
+        ImageDimensions imgDims = computeOutputDimensions(viewW, viewH, MAX_IMAGE_LONG_EDGE);
+        Bitmap ownedBmp = hwBitmap;
+        Bitmap scaledBmp = null;
+        try {
+            final Bitmap outBmp;
+            if (ownedBmp.getWidth() == imgDims.width && ownedBmp.getHeight() == imgDims.height) {
+                outBmp = ownedBmp;
+            } else {
+                scaledBmp = Bitmap.createBitmap(imgDims.width, imgDims.height, Bitmap.Config.ARGB_8888);
+                Canvas scaleCanvas = new Canvas(scaledBmp);
+                Paint blitPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+                scaleCanvas.drawBitmap(ownedBmp, null, new RectF(0f, 0f, imgDims.width, imgDims.height), blitPaint);
+                recycleQuietly(ownedBmp);
+                ownedBmp = null;
+                outBmp = scaledBmp;
+            }
+
+            int quality = (jpegQuality >= 30 && jpegQuality <= 100) ? jpegQuality : DEFAULT_JPEG_QUALITY;
+            ByteArrayOutputStream jpegOut = new ByteArrayOutputStream();
+            outBmp.compress(Bitmap.CompressFormat.JPEG, quality, jpegOut);
+            byte[] jpegBytes = jpegOut.toByteArray();
+            String b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
+
+            final byte[] savedBytes;
+            if (saveAsPng) {
+                ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
+                outBmp.compress(Bitmap.CompressFormat.PNG, 100, pngOut);
+                savedBytes = pngOut.toByteArray();
+            } else {
+                savedBytes = jpegBytes;
+            }
+
+            ScreenshotFrame frame = new ScreenshotFrame(
+                tabId,
+                imgDims.width,
+                imgDims.height,
+                viewW,
+                viewH,
+                desktopMode,
+                viewW,
+                viewH,
+                System.currentTimeMillis()
+            );
+            putFrame(frame);
+
+            return CaptureResult.success(
+                b64,
+                savedBytes,
+                frame,
+                Collections.<SomMarkRect>emptyList(),
+                false,
+                true,
+                url != null ? url : "",
+                title != null ? title : ""
+            );
+        } catch (Throwable t) {
+            Log.e(TAG, "Gecko screenshot encode failed", t);
+            return CaptureResult.error("SCREENSHOT_FAILED", t.getMessage() != null ? t.getMessage() : "Gecko screenshot failed");
+        } finally {
+            recycleQuietly(ownedBmp);
             recycleQuietly(scaledBmp);
         }
     }

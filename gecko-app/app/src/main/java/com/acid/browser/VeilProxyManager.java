@@ -111,6 +111,7 @@ public final class VeilProxyManager {
     private final Object mPendingLock = new Object();
     private final List<PendingCallback> mPendingCallbacks = new ArrayList<PendingCallback>();
     private volatile boolean mShutDown = false;
+    private volatile boolean mGeckoBypassMode = false;
     private volatile VeilProxySubscriptionManager mSubManager = null;
     private volatile VeilMihomoEngine mMihomoEngine = null;
     private volatile String mActiveContainerId = VeilContainerManager.DEFAULT_CONTAINER_ID;
@@ -252,6 +253,76 @@ public final class VeilProxyManager {
             .build();
     }
 
+    public void setGeckoBypassMode(boolean enabled) {
+        mGeckoBypassMode = enabled;
+        if (enabled) {
+            mSwitching = false;
+            VeilProxyTunnel t = mActiveTunnel;
+            mActiveTunnel = null;
+            if (t != null) t.close();
+            VeilMihomoEngine eng = mMihomoEngine;
+            if (eng != null) eng.stopActive();
+        }
+    }
+
+    public boolean isGeckoBypassMode() {
+        return mGeckoBypassMode;
+    }
+
+    /**
+     * Updates active container proxy metadata in Gecko mode without invoking legacy WebView
+     * ProxyController overrides, 503 tab freezes, or single-instance Mihomo processes.
+     */
+    public void syncMetadataForGeckoContainer(
+        VeilContainerManager.Container container,
+        Collection<BrowserController.TabSession> tabs,
+        int geckoLocalPort
+    ) {
+        final String cId = container != null ? container.id : VeilContainerManager.DEFAULT_CONTAINER_ID;
+        final String cLabel = container != null ? container.label : VeilContainerManager.DEFAULT_CONTAINER_LABEL;
+        final String rawProxy = container != null ? container.proxyUrl : "";
+        final boolean isNodeUri = VeilProxySubscriptionManager.isVeilNodeUri(rawProxy);
+        String targetSig = DIRECT_SIGNATURE;
+        String targetMasked = "";
+        String err = "";
+
+        if (isNodeUri) {
+            String nodeId = VeilProxySubscriptionManager.extractNodeId(rawProxy);
+            VeilProxySubscriptionManager sm = mSubManager;
+            VeilProxySubscriptionManager.ProxyNode resolvedNode = sm != null ? sm.getNode(nodeId) : null;
+            if (resolvedNode == null) {
+                err = "订阅节点不存在";
+            } else {
+                targetSig = "VEIL_NODE:" + resolvedNode.id;
+                targetMasked = resolvedNode.toFriendlyDisplay();
+            }
+        } else {
+            VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(rawProxy);
+            if (ep != null) {
+                targetSig = ep.signature();
+                targetMasked = ep.toMaskedDisplay();
+            } else if (rawProxy != null && !rawProxy.trim().isEmpty() && !"direct".equalsIgnoreCase(rawProxy.trim())) {
+                err = "代理地址格式无效";
+            }
+        }
+
+        if (tabs != null) {
+            for (BrowserController.TabSession t : tabs) {
+                if (t != null && t.proxyFrozen) {
+                    t.proxyFrozen = false;
+                }
+            }
+        }
+        mSwitching = false;
+        mActiveContainerId = cId;
+        mActiveLabel = cLabel;
+        mActiveSignature = targetSig;
+        mActiveMaskedDisplay = targetMasked;
+        mActiveLocalPort = geckoLocalPort > 0 ? geckoLocalPort : 0;
+        mLastError = err;
+        notifyChanged();
+    }
+
     /**
      * Applies the active container's proxy (or clears back to direct) across the process WebView
      * {@link ProxyController}. Safe to call from main thread; invokes {@code onReady} once complete.
@@ -265,6 +336,11 @@ public final class VeilProxyManager {
         final PendingCallback cb = onReady != null ? new PendingCallback(onReady) : null;
         if (mShutDown) {
             mLastError = "代理管理器已关闭";
+            if (cb != null) mMainExecutor.execute(cb::runOnce);
+            return;
+        }
+        if (mGeckoBypassMode) {
+            syncMetadataForGeckoContainer(container, tabs, mActiveLocalPort);
             if (cb != null) mMainExecutor.execute(cb::runOnce);
             return;
         }

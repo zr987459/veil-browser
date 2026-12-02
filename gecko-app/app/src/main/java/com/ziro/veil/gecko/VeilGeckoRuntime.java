@@ -20,23 +20,34 @@ import org.mozilla.geckoview.ContentBlocking;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
 import org.mozilla.geckoview.GeckoRuntimeSettings;
+import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoSessionSettings;
+import org.mozilla.geckoview.StorageController;
 import org.mozilla.geckoview.WebExtension;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Singleton manager for {@link GeckoRuntime} and the built-in {@code veil-proxy-router}
- * WebExtension (handling per-container SOCKS5/HTTP proxy routing and full-scope HttpOnly
- * {@code browser.cookies} RPC).
+ * WebExtension (handling per-container SOCKS5/HTTP proxy routing, zero-race session context
+ * expectation, and full-scope HttpOnly {@code browser.cookies} RPC).
  */
 public final class VeilGeckoRuntime {
 
@@ -44,6 +55,9 @@ public final class VeilGeckoRuntime {
     public static final String PROXY_ROUTER_ID = "veil-proxy-router@ziro.veil";
     private static final String PROXY_ROUTER_URI = "resource://android/assets/extensions/veil-proxy-router/";
     private static final String PROXY_NATIVE_APP = "veilProxyRouter";
+    private static final long ROUTER_READY_TIMEOUT_MS = 4000L;
+    private static final long EXPECT_ACK_TIMEOUT_MS = 1200L;
+    private static final long SYNC_ACK_TIMEOUT_MS = 2500L;
 
     public interface CookieExportCallback {
         void onComplete(boolean ok, @NonNull List<VeilCookieManager.CookieEntry> cookies, @Nullable String error);
@@ -51,6 +65,68 @@ public final class VeilGeckoRuntime {
 
     public interface CookieOpCallback {
         void onComplete(boolean ok, int count, @Nullable String error);
+    }
+
+    public static final class CookieHostStats {
+        public final int totalCount;
+        public final int meaningfulCount;
+        public final List<String> previewNames;
+        public final long updatedAtMs;
+
+        public CookieHostStats(int totalCount, int meaningfulCount, List<String> previewNames, long updatedAtMs) {
+            this.totalCount = totalCount;
+            this.meaningfulCount = meaningfulCount;
+            this.previewNames = previewNames != null
+                ? Collections.unmodifiableList(new ArrayList<>(previewNames))
+                : Collections.<String>emptyList();
+            this.updatedAtMs = updatedAtMs;
+        }
+    }
+
+    private static final class PendingCookieReq {
+        final CookieExportCallback exportCb;
+        final CookieOpCallback opCb;
+        final Runnable timeoutTask;
+        final String contextId;
+        final String domain;
+
+        PendingCookieReq(
+            CookieExportCallback exportCb,
+            CookieOpCallback opCb,
+            Runnable timeoutTask,
+            String contextId,
+            String domain
+        ) {
+            this.exportCb = exportCb;
+            this.opCb = opCb;
+            this.timeoutTask = timeoutTask;
+            this.contextId = contextId;
+            this.domain = domain;
+        }
+    }
+
+    private static final class PendingExpectation {
+        final long seq;
+        final String contextId;
+        final Runnable onAck;
+        final Runnable timeoutTask;
+
+        PendingExpectation(long seq, String contextId, Runnable onAck, Runnable timeoutTask) {
+            this.seq = seq;
+            this.contextId = contextId;
+            this.onAck = onAck;
+            this.timeoutTask = timeoutTask;
+        }
+    }
+
+    private static final class PendingSyncCallback {
+        final Runnable callback;
+        final Runnable timeoutTask;
+
+        PendingSyncCallback(Runnable callback, Runnable timeoutTask) {
+            this.callback = callback;
+            this.timeoutTask = timeoutTask;
+        }
     }
 
     private static volatile VeilGeckoRuntime sInstance;
@@ -67,30 +143,42 @@ public final class VeilGeckoRuntime {
     private volatile WebExtension mRouterExtension;
     private volatile WebExtension.Port mRouterPort;
     private volatile boolean mRouterInstallStarted;
+    private volatile boolean mFirstSyncAcked;
     private volatile JSONObject mLastSyncPayload;
     private volatile String mActiveContextId = "veil_default";
 
+    private volatile VeilContainerManager mLastContainerManager;
+    private volatile VeilProxySubscriptionManager mLastSubManager;
+    private volatile VeilMihomoEngine mLastMihomoEngine;
+    private final AtomicBoolean mResyncInFlight = new AtomicBoolean(false);
+
+    private final AtomicLong mExpectSeqCounter = new AtomicLong(0);
+    private final AtomicLong mSyncSeqCounter = new AtomicLong(0);
+
     private final ConcurrentHashMap<String, Integer> mContainerMihomoPorts = new ConcurrentHashMap<>();
+    private final Set<String> mSyncedContainerIds = ConcurrentHashMap.newKeySet();
+    private final Set<String> mMappedContexts = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, PendingCookieReq> mPendingCookieReqs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, PendingExpectation> mPendingExpectAcks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, PendingSyncCallback> mPendingSyncCallbacks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, List<Runnable>> mWarmingWaiters = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ConcurrentHashMap<String, CookieHostStats>> mContainerActiveCookieHosts =
+        new ConcurrentHashMap<>();
+
     private final List<Runnable> mPendingReadyCallbacks = new ArrayList<>();
-
-    private static final class PendingCookieReq {
-        final CookieExportCallback exportCb;
-        final CookieOpCallback opCb;
-        final Runnable timeoutTask;
-
-        PendingCookieReq(CookieExportCallback exportCb, CookieOpCallback opCb, Runnable timeoutTask) {
-            this.exportCb = exportCb;
-            this.opCb = opCb;
-            this.timeoutTask = timeoutTask;
-        }
-    }
+    private final List<PendingExpectation> mPendingQueueToFlush = new ArrayList<>();
 
     private VeilGeckoRuntime(@NonNull Context context) {
         mAppContext = context.getApplicationContext();
+        mMappedContexts.add("veil_default");
 
         ContentBlocking.Settings cbSettings = new ContentBlocking.Settings.Builder()
-            .antiTracking(ContentBlocking.AntiTracking.AD | ContentBlocking.AntiTracking.SOCIAL | ContentBlocking.AntiTracking.CRYPTOMINING | ContentBlocking.AntiTracking.FINGERPRINTING)
+            .antiTracking(
+                ContentBlocking.AntiTracking.AD
+                    | ContentBlocking.AntiTracking.SOCIAL
+                    | ContentBlocking.AntiTracking.CRYPTOMINING
+                    | ContentBlocking.AntiTracking.FINGERPRINTING
+            )
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS)
             .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS)
             .build();
@@ -133,21 +221,103 @@ public final class VeilGeckoRuntime {
         }
     }
 
-    public void setActiveContextId(@Nullable String contextId) {
-        mActiveContextId = (contextId == null || contextId.trim().isEmpty()) ? "veil_default" : contextId.trim();
-        sendLastSyncWithUpdates(null);
+    public void applyPrivacySettings(boolean antiTrackingEnabled, boolean blockThirdPartyCookies) {
+        try {
+            ContentBlocking.Settings cb = mRuntime.getSettings().getContentBlocking();
+            cb.setEnhancedTrackingProtectionLevel(
+                antiTrackingEnabled ? ContentBlocking.EtpLevel.STRICT : ContentBlocking.EtpLevel.DEFAULT
+            );
+            cb.setAntiTracking(
+                antiTrackingEnabled
+                    ? (ContentBlocking.AntiTracking.AD
+                        | ContentBlocking.AntiTracking.SOCIAL
+                        | ContentBlocking.AntiTracking.CRYPTOMINING
+                        | ContentBlocking.AntiTracking.FINGERPRINTING)
+                    : ContentBlocking.AntiTracking.NONE
+            );
+            int cookieBehavior = blockThirdPartyCookies
+                ? ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY
+                : (antiTrackingEnabled
+                    ? ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS
+                    : ContentBlocking.CookieBehavior.ACCEPT_ALL);
+            cb.setCookieBehavior(cookieBehavior);
+            cb.setCookieBehaviorPrivateMode(cookieBehavior);
+        } catch (Throwable t) {
+            Log.w(TAG, "applyPrivacySettings failed", t);
+        }
     }
 
-    public void expectNextSessionContext(@Nullable String contextId) {
-        String ctx = (contextId == null || contextId.trim().isEmpty()) ? "veil_default" : contextId.trim();
-        WebExtension.Port port = mRouterPort;
-        if (port == null) return;
+    public void setFontSizeFactor(float factor) {
         try {
-            JSONObject msg = new JSONObject();
-            msg.put("type", "expectSession");
-            msg.put("contextId", ctx);
-            port.postMessage(msg);
-        } catch (Throwable ignored) {}
+            float clamped = Math.max(0.5f, Math.min(2.0f, factor));
+            mRuntime.getSettings().setAutomaticFontSizeAdjustment(false);
+            mRuntime.getSettings().setFontSizeFactor(clamped);
+        } catch (Throwable t) {
+            Log.w(TAG, "setFontSizeFactor failed", t);
+        }
+    }
+
+    public void clearStorageData(long flags) {
+        mMainHandler.post(() -> {
+            try {
+                mRuntime.getStorageController().clearData(flags);
+            } catch (Throwable t) {
+                Log.w(TAG, "clearStorageData failed", t);
+            }
+        });
+    }
+
+    public void clearPrivateData() {
+        clearStorageData(
+            StorageController.ClearFlags.ALL_CACHES
+                | StorageController.ClearFlags.COOKIES
+                | StorageController.ClearFlags.SITE_DATA
+        );
+    }
+
+    public void clearSiteStorageFromHost(@Nullable String baseDomain) {
+        if (baseDomain == null || baseDomain.trim().isEmpty()) return;
+        final String clean = baseDomain.trim().toLowerCase(Locale.ROOT);
+        mMainHandler.post(() -> {
+            try {
+                mRuntime.getStorageController().clearDataFromBaseDomain(
+                    clean,
+                    StorageController.ClearFlags.DOM_STORAGES | StorageController.ClearFlags.ALL_CACHES
+                );
+            } catch (Throwable t) {
+                Log.w(TAG, "clearSiteStorageFromHost failed for " + clean, t);
+            }
+        });
+    }
+
+    public void clearSessionContextData(@Nullable String containerId) {
+        final String ctxId = contextIdForContainer(containerId);
+        mMainHandler.post(() -> {
+            try {
+                mRuntime.getStorageController().clearDataForSessionContext(ctxId);
+            } catch (Throwable t) {
+                Log.w(TAG, "clearSessionContextData failed for " + ctxId, t);
+            }
+        });
+    }
+
+    public void setActiveContextId(@Nullable String contextId) {
+        mActiveContextId = (contextId == null || contextId.trim().isEmpty()) ? "veil_default" : contextId.trim();
+    }
+
+    public boolean isRouterReady() {
+        if (mRouterPort == null) return false;
+        return mLastSyncPayload == null || mFirstSyncAcked;
+    }
+
+    public boolean isRouterSynced() {
+        return mRouterPort != null && mFirstSyncAcked;
+    }
+
+    public boolean isContainerRouteSynced(@Nullable String containerId) {
+        if (!isRouterReady()) return false;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        return mSyncedContainerIds.contains(cid);
     }
 
     public int getResolvedLocalMixedPort(@Nullable String containerId) {
@@ -156,8 +326,135 @@ public final class VeilGeckoRuntime {
         return p != null ? p : 0;
     }
 
+    /**
+     * Runs {@code callback} on the main thread once {@code veil-proxy-router} is installed,
+     * connected via Native Messaging, and (if routes have been queued) initial {@code syncRoutes}
+     * has been ACKed — capped by a {@value #ROUTER_READY_TIMEOUT_MS}ms safety timeout so UI never hangs.
+     */
+    public void whenRouterReady(@NonNull Runnable callback) {
+        ensureRouterInstalled(null);
+        final AtomicBoolean fired = new AtomicBoolean(false);
+        final Runnable wrapped = () -> {
+            if (fired.compareAndSet(false, true)) {
+                callback.run();
+            }
+        };
+        if (isRouterReady()) {
+            mMainHandler.post(wrapped);
+            return;
+        }
+        synchronized (this) {
+            if (isRouterReady()) {
+                mMainHandler.post(wrapped);
+                return;
+            }
+            mPendingReadyCallbacks.add(wrapped);
+        }
+        mMainHandler.postDelayed(() -> {
+            if (fired.compareAndSet(false, true)) {
+                synchronized (VeilGeckoRuntime.this) {
+                    mPendingReadyCallbacks.remove(wrapped);
+                }
+                Log.w(TAG, "whenRouterReady timed out after " + ROUTER_READY_TIMEOUT_MS + "ms; proceeding");
+                callback.run();
+            }
+        }, ROUTER_READY_TIMEOUT_MS);
+    }
+
+    /**
+     * Queues a deterministic context expectation for the next GeckoSession creation (used for
+     * {@code onNewSession} where GeckoView opens the returned session internally).
+     */
+    public void expectNextSessionContext(@Nullable String contextId) {
+        final String ctx = (contextId == null || contextId.trim().isEmpty()) ? "veil_default" : contextId.trim();
+        final long seq = mExpectSeqCounter.incrementAndGet();
+        WebExtension.Port port = mRouterPort;
+        if (port != null) {
+            try {
+                JSONObject msg = new JSONObject();
+                msg.put("type", "expectContext");
+                msg.put("contextId", ctx);
+                msg.put("seq", seq);
+                port.postMessage(msg);
+                return;
+            } catch (Throwable ignored) {}
+        }
+        synchronized (this) {
+            mPendingQueueToFlush.add(new PendingExpectation(seq, ctx, null, null));
+        }
+    }
+
+    /**
+     * Deterministically binds {@code contextId} via FIFO queue + ACK handshake in
+     * {@code veil-proxy-router} before calling {@code session.open(mRuntime)} and {@code onReady}.
+     */
+    public void openSessionForContext(
+        @NonNull GeckoSession session,
+        @Nullable String contextId,
+        @Nullable Runnable onReady
+    ) {
+        final String ctx = (contextId == null || contextId.trim().isEmpty()) ? "veil_default" : contextId.trim();
+        whenRouterReady(() -> {
+            if (session.isOpen()) {
+                if (onReady != null) onReady.run();
+                return;
+            }
+            WebExtension.Port port = mRouterPort;
+            if (port == null) {
+                try {
+                    if (!session.isOpen()) session.open(mRuntime);
+                } catch (Throwable ignored) {}
+                if (onReady != null) onReady.run();
+                return;
+            }
+
+            final long seq = mExpectSeqCounter.incrementAndGet();
+            final AtomicBoolean completed = new AtomicBoolean(false);
+            final Runnable openAndRun = () -> {
+                if (!completed.compareAndSet(false, true)) return;
+                PendingExpectation removed = mPendingExpectAcks.remove(seq);
+                if (removed != null && removed.timeoutTask != null) {
+                    mMainHandler.removeCallbacks(removed.timeoutTask);
+                }
+                try {
+                    if (!session.isOpen()) {
+                        session.open(mRuntime);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "session.open failed for context " + ctx, t);
+                }
+                if (onReady != null) {
+                    onReady.run();
+                }
+            };
+
+            Runnable timeoutTask = () -> {
+                Log.w(TAG, "expectContextAck timeout for seq=" + seq + " ctx=" + ctx);
+                openAndRun.run();
+            };
+            PendingExpectation exp = new PendingExpectation(seq, ctx, openAndRun, timeoutTask);
+            mPendingExpectAcks.put(seq, exp);
+            mMainHandler.postDelayed(timeoutTask, EXPECT_ACK_TIMEOUT_MS);
+
+            try {
+                JSONObject msg = new JSONObject();
+                msg.put("type", "expectContext");
+                msg.put("contextId", ctx);
+                msg.put("seq", seq);
+                port.postMessage(msg);
+            } catch (Throwable t) {
+                mMainHandler.removeCallbacks(timeoutTask);
+                mPendingExpectAcks.remove(seq);
+                synchronized (VeilGeckoRuntime.this) {
+                    mPendingQueueToFlush.add(exp);
+                }
+                openAndRun.run();
+            }
+        });
+    }
+
     public synchronized void ensureRouterInstalled(@Nullable Runnable onReady) {
-        if (mRouterPort != null) {
+        if (isRouterReady()) {
             if (onReady != null) mMainHandler.post(onReady);
             return;
         }
@@ -192,16 +489,19 @@ public final class VeilGeckoRuntime {
                             public void onDisconnect(@NonNull WebExtension.Port p) {
                                 if (mRouterPort == p) {
                                     mRouterPort = null;
+                                    mFirstSyncAcked = false;
                                 }
                             }
                         });
+                        flushQueuedExpectationsOnPort(port);
                         JSONObject cached = mLastSyncPayload;
                         if (cached != null) {
                             try {
                                 port.postMessage(cached);
                             } catch (Throwable ignored) {}
+                        } else {
+                            flushReadyCallbacks();
                         }
-                        flushReadyCallbacks();
                     }
                 }, PROXY_NATIVE_APP);
             }, err -> {
@@ -209,6 +509,24 @@ public final class VeilGeckoRuntime {
                 flushReadyCallbacks();
             });
         });
+    }
+
+    private void flushQueuedExpectationsOnPort(@NonNull WebExtension.Port port) {
+        List<PendingExpectation> toFlush;
+        synchronized (this) {
+            if (mPendingQueueToFlush.isEmpty()) return;
+            toFlush = new ArrayList<>(mPendingQueueToFlush);
+            mPendingQueueToFlush.clear();
+        }
+        for (PendingExpectation exp : toFlush) {
+            try {
+                JSONObject msg = new JSONObject();
+                msg.put("type", "expectContext");
+                msg.put("contextId", exp.contextId);
+                msg.put("seq", exp.seq);
+                port.postMessage(msg);
+            } catch (Throwable ignored) {}
+        }
     }
 
     private synchronized void flushReadyCallbacks() {
@@ -219,18 +537,80 @@ public final class VeilGeckoRuntime {
         }
     }
 
+    private void recordMappedContexts(@Nullable JSONArray arr) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            String cid = arr.optString(i, "").trim();
+            if (!cid.isEmpty()) {
+                mMappedContexts.add(cid);
+                notifyWarmingWaiters(cid);
+            }
+        }
+    }
+
+    private void notifyWarmingWaiters(@NonNull String contextId) {
+        List<Runnable> waiters = mWarmingWaiters.remove(contextId);
+        if (waiters != null) {
+            for (Runnable r : waiters) {
+                mMainHandler.post(r);
+            }
+        }
+    }
+
     private void handlePortMessage(@NonNull Object message) {
         if (!(message instanceof JSONObject)) return;
         JSONObject obj = (JSONObject) message;
         String type = obj.optString("type", "");
-        if ("ready".equals(type)) {
-            JSONObject cached = mLastSyncPayload;
-            WebExtension.Port p = mRouterPort;
-            if (cached != null && p != null) {
-                try {
-                    p.postMessage(cached);
-                } catch (Throwable ignored) {}
+        if ("ready".equals(type) || "storeMapSnapshot".equals(type)) {
+            recordMappedContexts(obj.optJSONArray("mappedContexts"));
+            if ("ready".equals(type)) {
+                WebExtension.Port p = mRouterPort;
+                if (p != null) {
+                    flushQueuedExpectationsOnPort(p);
+                    JSONObject cached = mLastSyncPayload;
+                    if (cached != null) {
+                        try {
+                            p.postMessage(cached);
+                        } catch (Throwable ignored) {}
+                    } else {
+                        flushReadyCallbacks();
+                    }
+                }
             }
+            return;
+        }
+        if ("syncRoutesAck".equals(type)) {
+            recordMappedContexts(obj.optJSONArray("mappedContexts"));
+            mFirstSyncAcked = true;
+            flushReadyCallbacks();
+            long syncSeq = obj.optLong("syncSeq", 0L);
+            PendingSyncCallback cb = mPendingSyncCallbacks.remove(syncSeq);
+            if (cb != null) {
+                mMainHandler.removeCallbacks(cb.timeoutTask);
+                mMainHandler.post(cb.callback);
+            }
+            return;
+        }
+        if ("expectContextAck".equals(type)) {
+            long seq = obj.optLong("seq", 0L);
+            PendingExpectation exp = mPendingExpectAcks.get(seq);
+            if (exp != null && exp.onAck != null) {
+                mMainHandler.post(exp.onAck);
+            }
+            return;
+        }
+        if ("storeMapped".equals(type)) {
+            String ctxId = obj.optString("contextId", "").trim();
+            if (!ctxId.isEmpty()) {
+                mMappedContexts.add(ctxId);
+                notifyWarmingWaiters(ctxId);
+            }
+            return;
+        }
+        if ("unmappedStore".equals(type)) {
+            String storeId = obj.optString("storeId", "");
+            Log.w(TAG, "Received unmappedStore alert for storeId=" + storeId + "; triggering route resync");
+            reSyncRoutesIfAvailable();
             return;
         }
         if ("cookieResult".equals(type)) {
@@ -261,14 +641,27 @@ public final class VeilGeckoRuntime {
                         ));
                     }
                 }
+                if (ok && pending.contextId != null) {
+                    mMappedContexts.add(pending.contextId);
+                    updateCookieHostStatsCache(pending.contextId, pending.domain, list);
+                }
                 mMainHandler.post(() -> pending.exportCb.onComplete(ok, list, err.isEmpty() ? null : err));
             } else if (pending.opCb != null) {
                 int count = obj.has("importedCount")
                     ? obj.optInt("importedCount", 0)
                     : obj.optInt("removedCount", 0);
+                if (ok && pending.contextId != null) {
+                    mMappedContexts.add(pending.contextId);
+                }
                 mMainHandler.post(() -> pending.opCb.onComplete(ok, count, err.isEmpty() ? null : err));
             }
         }
+    }
+
+    private void reSyncRoutesIfAvailable() {
+        if (mLastContainerManager == null) return;
+        if (!mResyncInFlight.compareAndSet(false, true)) return;
+        syncProxyRoutesAsync(mLastContainerManager, mLastSubManager, mLastMihomoEngine, () -> mResyncInFlight.set(false));
     }
 
     /**
@@ -282,6 +675,10 @@ public final class VeilGeckoRuntime {
         @Nullable VeilMihomoEngine mihomoEngine,
         @Nullable Runnable onSynced
     ) {
+        if (containerManager != null) mLastContainerManager = containerManager;
+        if (subManager != null) mLastSubManager = subManager;
+        if (mihomoEngine != null) mLastMihomoEngine = mihomoEngine;
+
         ensureRouterInstalled(null);
         mRouteExecutor.execute(() -> {
             try {
@@ -315,14 +712,15 @@ public final class VeilGeckoRuntime {
                                 continue;
                             }
                         }
-                        directSpecs.put(c.id, buildDirectSpec());
+                        // Fail-closed: node missing/invalid on a proxied container must never fall back to direct
+                        directSpecs.put(c.id, buildFailClosedSpec());
                         continue;
                     }
                     VeilProxyTunnel.ProxyEndpoint ep = VeilProxyTunnel.ProxyEndpoint.parse(rawProxy);
                     if (ep != null) {
                         directSpecs.put(c.id, buildEndpointSpec(ep));
                     } else {
-                        directSpecs.put(c.id, buildDirectSpec());
+                        directSpecs.put(c.id, buildFailClosedSpec());
                     }
                 }
 
@@ -346,9 +744,11 @@ public final class VeilGeckoRuntime {
 
                 JSONObject containerProxies = new JSONObject();
                 JSONObject contextAliases = new JSONObject();
+                Set<String> syncedIds = new HashSet<>();
 
                 for (VeilContainerManager.Container c : containers) {
                     if (c == null || c.id == null) continue;
+                    syncedIds.add(c.id);
                     String ctxKey = VeilContainerManager.DEFAULT_CONTAINER_ID.equals(c.id)
                         ? "veil_default"
                         : ("veil_" + c.id);
@@ -364,29 +764,52 @@ public final class VeilGeckoRuntime {
                         containerProxies.put(ctxKey, spec);
                     } else if (directSpecs.containsKey(c.id)) {
                         containerProxies.put(ctxKey, directSpecs.get(c.id));
+                    } else if (c.hasProxy()) {
+                        containerProxies.put(ctxKey, buildFailClosedSpec());
                     } else {
                         containerProxies.put(ctxKey, buildDirectSpec());
                     }
                 }
 
+                final long syncSeq = mSyncSeqCounter.incrementAndGet();
                 JSONObject payload = new JSONObject();
                 payload.put("type", "syncRoutes");
+                payload.put("syncSeq", syncSeq);
                 payload.put("containerProxies", containerProxies);
                 payload.put("contextAliases", contextAliases);
-                payload.put("activeContextId", mActiveContextId);
+
+                mSyncedContainerIds.clear();
+                mSyncedContainerIds.addAll(syncedIds);
                 mLastSyncPayload = payload;
 
-                WebExtension.Port port = mRouterPort;
-                if (port != null) {
-                    mMainHandler.post(() -> {
+                mMainHandler.post(() -> {
+                    WebExtension.Port port = mRouterPort;
+                    if (port != null) {
+                        if (onSynced != null) {
+                            Runnable timeout = () -> {
+                                PendingSyncCallback removed = mPendingSyncCallbacks.remove(syncSeq);
+                                if (removed != null) {
+                                    removed.callback.run();
+                                }
+                            };
+                            mPendingSyncCallbacks.put(syncSeq, new PendingSyncCallback(onSynced, timeout));
+                            mMainHandler.postDelayed(timeout, SYNC_ACK_TIMEOUT_MS);
+                        }
                         try {
                             port.postMessage(payload);
-                        } catch (Throwable ignored) {}
-                    });
-                }
+                        } catch (Throwable t) {
+                            PendingSyncCallback removed = mPendingSyncCallbacks.remove(syncSeq);
+                            if (removed != null) {
+                                mMainHandler.removeCallbacks(removed.timeoutTask);
+                                removed.callback.run();
+                            }
+                        }
+                    } else if (onSynced != null) {
+                        whenRouterReady(onSynced);
+                    }
+                });
             } catch (Throwable t) {
                 Log.w(TAG, "syncProxyRoutesAsync failed", t);
-            } finally {
                 if (onSynced != null) {
                     mMainHandler.post(onSynced);
                 }
@@ -394,24 +817,19 @@ public final class VeilGeckoRuntime {
         });
     }
 
-    private void sendLastSyncWithUpdates(@Nullable String expectedContextId) {
-        JSONObject base = mLastSyncPayload;
-        WebExtension.Port port = mRouterPort;
-        if (base == null || port == null) return;
+    public static JSONObject buildDirectSpec() {
+        JSONObject o = new JSONObject();
         try {
-            JSONObject copy = new JSONObject(base.toString());
-            copy.put("activeContextId", mActiveContextId);
-            if (expectedContextId != null) {
-                copy.put("expectedContextId", expectedContextId);
-            }
-            mLastSyncPayload = copy;
-            port.postMessage(copy);
+            o.put("type", "direct");
         } catch (Throwable ignored) {}
+        return o;
     }
 
-    private static JSONObject buildDirectSpec() throws Exception {
+    public static JSONObject buildFailClosedSpec() {
         JSONObject o = new JSONObject();
-        o.put("type", "direct");
+        try {
+            o.put("type", "failClosed");
+        } catch (Throwable ignored) {}
         return o;
     }
 
@@ -435,34 +853,214 @@ public final class VeilGeckoRuntime {
         return "veil_" + containerId.trim();
     }
 
-    // ------------------------------------------------------------------ Full-scope Cookie RPC
+    // ------------------------------------------------------------------ Cookie Host Stats Cache
+
+    private void updateCookieHostStatsCache(
+        @NonNull String contextId,
+        @Nullable String queriedDomain,
+        @NonNull List<VeilCookieManager.CookieEntry> entries
+    ) {
+        ConcurrentHashMap<String, CookieHostStats> hostMap = mContainerActiveCookieHosts.get(contextId);
+        if (hostMap == null) {
+            hostMap = new ConcurrentHashMap<>();
+            ConcurrentHashMap<String, CookieHostStats> prev =
+                mContainerActiveCookieHosts.putIfAbsent(contextId, hostMap);
+            if (prev != null) hostMap = prev;
+        }
+
+        Map<String, List<VeilCookieManager.CookieEntry>> grouped = new HashMap<>();
+        for (VeilCookieManager.CookieEntry e : entries) {
+            if (e == null || e.name.isEmpty()) continue;
+            String reg = VeilCookieManager.extractRegistrableHost(e.domain);
+            if (reg.isEmpty()) {
+                reg = queriedDomain != null ? VeilCookieManager.extractRegistrableHost(queriedDomain) : "";
+            }
+            if (reg.isEmpty()) continue;
+            List<VeilCookieManager.CookieEntry> list = grouped.get(reg);
+            if (list == null) {
+                list = new ArrayList<>();
+                grouped.put(reg, list);
+            }
+            list.add(e);
+        }
+
+        long now = System.currentTimeMillis();
+        if (queriedDomain != null && !queriedDomain.trim().isEmpty()) {
+            String normQueried = VeilCookieManager.extractRegistrableHost(queriedDomain);
+            if (!normQueried.isEmpty() && !grouped.containsKey(normQueried)) {
+                hostMap.remove(normQueried);
+            }
+        } else {
+            hostMap.clear();
+        }
+
+        for (Map.Entry<String, List<VeilCookieManager.CookieEntry>> g : grouped.entrySet()) {
+            List<VeilCookieManager.CookieEntry> list = g.getValue();
+            int total = list.size();
+            int meaningful = 0;
+            List<String> preview = new ArrayList<>();
+            for (VeilCookieManager.CookieEntry e : list) {
+                if (!VeilCookieManager.isAnonymousNoiseCookieName(e.name)) {
+                    meaningful++;
+                }
+                if (preview.size() < 4) {
+                    preview.add(e.name);
+                }
+            }
+            hostMap.put(g.getKey(), new CookieHostStats(total, meaningful, preview, now));
+        }
+    }
+
+    public boolean hasCachedMeaningfulCookies(@Nullable String containerId, @Nullable String registrableHost) {
+        CookieHostStats stats = getCachedCookieStats(containerId, registrableHost);
+        return stats != null && stats.meaningfulCount > 0;
+    }
+
+    @Nullable
+    public CookieHostStats getCachedCookieStats(@Nullable String containerId, @Nullable String registrableHost) {
+        if (registrableHost == null || registrableHost.trim().isEmpty()) return null;
+        String ctxId = contextIdForContainer(containerId);
+        String reg = VeilCookieManager.extractRegistrableHost(registrableHost);
+        if (reg.isEmpty()) reg = registrableHost.trim().toLowerCase(Locale.ROOT);
+        ConcurrentHashMap<String, CookieHostStats> hostMap = mContainerActiveCookieHosts.get(ctxId);
+        if (hostMap == null) return null;
+        return hostMap.get(reg);
+    }
+
+    public void clearCachedCookieHost(@Nullable String containerId, @Nullable String registrableHost) {
+        if (registrableHost == null || registrableHost.trim().isEmpty()) return;
+        String ctxId = contextIdForContainer(containerId);
+        String reg = VeilCookieManager.extractRegistrableHost(registrableHost);
+        if (reg.isEmpty()) reg = registrableHost.trim().toLowerCase(Locale.ROOT);
+        ConcurrentHashMap<String, CookieHostStats> hostMap = mContainerActiveCookieHosts.get(ctxId);
+        if (hostMap != null) {
+            hostMap.remove(reg);
+        }
+    }
+
+    public void clearCachedCookiesForContext(@Nullable String containerId) {
+        String ctxId = contextIdForContainer(containerId);
+        mContainerActiveCookieHosts.remove(ctxId);
+    }
+
+    public void clearAllCachedCookieStats() {
+        mContainerActiveCookieHosts.clear();
+    }
+
+    public void refreshContainerCookieStatsAsync(
+        @Nullable String containerId,
+        @Nullable String domainOrUrl,
+        @Nullable Runnable onUpdated
+    ) {
+        String reg = domainOrUrl != null ? VeilCookieManager.extractRegistrableHost(domainOrUrl) : "";
+        exportCookiesAsync(containerId, reg, (ok, cookies, err) -> {
+            if (onUpdated != null) {
+                onUpdated.run();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ Auto-Warm & Full-scope Cookie RPC
+
+    public void warmContainerStoreAsync(@Nullable String containerId, @NonNull Runnable onWarmed) {
+        final String ctxId = contextIdForContainer(containerId);
+        if (mMappedContexts.contains(ctxId)) {
+            mMainHandler.post(onWarmed);
+            return;
+        }
+        whenRouterReady(() -> {
+            if (mMappedContexts.contains(ctxId)) {
+                onWarmed.run();
+                return;
+            }
+            List<Runnable> existing = mWarmingWaiters.get(ctxId);
+            if (existing != null) {
+                existing.add(onWarmed);
+                return;
+            }
+            List<Runnable> waiters = Collections.synchronizedList(new ArrayList<>());
+            waiters.add(onWarmed);
+            List<Runnable> race = mWarmingWaiters.putIfAbsent(ctxId, waiters);
+            if (race != null) {
+                race.add(onWarmed);
+                return;
+            }
+
+            final GeckoSession warmSession = new GeckoSession(
+                new GeckoSessionSettings.Builder()
+                    .useTrackingProtection(true)
+                    .contextId(ctxId)
+                    .build()
+            );
+            final AtomicBoolean finished = new AtomicBoolean(false);
+            final Runnable finishWarm = () -> {
+                if (!finished.compareAndSet(false, true)) return;
+                try {
+                    if (warmSession.isOpen()) {
+                        warmSession.close();
+                    }
+                } catch (Throwable ignored) {}
+                notifyWarmingWaiters(ctxId);
+            };
+            mMainHandler.postDelayed(finishWarm, 1200L);
+            openSessionForContext(warmSession, ctxId, () -> {
+                try {
+                    warmSession.loadUri("about:blank");
+                } catch (Throwable ignored) {}
+                mMainHandler.postDelayed(finishWarm, 220L);
+            });
+        });
+    }
 
     public void exportCookiesAsync(
         @Nullable String containerId,
         @Nullable String domain,
         @NonNull CookieExportCallback cb
     ) {
-        ensureRouterInstalled(() -> {
+        exportCookiesAsyncInternal(containerId, domain, cb, false);
+    }
+
+    private void exportCookiesAsyncInternal(
+        @Nullable String containerId,
+        @Nullable String domain,
+        @NonNull CookieExportCallback cb,
+        boolean retriedAfterWarm
+    ) {
+        final String ctxId = contextIdForContainer(containerId);
+        if (!retriedAfterWarm && !mMappedContexts.contains(ctxId)) {
+            warmContainerStoreAsync(containerId, () -> exportCookiesAsyncInternal(containerId, domain, cb, true));
+            return;
+        }
+        whenRouterReady(() -> {
             WebExtension.Port port = mRouterPort;
             if (port == null) {
                 cb.onComplete(false, Collections.emptyList(), "Proxy/Cookie bridge not ready");
                 return;
             }
             String reqId = UUID.randomUUID().toString();
+            String normDom = domain == null ? "" : domain.trim().toLowerCase(Locale.ROOT);
+            CookieExportCallback wrappedCb = (ok, cookies, err) -> {
+                if (!ok && !retriedAfterWarm && "COOKIE_STORE_UNMAPPED".equals(err)) {
+                    mMappedContexts.remove(ctxId);
+                    warmContainerStoreAsync(containerId, () -> exportCookiesAsyncInternal(containerId, domain, cb, true));
+                    return;
+                }
+                cb.onComplete(ok, cookies, err);
+            };
             Runnable timeout = () -> {
                 PendingCookieReq r = mPendingCookieReqs.remove(reqId);
                 if (r != null && r.exportCb != null) {
                     r.exportCb.onComplete(false, Collections.emptyList(), "Cookie export timeout");
                 }
             };
-            mPendingCookieReqs.put(reqId, new PendingCookieReq(cb, null, timeout));
+            mPendingCookieReqs.put(reqId, new PendingCookieReq(wrappedCb, null, timeout, ctxId, normDom));
             mMainHandler.postDelayed(timeout, 8000);
             try {
                 JSONObject msg = new JSONObject();
                 msg.put("type", "cookies_export");
                 msg.put("reqId", reqId);
-                msg.put("contextId", contextIdForContainer(containerId));
-                msg.put("domain", domain == null ? "" : domain.trim().toLowerCase(Locale.ROOT));
+                msg.put("contextId", ctxId);
+                msg.put("domain", normDom);
                 port.postMessage(msg);
             } catch (Throwable t) {
                 mPendingCookieReqs.remove(reqId);
@@ -479,20 +1077,51 @@ public final class VeilGeckoRuntime {
         @NonNull List<VeilCookieManager.CookieEntry> entries,
         @NonNull CookieOpCallback cb
     ) {
-        ensureRouterInstalled(() -> {
+        importCookiesAsyncInternal(containerId, fallbackUrl, fallbackDomain, entries, cb, false);
+    }
+
+    private void importCookiesAsyncInternal(
+        @Nullable String containerId,
+        @Nullable String fallbackUrl,
+        @Nullable String fallbackDomain,
+        @NonNull List<VeilCookieManager.CookieEntry> entries,
+        @NonNull CookieOpCallback cb,
+        boolean retriedAfterWarm
+    ) {
+        final String ctxId = contextIdForContainer(containerId);
+        if (!retriedAfterWarm && !mMappedContexts.contains(ctxId)) {
+            warmContainerStoreAsync(containerId, () ->
+                importCookiesAsyncInternal(containerId, fallbackUrl, fallbackDomain, entries, cb, true)
+            );
+            return;
+        }
+        whenRouterReady(() -> {
             WebExtension.Port port = mRouterPort;
             if (port == null) {
                 cb.onComplete(false, 0, "Proxy/Cookie bridge not ready");
                 return;
             }
             String reqId = UUID.randomUUID().toString();
+            CookieOpCallback wrappedCb = (ok, count, err) -> {
+                if (!ok && !retriedAfterWarm && "COOKIE_STORE_UNMAPPED".equals(err)) {
+                    mMappedContexts.remove(ctxId);
+                    warmContainerStoreAsync(containerId, () ->
+                        importCookiesAsyncInternal(containerId, fallbackUrl, fallbackDomain, entries, cb, true)
+                    );
+                    return;
+                }
+                if (ok) {
+                    refreshContainerCookieStatsAsync(containerId, fallbackDomain != null ? fallbackDomain : fallbackUrl, null);
+                }
+                cb.onComplete(ok, count, err);
+            };
             Runnable timeout = () -> {
                 PendingCookieReq r = mPendingCookieReqs.remove(reqId);
                 if (r != null && r.opCb != null) {
                     r.opCb.onComplete(false, 0, "Cookie import timeout");
                 }
             };
-            mPendingCookieReqs.put(reqId, new PendingCookieReq(null, cb, timeout));
+            mPendingCookieReqs.put(reqId, new PendingCookieReq(null, wrappedCb, timeout, ctxId, fallbackDomain));
             mMainHandler.postDelayed(timeout, 8000);
             try {
                 JSONArray arr = new JSONArray();
@@ -503,7 +1132,7 @@ public final class VeilGeckoRuntime {
                 JSONObject msg = new JSONObject();
                 msg.put("type", "cookies_import");
                 msg.put("reqId", reqId);
-                msg.put("contextId", contextIdForContainer(containerId));
+                msg.put("contextId", ctxId);
                 msg.put("url", fallbackUrl == null ? "" : fallbackUrl);
                 msg.put("domain", fallbackDomain == null ? "" : fallbackDomain);
                 msg.put("cookies", arr);
@@ -521,27 +1150,39 @@ public final class VeilGeckoRuntime {
         @Nullable String domain,
         @NonNull CookieOpCallback cb
     ) {
-        ensureRouterInstalled(() -> {
+        whenRouterReady(() -> {
             WebExtension.Port port = mRouterPort;
             if (port == null) {
                 cb.onComplete(false, 0, "Proxy/Cookie bridge not ready");
                 return;
             }
             String reqId = UUID.randomUUID().toString();
+            String ctxId = contextIdForContainer(containerId);
+            String normDom = domain == null ? "" : domain.trim().toLowerCase(Locale.ROOT);
+            CookieOpCallback wrappedCb = (ok, count, err) -> {
+                if (ok) {
+                    if (normDom.isEmpty()) {
+                        clearCachedCookiesForContext(containerId);
+                    } else {
+                        clearCachedCookieHost(containerId, normDom);
+                    }
+                }
+                cb.onComplete(ok, count, err);
+            };
             Runnable timeout = () -> {
                 PendingCookieReq r = mPendingCookieReqs.remove(reqId);
                 if (r != null && r.opCb != null) {
                     r.opCb.onComplete(false, 0, "Cookie clear timeout");
                 }
             };
-            mPendingCookieReqs.put(reqId, new PendingCookieReq(null, cb, timeout));
+            mPendingCookieReqs.put(reqId, new PendingCookieReq(null, wrappedCb, timeout, ctxId, normDom));
             mMainHandler.postDelayed(timeout, 8000);
             try {
                 JSONObject msg = new JSONObject();
                 msg.put("type", "cookies_clear");
                 msg.put("reqId", reqId);
-                msg.put("contextId", contextIdForContainer(containerId));
-                msg.put("domain", domain == null ? "" : domain.trim().toLowerCase(Locale.ROOT));
+                msg.put("contextId", ctxId);
+                msg.put("domain", normDom);
                 port.postMessage(msg);
             } catch (Throwable t) {
                 mPendingCookieReqs.remove(reqId);
@@ -549,5 +1190,58 @@ public final class VeilGeckoRuntime {
                 cb.onComplete(false, 0, t.getMessage());
             }
         });
+    }
+
+    @NonNull
+    public List<VeilCookieManager.CookieEntry> exportCookiesSync(
+        @Nullable String containerId,
+        @Nullable String domain,
+        long timeoutMs
+    ) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Log.w(TAG, "exportCookiesSync called on MainLooper; returning empty list to avoid deadlock");
+            return Collections.emptyList();
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<List<VeilCookieManager.CookieEntry>> ref =
+            new AtomicReference<>(Collections.emptyList());
+        exportCookiesAsync(containerId, domain, (ok, cookies, error) -> {
+            if (ok && cookies != null) {
+                ref.set(cookies);
+            }
+            latch.countDown();
+        });
+        try {
+            latch.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return ref.get();
+    }
+
+    public boolean importCookiesSync(
+        @Nullable String containerId,
+        @Nullable String fallbackUrl,
+        @Nullable String fallbackDomain,
+        @NonNull List<VeilCookieManager.CookieEntry> entries,
+        long timeoutMs
+    ) {
+        if (entries.isEmpty()) return true;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Log.w(TAG, "importCookiesSync called on MainLooper; returning false to avoid deadlock");
+            return false;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean okRef = new AtomicBoolean(false);
+        importCookiesAsync(containerId, fallbackUrl, fallbackDomain, entries, (ok, count, error) -> {
+            okRef.set(ok);
+            latch.countDown();
+        });
+        try {
+            latch.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return okRef.get();
     }
 }

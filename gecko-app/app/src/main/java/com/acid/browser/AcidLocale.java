@@ -1857,6 +1857,19 @@ public final class AcidLocale {
             "Not on a real webpage. Open a website to manage its mic, camera, location, DRM permissions, and cookies.");
         EN_MAP.put("清除站点权限规则", "Clear Site Permission Rules");
         EN_MAP.put("已清除站点权限规则", "Site permission rules cleared");
+        EN_MAP.put("增强防追踪保护 (ETP)", "Enhanced Tracking Protection (ETP)");
+        EN_MAP.put("启用 GeckoView 追踪器、指纹与挖矿脚本拦截",
+            "Enables GeckoView tracker, fingerprinter, and cryptominer blocking");
+        EN_MAP.put("已开启增强防追踪保护", "Enhanced tracking protection enabled");
+        EN_MAP.put("已切换为标准追踪保护", "Switched to standard tracking protection");
+        EN_MAP.put("通知权限", "Notifications");
+        EN_MAP.put("保存图片", "Save Image");
+        EN_MAP.put("Gecko 引擎网页请安装 Tampermonkey 扩展运行油猴脚本",
+            "On Gecko pages, please install the Tampermonkey Firefox extension to run userscripts");
+        EN_MAP.put("Gecko 引擎暂不支持内置网页 DevTools 面板",
+            "Built-in DevTools overlay is not supported on Gecko pages");
+        EN_MAP.put("Gecko 引擎网页暂不支持直接提取 localStorage，请使用 Cookie 导入/导出",
+            "Direct localStorage extraction is unavailable on Gecko pages; please use Cookie Import/Export");
         EN_MAP.put("反追踪与全局隐私开关", "Anti-Tracking & Privacy Switches");
         EN_MAP.put("阻止第三方 Cookie", "Block Third-Party Cookies");
         EN_MAP.put("禁用跨站第三方追踪 Cookie（可能影响部分三方登录弹窗）",

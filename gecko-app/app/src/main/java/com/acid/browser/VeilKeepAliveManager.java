@@ -6,6 +6,8 @@ import android.os.Looper;
 import android.util.Log;
 import android.webkit.CookieManager;
 
+import com.ziro.veil.gecko.VeilGeckoRuntime;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -179,6 +181,7 @@ public final class VeilKeepAliveManager {
     private final VeilProxyManager mProxyManager;
     private volatile VeilProxySubscriptionManager mSubManager;
     private volatile VeilMihomoEngine mMihomoEngine;
+    private volatile VeilGeckoRuntime mGeckoRuntime;
     private final Handler mMainHandler;
     private final Object mLock = new Object();
     private final List<KeepAliveRule> mRules = new ArrayList<KeepAliveRule>();
@@ -252,6 +255,92 @@ public final class VeilKeepAliveManager {
     ) {
         mSubManager = subManager;
         mMihomoEngine = mihomoEngine;
+    }
+
+    public void setGeckoRuntime(VeilGeckoRuntime geckoRuntime) {
+        mGeckoRuntime = geckoRuntime;
+    }
+
+    public static String buildCookieHeaderForUrl(
+        List<VeilCookieManager.CookieEntry> entries,
+        String url
+    ) {
+        if (entries == null || entries.isEmpty() || url == null || url.trim().isEmpty()) {
+            return "";
+        }
+        String host = "";
+        String path = "/";
+        boolean isHttps = url.toLowerCase(Locale.ROOT).startsWith("https://");
+        try {
+            URL u = new URL(url);
+            host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ROOT) : "";
+            path = (u.getPath() == null || u.getPath().isEmpty()) ? "/" : u.getPath();
+        } catch (Throwable t) {
+            host = VeilCookieManager.extractRawHost(url);
+        }
+        if (host.isEmpty()) return "";
+        long nowSec = System.currentTimeMillis() / 1000L;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < entries.size(); i++) {
+            VeilCookieManager.CookieEntry e = entries.get(i);
+            if (e == null || e.name.isEmpty()) continue;
+            if (e.secure && !isHttps) continue;
+            if (e.expirationDate > 0.0 && e.expirationDate < nowSec) continue;
+            String cd = e.domain != null ? e.domain.trim().toLowerCase(Locale.ROOT) : "";
+            if (cd.startsWith(".")) cd = cd.substring(1);
+            if (!cd.isEmpty() && !host.equals(cd) && !host.endsWith("." + cd)) continue;
+            String cp = (e.path != null && !e.path.isEmpty()) ? e.path : "/";
+            if (!path.startsWith(cp)) continue;
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.name).append('=').append(e.value);
+        }
+        return sb.toString();
+    }
+
+    public static VeilCookieManager.CookieEntry parseSetCookieHeader(String setCookie, String requestUrl) {
+        if (setCookie == null || setCookie.trim().isEmpty()) return null;
+        String[] parts = setCookie.split(";");
+        String nv = parts[0].trim();
+        int eq = nv.indexOf('=');
+        if (eq <= 0) return null;
+        String name = nv.substring(0, eq).trim();
+        String value = nv.substring(eq + 1).trim();
+        if (name.isEmpty()) return null;
+
+        String defaultHost = VeilCookieManager.extractRawHost(requestUrl);
+        String domain = defaultHost;
+        String path = "/";
+        boolean secure = false;
+        boolean httpOnly = false;
+        String sameSite = "";
+        double expirationDate = 0.0;
+
+        for (int i = 1; i < parts.length; i++) {
+            String attr = parts[i].trim();
+            if (attr.isEmpty()) continue;
+            int aEq = attr.indexOf('=');
+            String k = (aEq >= 0 ? attr.substring(0, aEq) : attr).trim().toLowerCase(Locale.ROOT);
+            String v = aEq >= 0 ? attr.substring(aEq + 1).trim() : "";
+            if ("domain".equals(k) && !v.isEmpty()) {
+                domain = v;
+            } else if ("path".equals(k) && !v.isEmpty()) {
+                path = v;
+            } else if ("secure".equals(k)) {
+                secure = true;
+            } else if ("httponly".equals(k)) {
+                httpOnly = true;
+            } else if ("samesite".equals(k) && !v.isEmpty()) {
+                sameSite = v.toLowerCase(Locale.ROOT);
+            } else if ("max-age".equals(k) && !v.isEmpty()) {
+                try {
+                    long sec = Long.parseLong(v);
+                    expirationDate = sec <= 0 ? 1.0 : ((System.currentTimeMillis() / 1000.0) + sec);
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        return new VeilCookieManager.CookieEntry(
+            name, value, domain, path, secure, httpOnly, sameSite, expirationDate
+        );
     }
 
     // ------------------------------------------------------------------ Pure Static Helpers
@@ -784,22 +873,34 @@ public final class VeilKeepAliveManager {
             return fail;
         }
 
-        CookieManager cm = VeilContainerManager.getCookieManagerForContainer(rule.containerId);
-        if (cm == null) {
-            HttpKeepAliveResult fail = new HttpKeepAliveResult(
-                false, 0, rule.url, Collections.<String>emptyList(), false,
-                "隔离 Cookie 存储不可用", "Isolated CookieManager unavailable"
-            );
-            recordRuleOutcome(rule.id, rule.intervalMinutes, fail);
-            return fail;
-        }
-
+        final VeilGeckoRuntime geckoRuntime = mGeckoRuntime;
+        CookieManager cm = null;
         String cookieHeader = "";
-        try {
-            String rawCookie = cm.getCookie(rule.url);
-            if (rawCookie != null) cookieHeader = rawCookie;
-        } catch (Throwable t) {
-            Log.w(TAG, "getCookie failed during keepalive", t);
+        if (geckoRuntime != null) {
+            try {
+                String regHost = VeilCookieManager.extractRegistrableHost(rule.url);
+                List<VeilCookieManager.CookieEntry> geckoCookies =
+                    geckoRuntime.exportCookiesSync(rule.containerId, regHost, 6000L);
+                cookieHeader = buildCookieHeaderForUrl(geckoCookies, rule.url);
+            } catch (Throwable t) {
+                Log.w(TAG, "Gecko exportCookiesSync failed during keepalive", t);
+            }
+        } else {
+            cm = VeilContainerManager.getCookieManagerForContainer(rule.containerId);
+            if (cm == null) {
+                HttpKeepAliveResult fail = new HttpKeepAliveResult(
+                    false, 0, rule.url, Collections.<String>emptyList(), false,
+                    "隔离 Cookie 存储不可用", "Isolated CookieManager unavailable"
+                );
+                recordRuleOutcome(rule.id, rule.intervalMinutes, fail);
+                return fail;
+            }
+            try {
+                String rawCookie = cm.getCookie(rule.url);
+                if (rawCookie != null) cookieHeader = rawCookie;
+            } catch (Throwable t) {
+                Log.w(TAG, "getCookie failed during keepalive", t);
+            }
         }
 
         VeilContainerEnv.Profile prof = container != null ? container.profile : VeilContainerEnv.NATIVE;
@@ -811,7 +912,14 @@ public final class VeilKeepAliveManager {
         Proxy proxyToUse = Proxy.NO_PROXY;
         try {
             if (container != null && container.hasProxy()) {
-                if (mProxyManager != null
+                int geckoPort = geckoRuntime != null ? geckoRuntime.getResolvedLocalMixedPort(container.id) : 0;
+                if (geckoPort > 0) {
+                    proxyToUse = new Proxy(
+                        Proxy.Type.HTTP,
+                        new InetSocketAddress("127.0.0.1", geckoPort)
+                    );
+                } else if (mProxyManager != null
+                    && !mProxyManager.isGeckoBypassMode()
                     && !mProxyManager.isSwitching()
                     && mProxyManager.matchesActiveSignature(container.proxyUrl)
                     && mProxyManager.getActiveLocalPort() > 0) {
@@ -911,14 +1019,36 @@ public final class VeilKeepAliveManager {
             HttpKeepAliveResult result = executeKeepAliveHttp(rule.url, cookieHeader, ua, acceptLang, proxyToUse);
             if (!result.setCookies.isEmpty()) {
                 String writeUrl = !result.finalUrl.isEmpty() ? result.finalUrl : rule.url;
-                try {
-                    cm.setAcceptCookie(true);
+                if (geckoRuntime != null) {
+                    List<VeilCookieManager.CookieEntry> parsed = new ArrayList<VeilCookieManager.CookieEntry>();
                     for (String sc : result.setCookies) {
-                        cm.setCookie(writeUrl, sc);
+                        VeilCookieManager.CookieEntry entry = parseSetCookieHeader(sc, writeUrl);
+                        if (entry != null) {
+                            parsed.add(entry);
+                        }
                     }
-                    VeilCookieManager.flushQuietly(cm);
-                } catch (Throwable t) {
-                    Log.w(TAG, "Failed writing Set-Cookie back to isolated container", t);
+                    if (!parsed.isEmpty()) {
+                        geckoRuntime.importCookiesSync(
+                            rule.containerId,
+                            writeUrl,
+                            VeilCookieManager.extractRegistrableHost(writeUrl),
+                            parsed,
+                            6000L
+                        );
+                    }
+                } else if (cm != null) {
+                    try {
+                        cm.setAcceptCookie(true);
+                        for (String sc : result.setCookies) {
+                            cm.setCookie(writeUrl, sc);
+                        }
+                        VeilCookieManager.flushQuietly(cm);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Failed writing Set-Cookie back to isolated container", t);
+                    }
+                }
+                if (mContainerManager != null) {
+                    mContainerManager.recordKnownSiteHost(rule.containerId, writeUrl);
                 }
             }
             recordRuleOutcome(rule.id, rule.intervalMinutes, result);

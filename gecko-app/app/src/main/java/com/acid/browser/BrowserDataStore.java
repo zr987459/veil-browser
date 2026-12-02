@@ -925,7 +925,14 @@ public class BrowserDataStore {
                 android.webkit.CookieManager.getInstance().removeAllCookies(null);
                 android.webkit.CookieManager.getInstance().flush();
                 if (controller != null && controller.getContainerManager() != null) {
-                    controller.getContainerManager().clearKnownSiteHosts(VeilContainerManager.DEFAULT_CONTAINER_ID);
+                    for (VeilContainerManager.Container c : controller.getContainerManager().listContainers()) {
+                        if (c != null) {
+                            controller.getContainerManager().clearKnownSiteHosts(c.id);
+                        }
+                    }
+                }
+                if (controller != null && controller.getGeckoRuntime() != null) {
+                    controller.getGeckoRuntime().clearAllCachedCookieStats();
                 }
                 count++;
             } catch (Exception e) {
@@ -946,6 +953,21 @@ public class BrowserDataStore {
                 count++;
             } catch (Exception e) {
                 Log.w(TAG, "Failed to clear web storage", e);
+            }
+        }
+        if (controller != null && controller.getGeckoRuntime() != null) {
+            long geckoFlags = 0L;
+            if (clearCache) {
+                geckoFlags |= org.mozilla.geckoview.StorageController.ClearFlags.ALL_CACHES;
+            }
+            if (clearCookies) {
+                geckoFlags |= org.mozilla.geckoview.StorageController.ClearFlags.COOKIES;
+            }
+            if (clearStorage) {
+                geckoFlags |= org.mozilla.geckoview.StorageController.ClearFlags.SITE_DATA;
+            }
+            if (geckoFlags != 0L) {
+                controller.getGeckoRuntime().clearStorageData(geckoFlags);
             }
         }
         if (clearWorkspace && controller != null) {

@@ -1,6 +1,7 @@
 "use strict";
 
 const NATIVE_APP = "veilProxyRouter";
+const STORAGE_KEY = "veil_cookie_store_map_v1";
 
 let port = null;
 let reconnectTimer = null;
@@ -9,8 +10,61 @@ let contextAliases = Object.create(null);
 let cookieStoreToContext = Object.create(null);
 let contextToCookieStore = Object.create(null);
 let tabIdToContext = Object.create(null);
-let activeContextId = "veil_default";
-let expectedContextId = null;
+let pendingContexts = [];
+let routesSynced = false;
+const lastUnmappedReportAt = Object.create(null);
+
+bindContextCookieStoreInMemory("veil_default", "firefox-default");
+
+let storageLoadedPromise = loadPersistedStoreMappings();
+
+async function loadPersistedStoreMappings() {
+  try {
+    if (!browser.storage || !browser.storage.local || !browser.storage.local.get) {
+      return;
+    }
+    const data = await browser.storage.local.get(STORAGE_KEY);
+    const saved = data && data[STORAGE_KEY];
+    if (saved && typeof saved === "object") {
+      if (saved.cookieStoreToContext && typeof saved.cookieStoreToContext === "object") {
+        for (const sid of Object.keys(saved.cookieStoreToContext)) {
+          const cid = saved.cookieStoreToContext[sid];
+          if (sid && cid && !cookieStoreToContext[sid]) {
+            cookieStoreToContext[sid] = String(cid);
+          }
+        }
+      }
+      if (saved.contextToCookieStore && typeof saved.contextToCookieStore === "object") {
+        for (const cid of Object.keys(saved.contextToCookieStore)) {
+          const sid = saved.contextToCookieStore[cid];
+          if (cid && sid && !contextToCookieStore[cid]) {
+            contextToCookieStore[cid] = String(sid);
+          }
+        }
+      }
+    }
+    bindContextCookieStoreInMemory("veil_default", "firefox-default");
+    if (port) {
+      replyOnPort({
+        type: "storeMapSnapshot",
+        mappedContexts: Object.keys(contextToCookieStore)
+      });
+    }
+  } catch (e) {}
+}
+
+function persistStoreMappings() {
+  try {
+    if (!browser.storage || !browser.storage.local || !browser.storage.local.set) {
+      return;
+    }
+    const payload = {
+      cookieStoreToContext: Object.assign({}, cookieStoreToContext),
+      contextToCookieStore: Object.assign({}, contextToCookieStore)
+    };
+    Promise.resolve(browser.storage.local.set({ [STORAGE_KEY]: payload })).catch(() => {});
+  } catch (e) {}
+}
 
 function isLoopbackRequest(details) {
   if (!details || !details.url) return false;
@@ -28,6 +82,9 @@ function normalizeProxySpec(raw) {
     return { type: "direct" };
   }
   const type = String(raw.type || "direct").toLowerCase();
+  if (type === "failclosed" || type === "fail_closed") {
+    return { cancel: true };
+  }
   if (type === "direct" || !raw.host || !raw.port) {
     return { type: "direct" };
   }
@@ -65,6 +122,16 @@ function normalizeProxySpec(raw) {
   return { type: "direct" };
 }
 
+function hasAnyProxiedContainer() {
+  for (const cid of Object.keys(containerProxies)) {
+    const spec = normalizeProxySpec(containerProxies[cid]);
+    if (spec.cancel || spec.type !== "direct") {
+      return true;
+    }
+  }
+  return false;
+}
+
 function getRawSpecForContext(ctxId) {
   if (!ctxId) return null;
   if (containerProxies[ctxId]) return containerProxies[ctxId];
@@ -73,8 +140,24 @@ function getRawSpecForContext(ctxId) {
   return null;
 }
 
+function reportUnmappedStore(storeId, tabId, url) {
+  if (!storeId) return;
+  const now = Date.now();
+  const prev = lastUnmappedReportAt[storeId] || 0;
+  if (now - prev < 1000) return;
+  lastUnmappedReportAt[storeId] = now;
+  replyOnPort({
+    type: "unmappedStore",
+    storeId: String(storeId),
+    tabId: typeof tabId === "number" ? tabId : -1,
+    url: url ? String(url) : ""
+  });
+}
+
 function resolveRawSpec(details) {
   const storeId = details && details.cookieStoreId ? String(details.cookieStoreId) : "";
+  const tabId = details && typeof details.tabId === "number" ? details.tabId : -1;
+
   if (storeId) {
     const directHit = getRawSpecForContext(storeId);
     if (directHit) return directHit;
@@ -86,27 +169,51 @@ function resolveRawSpec(details) {
     }
   }
 
-  const tabId = details && typeof details.tabId === "number" ? details.tabId : -1;
   if (tabId >= 0 && tabIdToContext[tabId]) {
     const hit = getRawSpecForContext(tabIdToContext[tabId]);
     if (hit) return hit;
   }
 
-  if (storeId === "firefox-default") {
+  if (storeId === "firefox-default" || storeId === "firefox-private") {
     const defHit = getRawSpecForContext("veil_default");
     if (defHit) return defHit;
-  }
-
-  if (!storeId && activeContextId) {
-    const activeHit = getRawSpecForContext(activeContextId);
-    if (activeHit) return activeHit;
   }
 
   return null;
 }
 
+function resolveProxyDecision(details) {
+  if (isLoopbackRequest(details)) {
+    return { type: "direct" };
+  }
+  const storeId = details && details.cookieStoreId ? String(details.cookieStoreId) : "";
+  const tabId = details && typeof details.tabId === "number" ? details.tabId : -1;
+
+  const raw = resolveRawSpec(details);
+  if (raw) {
+    return toFirefoxProxyResponse(raw);
+  }
+
+  if (storeId && storeId !== "firefox-default" && storeId !== "firefox-private") {
+    reportUnmappedStore(storeId, tabId, details && details.url);
+    if (!routesSynced || hasAnyProxiedContainer()) {
+      return { cancel: true };
+    }
+    return { type: "direct" };
+  }
+
+  if (!routesSynced && hasAnyProxiedContainer()) {
+    return { cancel: true };
+  }
+
+  return { type: "direct" };
+}
+
 function toFirefoxProxyResponse(raw) {
   const spec = normalizeProxySpec(raw);
+  if (spec.cancel) {
+    return { cancel: true };
+  }
   if (spec.type === "http" || spec.type === "https") {
     return {
       type: spec.type,
@@ -117,10 +224,26 @@ function toFirefoxProxyResponse(raw) {
   return spec;
 }
 
-function bindContextCookieStore(contextId, storeId) {
-  if (!contextId || !storeId) return;
+function bindContextCookieStoreInMemory(contextId, storeId) {
+  if (!contextId || !storeId) return false;
+  if (storeId === "firefox-private") return false;
+  const changed =
+    cookieStoreToContext[storeId] !== contextId || contextToCookieStore[contextId] !== storeId;
   cookieStoreToContext[storeId] = contextId;
   contextToCookieStore[contextId] = storeId;
+  return changed;
+}
+
+function bindContextCookieStore(contextId, storeId) {
+  const changed = bindContextCookieStoreInMemory(contextId, storeId);
+  if (changed && storeId && storeId.startsWith("firefox-container-")) {
+    persistStoreMappings();
+    replyOnPort({
+      type: "storeMapped",
+      contextId: contextId,
+      storeId: storeId
+    });
+  }
 }
 
 function resolveCookieStoreId(contextId) {
@@ -167,12 +290,21 @@ async function handleCookiesExport(msg) {
   const contextId = msg.contextId || "veil_default";
   const targetDomain = msg.domain || "";
   try {
+    await storageLoadedPromise;
     if (!browser.cookies || !browser.cookies.getAll) {
       throw new Error("browser.cookies API unavailable");
     }
     const storeId = resolveCookieStoreId(contextId);
     if (!storeId) {
-      return { type: "cookieResult", reqId, ok: true, cookies: [] };
+      return {
+        type: "cookieResult",
+        reqId,
+        ok: false,
+        unmappedStore: true,
+        contextId,
+        cookies: [],
+        error: "COOKIE_STORE_UNMAPPED"
+      };
     }
     const all = await browser.cookies.getAll({ storeId });
     const filtered = [];
@@ -204,12 +336,20 @@ async function handleCookiesImport(msg) {
   const fallbackUrl = msg.url || "";
   const cookies = Array.isArray(msg.cookies) ? msg.cookies : [];
   try {
+    await storageLoadedPromise;
     if (!browser.cookies || !browser.cookies.set) {
       throw new Error("browser.cookies API unavailable");
     }
     const storeId = resolveCookieStoreId(contextId);
     if (!storeId) {
-      throw new Error("Container session not initialized yet; open a web page in this container first");
+      return {
+        type: "cookieResult",
+        reqId,
+        ok: false,
+        unmappedStore: true,
+        contextId,
+        error: "COOKIE_STORE_UNMAPPED"
+      };
     }
     let importedCount = 0;
     for (const item of cookies) {
@@ -260,6 +400,7 @@ async function handleCookiesClear(msg) {
   const contextId = msg.contextId || "veil_default";
   const targetDomain = msg.domain || "";
   try {
+    await storageLoadedPromise;
     if (!browser.cookies || !browser.cookies.getAll || !browser.cookies.remove) {
       throw new Error("browser.cookies API unavailable");
     }
@@ -289,6 +430,19 @@ async function handleCookiesClear(msg) {
   }
 }
 
+function enqueueExpectedContext(contextId, seq) {
+  if (!contextId || typeof contextId !== "string") return;
+  const numSeq = typeof seq === "number" ? seq : 0;
+  if (numSeq > 0) {
+    for (let i = 0; i < pendingContexts.length; i++) {
+      if (pendingContexts[i].seq === numSeq) {
+        return;
+      }
+    }
+  }
+  pendingContexts.push({ contextId, seq: numSeq });
+}
+
 function replyOnPort(payload) {
   if (port && payload) {
     try {
@@ -302,26 +456,91 @@ function handleMessage(msg) {
   if (msg.type === "syncRoutes") {
     if (msg.containerProxies && typeof msg.containerProxies === "object") {
       containerProxies = Object.assign(Object.create(null), msg.containerProxies);
+      routesSynced = true;
     }
     if (msg.contextAliases && typeof msg.contextAliases === "object") {
       contextAliases = Object.assign(Object.create(null), msg.contextAliases);
     }
-    if (typeof msg.activeContextId === "string" && msg.activeContextId) {
-      activeContextId = msg.activeContextId;
+    if (Array.isArray(msg.pendingContexts)) {
+      for (const item of msg.pendingContexts) {
+        if (item && typeof item.contextId === "string" && item.contextId) {
+          enqueueExpectedContext(item.contextId, item.seq);
+        }
+      }
+    } else if (typeof msg.expectedContextId === "string" && msg.expectedContextId) {
+      enqueueExpectedContext(msg.expectedContextId, 0);
     }
-    if (typeof msg.expectedContextId === "string" && msg.expectedContextId) {
-      expectedContextId = msg.expectedContextId;
-    }
-  } else if (msg.type === "expectSession") {
+    replyOnPort({
+      type: "syncRoutesAck",
+      syncSeq: typeof msg.syncSeq === "number" ? msg.syncSeq : 0,
+      mappedContexts: Object.keys(contextToCookieStore)
+    });
+  } else if (msg.type === "expectContext" || msg.type === "expectSession") {
     if (typeof msg.contextId === "string" && msg.contextId) {
-      expectedContextId = msg.contextId;
+      enqueueExpectedContext(msg.contextId, msg.seq);
     }
+    replyOnPort({
+      type: "expectContextAck",
+      seq: typeof msg.seq === "number" ? msg.seq : 0,
+      contextId: msg.contextId || ""
+    });
   } else if (msg.type === "cookies_export") {
     handleCookiesExport(msg).then(replyOnPort);
   } else if (msg.type === "cookies_import") {
     handleCookiesImport(msg).then(replyOnPort);
   } else if (msg.type === "cookies_clear") {
     handleCookiesClear(msg).then(replyOnPort);
+  }
+}
+
+function handleTabCreated(tab) {
+  if (!tab) return;
+  const storeId = tab.cookieStoreId ? String(tab.cookieStoreId) : "";
+
+  if (storeId === "firefox-private") {
+    let ctxId = "veil_default";
+    if (pendingContexts.length > 0) {
+      const entry = pendingContexts.shift();
+      if (entry && entry.contextId) ctxId = entry.contextId;
+    }
+    tabIdToContext[tab.id] = ctxId;
+    return;
+  }
+
+  if (storeId.startsWith("firefox-container-")) {
+    const knownCtx = cookieStoreToContext[storeId];
+    if (knownCtx) {
+      tabIdToContext[tab.id] = knownCtx;
+      const matchIdx = pendingContexts.findIndex((p) => p && p.contextId === knownCtx);
+      if (matchIdx >= 0) {
+        pendingContexts.splice(matchIdx, 1);
+      }
+      return;
+    }
+    if (pendingContexts.length > 0) {
+      const entry = pendingContexts.shift();
+      if (entry && entry.contextId) {
+        tabIdToContext[tab.id] = entry.contextId;
+        bindContextCookieStore(entry.contextId, storeId);
+      }
+    }
+    return;
+  }
+
+  if (storeId === "firefox-default") {
+    if (pendingContexts.length > 0 && pendingContexts[0] && pendingContexts[0].contextId === "veil_default") {
+      pendingContexts.shift();
+    }
+    tabIdToContext[tab.id] = "veil_default";
+    bindContextCookieStore("veil_default", "firefox-default");
+    return;
+  }
+
+  if (pendingContexts.length > 0) {
+    const entry = pendingContexts.shift();
+    if (entry && entry.contextId) {
+      tabIdToContext[tab.id] = entry.contextId;
+    }
   }
 }
 
@@ -337,29 +556,18 @@ function connectNativePort() {
       port = null;
       reconnectTimer = setTimeout(connectNativePort, 1500);
     });
-    port.postMessage({ type: "ready" });
+    port.postMessage({
+      type: "ready",
+      mappedContexts: Object.keys(contextToCookieStore)
+    });
   } catch (err) {
     port = null;
     reconnectTimer = setTimeout(connectNativePort, 2000);
   }
 }
 
-bindContextCookieStore("veil_default", "firefox-default");
-
 if (browser.tabs && browser.tabs.onCreated) {
-  browser.tabs.onCreated.addListener((tab) => {
-    if (!tab) return;
-    if (expectedContextId) {
-      tabIdToContext[tab.id] = expectedContextId;
-      if (tab.cookieStoreId && tab.cookieStoreId.startsWith("firefox-container-")) {
-        bindContextCookieStore(expectedContextId, tab.cookieStoreId);
-      }
-      expectedContextId = null;
-    } else if (tab.cookieStoreId === "firefox-default") {
-      tabIdToContext[tab.id] = "veil_default";
-      bindContextCookieStore("veil_default", "firefox-default");
-    }
-  });
+  browser.tabs.onCreated.addListener(handleTabCreated);
 }
 
 if (browser.tabs && browser.tabs.onRemoved) {
@@ -372,12 +580,12 @@ if (browser.proxy && browser.proxy.onRequest) {
   browser.proxy.onRequest.addListener(
     (details) => {
       try {
-        if (isLoopbackRequest(details)) {
-          return { type: "direct" };
-        }
-        const raw = resolveRawSpec(details);
-        return toFirefoxProxyResponse(raw);
+        return resolveProxyDecision(details);
       } catch (e) {
+        const storeId = details && details.cookieStoreId ? String(details.cookieStoreId) : "";
+        if ((storeId && storeId !== "firefox-default" && storeId !== "firefox-private") || hasAnyProxiedContainer()) {
+          return { cancel: true };
+        }
         return { type: "direct" };
       }
     },
@@ -407,3 +615,20 @@ if (browser.webRequest && browser.webRequest.onAuthRequired) {
 }
 
 connectNativePort();
+
+if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
+  globalThis.__VEIL_TEST_HOOKS__.exports = {
+    handleMessage,
+    handleTabCreated,
+    resolveRawSpec,
+    resolveProxyDecision,
+    getState: () => ({
+      containerProxies,
+      cookieStoreToContext,
+      contextToCookieStore,
+      tabIdToContext,
+      pendingContexts,
+      routesSynced
+    })
+  };
+}

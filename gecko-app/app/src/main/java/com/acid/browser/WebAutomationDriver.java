@@ -7,6 +7,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
+import android.view.View;
 import android.webkit.ValueCallback;
 import android.webkit.WebView;
 
@@ -65,6 +66,28 @@ public class WebAutomationDriver {
                 callback.onCaptureComplete(null, null);
             }
         }
+
+        default View getGeckoTouchView(BrowserController.TabSession targetTab) {
+            return null;
+        }
+
+        default void captureGeckoViewportBitmapOnUiThread(
+            BrowserController.TabSession targetTab,
+            WindowPixelCopyCapturer.BitmapCaptureCallback callback
+        ) {
+            if (callback != null) {
+                callback.onCaptureComplete(null, null);
+            }
+        }
+
+        default void performTabNavigation(BrowserController.TabSession targetTab, String url) {
+            if (targetTab != null) {
+                targetTab.url = url;
+                if (targetTab.webView != null) {
+                    targetTab.webView.loadUrl(url);
+                }
+            }
+        }
     }
 
     /** Outcome of {@link #resolveNavigationTarget}. */
@@ -98,6 +121,10 @@ public class WebAutomationDriver {
      * suite observe exactly which tab received which URL without a device.
      */
     void performNavigation(BrowserController.TabSession target, String url) {
+        if (mHost != null) {
+            mHost.performTabNavigation(target, url);
+            return;
+        }
         target.url = url;
         target.webView.loadUrl(url);
     }
@@ -208,6 +235,9 @@ public class WebAutomationDriver {
             if (targetTab == null || targetTab.webView == null) {
                 return "{\"ok\":false,\"error\":\"NO_TARGET_TAB\"}";
             }
+            if (targetTab.usingGecko) {
+                return "{\"ok\":false,\"error\":\"GECKO_JS_BRIDGE_UNAVAILABLE\"}";
+            }
             if (mRenderGate.isTabCongested(targetTab.id)) {
                 return "{\"ok\":false,\"error\":\"RENDERER_BUSY\"}";
             }
@@ -224,6 +254,9 @@ public class WebAutomationDriver {
         }
 
         final BrowserController.TabSession preTab = mHost != null ? mHost.getTargetTab() : null;
+        if (preTab != null && preTab.usingGecko) {
+            return "{\"ok\":false,\"error\":\"GECKO_JS_BRIDGE_UNAVAILABLE\"}";
+        }
         if (preTab != null && preTab.id > 0 && mRenderGate.isTabCongested(preTab.id)) {
             RendererSingleFlightGate.ProbeTicket probe =
                 mRenderGate.tryBeginRecoveryProbe(preTab.id, SystemClock.uptimeMillis());
@@ -249,6 +282,11 @@ public class WebAutomationDriver {
                     BrowserController.TabSession targetTab = mHost != null ? mHost.getTargetTab() : null;
                     if (targetTab == null || targetTab.webView == null) {
                         ref.set("{\"ok\":false,\"error\":\"NO_TARGET_TAB\"}");
+                        latch.countDown();
+                        return;
+                    }
+                    if (targetTab.usingGecko) {
+                        ref.set("{\"ok\":false,\"error\":\"GECKO_JS_BRIDGE_UNAVAILABLE\"}");
                         latch.countDown();
                         return;
                     }
@@ -608,6 +646,10 @@ public class WebAutomationDriver {
 
     public void ensureBridgeInjectedSync() {
         try {
+            BrowserController.TabSession targetTab = mHost != null ? mHost.getTargetTab() : null;
+            if (targetTab != null && targetTab.usingGecko) {
+                return;
+            }
             boolean desktop = mHost != null && mHost.isTargetDesktopMode();
             String checkExpr = "(function(){"
                 + "if(!window.__acidBridge||!window.__acidBridge.__initialized)return 'missing';"
@@ -1209,9 +1251,23 @@ public class WebAutomationDriver {
         final boolean isForeground = mHost.isTargetTabActive();
         final float[] scaleRef = new float[] { getSafeWebViewScale(null) };
         final boolean[] hasTabRef = new boolean[] { false };
+        final boolean[] isGeckoRef = new boolean[] { false };
+        final boolean[] geckoTappedRef = new boolean[] { false };
         if (isMainLooper() || mMainHandler == null) {
             BrowserController.TabSession targetTab = mHost.getTargetTab();
-            if (targetTab != null && targetTab.webView != null) {
+            if (targetTab != null && targetTab.usingGecko) {
+                hasTabRef[0] = true;
+                isGeckoRef[0] = true;
+                View geckoView = mHost.getGeckoTouchView(targetTab);
+                if (isForeground && geckoView != null) {
+                    AgentOverlayView overlay = mHost.getOverlayView();
+                    if (overlay != null) {
+                        overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")");
+                    }
+                    dispatchHardwareMotionTap(geckoView, viewX, viewY);
+                    geckoTappedRef[0] = true;
+                }
+            } else if (targetTab != null && targetTab.webView != null) {
                 hasTabRef[0] = true;
                 scaleRef[0] = getSafeWebViewScale(targetTab.webView);
                 if (isForeground) {
@@ -1229,7 +1285,19 @@ public class WebAutomationDriver {
                 public void run() {
                     try {
                         BrowserController.TabSession targetTab = mHost.getTargetTab();
-                        if (targetTab != null && targetTab.webView != null) {
+                        if (targetTab != null && targetTab.usingGecko) {
+                            hasTabRef[0] = true;
+                            isGeckoRef[0] = true;
+                            View geckoView = mHost.getGeckoTouchView(targetTab);
+                            if (isForeground && geckoView != null) {
+                                AgentOverlayView overlay = mHost.getOverlayView();
+                                if (overlay != null) {
+                                    overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")");
+                                }
+                                dispatchHardwareMotionTap(geckoView, viewX, viewY);
+                                geckoTappedRef[0] = true;
+                            }
+                        } else if (targetTab != null && targetTab.webView != null) {
                             hasTabRef[0] = true;
                             scaleRef[0] = getSafeWebViewScale(targetTab.webView);
                             if (isForeground) {
@@ -1264,6 +1332,27 @@ public class WebAutomationDriver {
             } catch (Exception ignored) {}
             return err;
         }
+        if (isGeckoRef[0]) {
+            if (!geckoTappedRef[0]) {
+                JSONObject err = new JSONObject();
+                try {
+                    err.put("ok", false);
+                    err.put("error", "GECKO_TAB_NOT_FOREGROUND");
+                } catch (Exception ignored) {}
+                return err;
+            }
+            mHost.emitLog("[CLICK] GeckoView Coordinate (" + Math.round(viewX) + ", " + Math.round(viewY) + ")");
+            JSONObject res = new JSONObject();
+            try {
+                res.put("ok", true);
+                res.put("strategy", "GECKOVIEW_RAW_COORDINATE");
+                res.put("viewX", Math.round(viewX));
+                res.put("viewY", Math.round(viewY));
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to encode coordinate click receipt", e);
+            }
+            return res;
+        }
         if (!isForeground) {
             float cssX = viewX / scaleRef[0];
             float cssY = viewY / scaleRef[0];
@@ -1293,10 +1382,10 @@ public class WebAutomationDriver {
         return res;
     }
 
-    private void dispatchHardwareMotionTap(final WebView wv, final float x, final float y) {
+    private void dispatchHardwareMotionTap(final View targetView, final float x, final float y) {
         final long downTime = SystemClock.uptimeMillis();
         MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
-        wv.dispatchTouchEvent(down);
+        targetView.dispatchTouchEvent(down);
         down.recycle();
 
         mMainHandler.postDelayed(new Runnable() {
@@ -1304,7 +1393,7 @@ public class WebAutomationDriver {
             public void run() {
                 long upTime = SystemClock.uptimeMillis();
                 MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0);
-                wv.dispatchTouchEvent(up);
+                targetView.dispatchTouchEvent(up);
                 up.recycle();
             }
         }, 40);
@@ -1624,6 +1713,102 @@ public class WebAutomationDriver {
         final int jpegQuality,
         final boolean saveAsPng
     ) {
+        final BrowserController.TabSession initialTab = mHost != null ? mHost.getTargetTab() : null;
+        if (initialTab != null && initialTab.usingGecko) {
+            if (isMainLooper() || mMainHandler == null) {
+                return ScreenshotCaptureHelper.CaptureResult.error(
+                    "MAIN_LOOPER_UNSUPPORTED",
+                    "GeckoView screenshot capture must run off the main looper."
+                );
+            }
+            final AtomicReference<ScreenshotCaptureHelper.CaptureResult> geckoResRef =
+                new AtomicReference<ScreenshotCaptureHelper.CaptureResult>(
+                    ScreenshotCaptureHelper.CaptureResult.error("TIMEOUT", "Timed out waiting for GeckoView screenshot capture.")
+                );
+            final CountDownLatch geckoLatch = new CountDownLatch(1);
+            final AtomicBoolean geckoFinished = new AtomicBoolean(false);
+            mMainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        final BrowserController.TabSession targetTab = mHost != null ? mHost.getTargetTab() : null;
+                        if (targetTab == null || !targetTab.usingGecko) {
+                            if (geckoFinished.compareAndSet(false, true)) {
+                                geckoResRef.set(ScreenshotCaptureHelper.CaptureResult.error("NO_TARGET_TAB", "Gecko tab unavailable."));
+                                geckoLatch.countDown();
+                            }
+                            return;
+                        }
+                        final View geckoView = mHost.getGeckoTouchView(targetTab);
+                        if (geckoView == null) {
+                            if (geckoFinished.compareAndSet(false, true)) {
+                                geckoResRef.set(ScreenshotCaptureHelper.CaptureResult.error(
+                                    "GECKO_TAB_NOT_FOREGROUND",
+                                    "Switch the Gecko tab to foreground before taking a screenshot."
+                                ));
+                                geckoLatch.countDown();
+                            }
+                            return;
+                        }
+                        final int targetTabId = targetTab.id;
+                        final boolean targetDesktop = targetTab.isDesktopMode;
+                        final String targetUrl = targetTab.url;
+                        final String targetTitle = targetTab.title;
+                        mHost.captureGeckoViewportBitmapOnUiThread(
+                            targetTab,
+                            new WindowPixelCopyCapturer.BitmapCaptureCallback() {
+                                @Override
+                                public void onCaptureComplete(Bitmap capturedBitmap, WindowPixelCopyCapturer.CopyBounds bounds) {
+                                    try {
+                                        if (!geckoFinished.compareAndSet(false, true)) {
+                                            recycleBitmapQuietly(capturedBitmap);
+                                            return;
+                                        }
+                                        geckoResRef.set(mScreenshotHelper.captureGeckoBitmapOnUiThread(
+                                            geckoView,
+                                            targetTabId,
+                                            targetDesktop,
+                                            targetUrl,
+                                            targetTitle,
+                                            jpegQuality,
+                                            saveAsPng,
+                                            capturedBitmap
+                                        ));
+                                    } catch (Throwable t) {
+                                        recycleBitmapQuietly(capturedBitmap);
+                                        geckoResRef.set(ScreenshotCaptureHelper.CaptureResult.error(
+                                            "SCREENSHOT_FAILED",
+                                            t.getMessage() != null ? t.getMessage() : "Gecko screenshot capture failed"
+                                        ));
+                                    } finally {
+                                        geckoLatch.countDown();
+                                    }
+                                }
+                            }
+                        );
+                    } catch (Throwable t) {
+                        if (geckoFinished.compareAndSet(false, true)) {
+                            geckoResRef.set(ScreenshotCaptureHelper.CaptureResult.error(
+                                "SCREENSHOT_FAILED",
+                                t.getMessage() != null ? t.getMessage() : "Gecko screenshot dispatch failed"
+                            ));
+                            geckoLatch.countDown();
+                        }
+                    }
+                }
+            });
+            try {
+                if (!geckoLatch.await(3500, TimeUnit.MILLISECONDS)) {
+                    geckoFinished.compareAndSet(false, true);
+                }
+            } catch (InterruptedException e) {
+                geckoFinished.compareAndSet(false, true);
+                Thread.currentThread().interrupt();
+                return ScreenshotCaptureHelper.CaptureResult.error("INTERRUPTED", "Interrupted while waiting for Gecko screenshot.");
+            }
+            return geckoResRef.get();
+        }
+
         final JSONObject obsJson;
         if (isMainLooper()) {
             obsJson = null;

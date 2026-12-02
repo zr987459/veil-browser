@@ -110,6 +110,15 @@ public class VeilGeckoExtensionManager {
             }
           });
 
+  public interface ContextIdProvider {
+    @Nullable String getActiveContextId();
+    default boolean isIncognitoMode() { return false; }
+  }
+
+  public interface DarkModeProvider {
+    boolean isDarkMode();
+  }
+
   private final Activity activity;
   private final GeckoRuntime runtime;
   private final WebExtensionController controller;
@@ -120,6 +129,9 @@ public class VeilGeckoExtensionManager {
   private final Map<String, WebExtension.Action> defaultActions = new HashMap<>();
   private int autoApproveCount = 0;
   private Dialog activePopupDialog;
+  @Nullable private ContextIdProvider contextIdProvider;
+  @Nullable private DarkModeProvider darkModeProvider;
+  @Nullable private VeilGeckoPromptHelper promptHelper;
 
   public VeilGeckoExtensionManager(
       @NonNull Activity activity,
@@ -131,6 +143,36 @@ public class VeilGeckoExtensionManager {
     this.tabOpener = tabOpener;
     setupPromptDelegate();
     refreshExtensions();
+  }
+
+  public void setContextIdProvider(@Nullable ContextIdProvider provider) {
+    this.contextIdProvider = provider;
+  }
+
+  public void setDarkModeProvider(@Nullable DarkModeProvider provider) {
+    this.darkModeProvider = provider;
+  }
+
+  public void setPromptHelper(@Nullable VeilGeckoPromptHelper helper) {
+    this.promptHelper = helper;
+  }
+
+  public int getAutoApproveCount() {
+    return autoApproveCount;
+  }
+
+  public void destroy() {
+    if (activePopupDialog != null) {
+      try {
+        if (activePopupDialog.isShowing()) {
+          activePopupDialog.dismiss();
+        }
+      } catch (Throwable ignored) {}
+      activePopupDialog = null;
+    }
+    listeners.clear();
+    defaultActions.clear();
+    userExtensions.clear();
   }
 
   public void addListener(@NonNull Listener listener) {
@@ -334,9 +376,18 @@ public class VeilGeckoExtensionManager {
       activePopupDialog.dismiss();
     }
 
-    GeckoSession popupSession =
-        new GeckoSession(
-            new GeckoSessionSettings.Builder().useTrackingProtection(true).build());
+    boolean incognito = contextIdProvider != null && contextIdProvider.isIncognitoMode();
+    String activeCtxId = contextIdProvider != null ? contextIdProvider.getActiveContextId() : null;
+    GeckoSessionSettings.Builder sb = new GeckoSessionSettings.Builder().useTrackingProtection(true);
+    if (incognito) {
+      sb.usePrivateMode(true);
+    } else if (activeCtxId != null && !activeCtxId.trim().isEmpty()) {
+      sb.contextId(activeCtxId.trim());
+    }
+    GeckoSession popupSession = new GeckoSession(sb.build());
+    if (promptHelper != null) {
+      popupSession.setPromptDelegate(promptHelper);
+    }
     popupSession.open(runtime);
 
     Dialog dialog = new Dialog(activity);
@@ -344,9 +395,11 @@ public class VeilGeckoExtensionManager {
     activePopupDialog = dialog;
 
     float density = activity.getResources().getDisplayMetrics().density;
-    boolean dark = (activity.getResources().getConfiguration().uiMode
-        & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-        == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    boolean dark = darkModeProvider != null
+        ? darkModeProvider.isDarkMode()
+        : (activity.getResources().getConfiguration().uiMode
+            & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            == android.content.res.Configuration.UI_MODE_NIGHT_YES;
 
     LinearLayout root = new LinearLayout(activity);
     root.setOrientation(LinearLayout.VERTICAL);
@@ -391,7 +444,8 @@ public class VeilGeckoExtensionManager {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
     DisplayMetrics dm = activity.getResources().getDisplayMetrics();
-    int popupHeight = (int) (dm.heightPixels * 0.72f);
+    int maxPopupHeight = (int) (dm.heightPixels * 0.82f);
+    int popupHeight = Math.min((int) (dm.heightPixels * 0.78f), maxPopupHeight);
 
     GeckoView geckoView = new GeckoView(activity);
     geckoView.setSession(popupSession);
@@ -418,6 +472,7 @@ public class VeilGeckoExtensionManager {
       w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
       w.setGravity(Gravity.BOTTOM);
       w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT);
+      w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
     dialog.setOnDismissListener(
         d -> {
@@ -502,35 +557,43 @@ public class VeilGeckoExtensionManager {
                 activity.runOnUiThread(
                     () -> {
                       autoApproveCount++;
-                      controller
-                          .install(fileUrl, WebExtensionController.INSTALLATION_METHOD_FROM_FILE)
-                          .accept(
-                              ext -> {
-                                cached.delete();
-                                if (ext != null) {
-                                  attachDelegates(ext);
+                      try {
+                        controller
+                            .install(fileUrl, WebExtensionController.INSTALLATION_METHOD_FROM_FILE)
+                            .accept(
+                                ext -> {
+                                  cached.delete();
+                                  if (ext != null) {
+                                    attachDelegates(ext);
+                                    Toast.makeText(
+                                            activity,
+                                            "已安装："
+                                                + (ext.metaData.name != null
+                                                    ? ext.metaData.name
+                                                    : ext.id),
+                                            Toast.LENGTH_SHORT)
+                                        .show();
+                                  }
+                                  refreshExtensions();
+                                  if (onDone != null) onDone.run();
+                                },
+                                err -> {
+                                  if (autoApproveCount > 0) autoApproveCount--;
+                                  cached.delete();
                                   Toast.makeText(
                                           activity,
-                                          "已安装："
-                                              + (ext.metaData.name != null
-                                                  ? ext.metaData.name
-                                                  : ext.id),
-                                          Toast.LENGTH_SHORT)
+                                          "本地 XPI 安装失败: "
+                                              + (err != null ? err.getMessage() : ""),
+                                          Toast.LENGTH_LONG)
                                       .show();
-                                }
-                                refreshExtensions();
-                                if (onDone != null) onDone.run();
-                              },
-                              err -> {
-                                cached.delete();
-                                Toast.makeText(
-                                        activity,
-                                        "本地 XPI 安装失败: "
-                                            + (err != null ? err.getMessage() : ""),
-                                        Toast.LENGTH_LONG)
-                                    .show();
-                                if (onDone != null) onDone.run();
-                              });
+                                  if (onDone != null) onDone.run();
+                                });
+                      } catch (Throwable t) {
+                        if (autoApproveCount > 0) autoApproveCount--;
+                        cached.delete();
+                        Toast.makeText(activity, "本地 XPI 安装异常: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                        if (onDone != null) onDone.run();
+                      }
                     });
               } catch (Exception e) {
                 cached.delete();

@@ -185,9 +185,15 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
     private View buildEmptyExtensionsCard(Context ctx, boolean en) {
         LinearLayout card = AcidWidgets.contentCard(ctx, mIsDarkMode);
         TextView hint = new TextView(ctx);
-        hint.setText(en
-            ? "No Chrome/Edge extensions installed yet. Browse a store or import a .crx/.zip package."
-            : "暂未安装 Chrome / Edge 扩展，可从下方商店一键安装或导入本地扩展包");
+        if (mGeckoExtManager != null) {
+            hint.setText(en
+                ? "No Firefox extensions installed yet. Browse Firefox AMO or import a local .xpi package."
+                : "暂未安装 Firefox 扩展，可从下方 Firefox 商店一键安装或导入本地 .xpi 扩展包");
+        } else {
+            hint.setText(en
+                ? "No extensions installed yet. Browse a store or import a local extension package."
+                : "暂未安装扩展，可从下方商店安装或导入本地扩展包");
+        }
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
         hint.setTextColor(AcidTheme.muted(mIsDarkMode));
         card.addView(hint);
@@ -205,7 +211,7 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
                 if (mListener != null) mListener.onOpenUrl("https://addons.mozilla.org/firefox/");
             }
         }));
-        row.addView(buildPillBtn(ctx, en ? "Import XPI/CRX" : "导入 XPI / CRX", false, new OnClickListener() {
+        row.addView(buildPillBtn(ctx, en ? "Import .xpi" : "导入本地 .xpi", false, new OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (mListener != null) mListener.onRequestImportLocalExtension();
@@ -625,22 +631,21 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
                 if (mListener != null) mListener.onOpenUrl("https://addons.mozilla.org/firefox/");
             }
         }));
-        stores.add(new ToolItem(AcidIcons.ICON_CHROME_STORE, en ? "Chrome Store" : "Chrome 商店", 0xFF1A73E8, new OnClickListener() {
-            @Override public void onClick(View v) {
-                closeEntireModalFlow();
-                if (mListener != null) mListener.onOpenUrl("https://chromewebstore.google.com/");
-            }
-        }));
-        stores.add(new ToolItem(AcidIcons.ICON_EDGE_STORE, en ? "Edge Store" : "Edge 商店", 0xFF0078D4, new OnClickListener() {
-            @Override public void onClick(View v) {
-                closeEntireModalFlow();
-                if (mListener != null) mListener.onOpenUrl("https://microsoftedge.microsoft.com/addons/Extensions_Edge_Home");
-            }
-        }));
         stores.add(new ToolItem(AcidIcons.ICON_STORE, "Greasy Fork", 0xFF10B981, new OnClickListener() {
             @Override public void onClick(View v) {
                 closeEntireModalFlow();
                 if (mListener != null) mListener.onOpenUrl(AcidLocale.isEn() ? "https://greasyfork.org/en" : "https://greasyfork.org/zh-CN");
+            }
+        }));
+        stores.add(new ToolItem(AcidIcons.ICON_STORE, "ScriptCat", 0xFF6366F1, new OnClickListener() {
+            @Override public void onClick(View v) {
+                closeEntireModalFlow();
+                if (mListener != null) mListener.onOpenUrl("https://scriptcat.org/");
+            }
+        }));
+        stores.add(new ToolItem(AcidIcons.ICON_UPLOAD, en ? "Import .xpi" : "导入 .xpi", 0xFF0EA5E9, new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (mListener != null) mListener.onRequestImportLocalExtension();
             }
         }));
 
@@ -736,7 +741,7 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
                         showStoreUrlInstallDialog();
                     }
                 }));
-                actions.addView(buildPillBtn(ctx, en ? "📁 Import .crx / .zip" : "📁 导入本地 .crx / .zip", false, new OnClickListener() {
+                actions.addView(buildPillBtn(ctx, en ? "📁 Import .xpi" : "📁 导入本地 .xpi", false, new OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         if (mListener != null) mListener.onRequestImportLocalExtension();
@@ -913,13 +918,13 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
         final boolean en = AcidLocale.isEn();
         AcidDialogs.inputSingleLine(
             ctx, mIsDarkMode,
-            en ? "Install Firefox / Chrome Extension" : "安装 Firefox / Chrome 扩展",
-            en ? "AMO URL, .xpi URL, or Chrome/Edge URL/ID" : "Firefox AMO 链接、.xpi 地址或 Chrome/Edge 商店 ID",
+            en ? "Install Firefox / Gecko Extension" : "安装 Firefox / Gecko 扩展",
+            en ? "Paste Firefox AMO URL, slug, or direct .xpi URL" : "请输入 Firefox AMO 商店链接、插件 Slug 或 .xpi 下载地址",
             "",
             "https://addons.mozilla.org/firefox/addon/...",
             android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI,
             en ? "Install" : "下载安装",
-            en ? "Please paste a valid store URL or extension ID" : "请输入扩展商店链接或 ID",
+            en ? "Please paste a valid AMO or .xpi URL" : "请输入有效的 Firefox AMO 链接或 .xpi 地址",
             new AcidDialogs.InputSubmitListener() {
                 @Override
                 public boolean onSubmit(String input) {
@@ -938,8 +943,8 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
                     VeilExtensionManager.ParsedStoreRef ref = VeilExtensionManager.parseStoreInput(trimmed);
                     if (ref == null) {
                         AcidFeedback.warn(ctx, en
-                            ? "Could not recognize AMO / Chrome / Edge URL or ID"
-                            : "未能识别 Firefox AMO / Chrome / Edge 链接或 ID");
+                            ? "Could not recognize Firefox AMO / .xpi URL"
+                            : "未能识别 Firefox AMO 链接或 .xpi 下载地址");
                         return false;
                     }
                     startStoreInstall(ref.store, ref.extensionId);

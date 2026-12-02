@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -580,6 +581,26 @@ public class DownloadCoordinator {
         return host.equals(rootDomain) || host.endsWith("." + rootDomain);
     }
 
+    private static final ConcurrentHashMap<String, String> sExternalCookieCache =
+        new ConcurrentHashMap<String, String>();
+
+    public static void cacheExternalCookieHeader(String url, String cookieHeader) {
+        if (url == null || url.trim().isEmpty()) return;
+        if (cookieHeader == null || cookieHeader.trim().isEmpty()) {
+            sExternalCookieCache.remove(url);
+        } else {
+            if (sExternalCookieCache.size() > 64) {
+                sExternalCookieCache.clear();
+            }
+            sExternalCookieCache.put(url, cookieHeader);
+        }
+    }
+
+    public static String resolveExternalCookieHeader(String url) {
+        if (url == null) return null;
+        return sExternalCookieCache.get(url);
+    }
+
     public static Map<String, String> buildCloudDriveAwareHeaders(String url, String userAgent) {
         Map<String, String> headers = new HashMap<String, String>();
 
@@ -587,6 +608,10 @@ public class DownloadCoordinator {
         try {
             cookie = CookieManager.getInstance().getCookie(url);
         } catch (Throwable ignored) {}
+        String geckoCookie = resolveExternalCookieHeader(url);
+        if (geckoCookie != null && !geckoCookie.isEmpty()) {
+            cookie = mergeCookies(geckoCookie, cookie);
+        }
 
         // Enrich cross-subdomain cookies & Referer/UA strictly for verified HTTPS cloud-drive hosts
         int driveType = classifyCloudDriveUrl(url);
@@ -937,6 +962,10 @@ public class DownloadCoordinator {
             try {
                 cookie = CookieManager.getInstance().getCookie(url);
             } catch (Exception ignored) {}
+            String geckoCookie = resolveExternalCookieHeader(url);
+            if (geckoCookie != null && !geckoCookie.isEmpty()) {
+                cookie = mergeCookies(geckoCookie, cookie);
+            }
             if (cookie != null && !cookie.isEmpty()) {
                 request.addRequestHeader("Cookie", cookie);
             }
