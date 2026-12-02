@@ -7,9 +7,9 @@ import java.util.List;
  * Evaluates whether a tab has real non-home history entries and determines the resulting
  * back action (WebView history go-back, tab close, agent tab switch, or app exit).
  */
-final class TabBackNavigationPolicy {
+public final class TabBackNavigationPolicy {
 
-    enum Decision {
+    public enum Decision {
         WEBVIEW_GO_BACK,
         CLOSE_TAB,
         SWITCH_FROM_AGENT_TAB,
@@ -23,7 +23,7 @@ final class TabBackNavigationPolicy {
      * page represents a real non-home URL. Leading homepage or blank entries never count as
      * navigable back history.
      */
-    static boolean hasRealBackHistory(List<String> backUrls, String effectiveHomeUrl) {
+    public static boolean hasRealBackHistory(List<String> backUrls, String effectiveHomeUrl) {
         if (backUrls == null || backUrls.isEmpty()) {
             return false;
         }
@@ -42,7 +42,7 @@ final class TabBackNavigationPolicy {
     /**
      * Resolves the back navigation action for the active tab state.
      */
-    static Decision resolve(
+    public static Decision resolve(
         boolean hasActiveTab,
         boolean canWebViewGoBack,
         int tabCount,
