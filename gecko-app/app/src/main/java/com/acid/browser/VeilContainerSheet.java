@@ -15,6 +15,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.ziro.veil.gecko.VeilGeckoRuntime;
+
 import java.util.List;
 import java.util.Locale;
 
