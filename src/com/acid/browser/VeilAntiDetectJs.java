@@ -36,6 +36,17 @@ public final class VeilAntiDetectJs {
         String effectiveUa,
         String internalPrefix
     ) {
+        return build(ctx, p, effectiveDesktop, effectiveUa, internalPrefix, true);
+    }
+
+    public static String build(
+        Context ctx,
+        VeilContainerEnv.Profile p,
+        boolean effectiveDesktop,
+        String effectiveUa,
+        String internalPrefix,
+        boolean gpcEnabled
+    ) {
         if (p == null || !p.isIsolated()) return "";
 
         boolean desktop = effectiveDesktop || p.desktop;
@@ -115,6 +126,7 @@ public final class VeilAntiDetectJs {
             cfg.put("glVendor", glVendor);
             cfg.put("glRenderer", glRenderer);
             cfg.put("webrtc", p.webrtcMode);
+            cfg.put("gpc", gpcEnabled);
         } catch (Exception ignored) {}
 
         return buildWithConfigJson(cfg.toString());
@@ -219,6 +231,9 @@ public final class VeilAntiDetectJs {
             "          defineGetter(navProto, 'deviceMemory', function() { return C.mem; }, navType);",
             "          defineGetter(navProto, 'maxTouchPoints', function() { return C.touch; }, navType);",
             "          defineGetter(navProto, 'webdriver', function() { return false; }, navType);",
+            "          if (C.gpc) {",
+            "            defineGetter(navProto, 'globalPrivacyControl', function() { return true; }, navType);",
+            "          }",,
             "          if (C.locale) {",
             "            defineGetter(navProto, 'language', function() { return C.locale; }, navType);",
             "          }",

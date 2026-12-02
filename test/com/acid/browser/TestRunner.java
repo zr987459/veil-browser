@@ -258,6 +258,11 @@ public final class TestRunner {
             @Override public void execute() throws Exception { testPhase3a4BookmarkContainerAndStripUx(); }
         });
 
+        // 41. Phase 3A.5: Semantic Cookie Filter & Self-Healing Strip, Container-Scoped History & Privacy/Permissions Center
+        run("41. Phase 3A.5: Meaningful Cookie Filter, Strip Self-Healing, Container History Isolation, VeilSitePrivacyManager & GPC", new TestCase() {
+            @Override public void execute() throws Exception { testPhase3a5PrivacyPermissionsAndContainerHistory(); }
+        });
+
         System.out.println("[AcidTests] Suite Complete -> Passed: " + sPassed + ", Failed: " + sFailed);
         System.exit(sFailed > 0 ? 1 : 0);
     }
@@ -7396,7 +7401,8 @@ public final class TestRunner {
                     List<VeilContainerManager.Container> allReloaded = cmReloaded.listContainers();
                     assertEquals(Integer.valueOf(8), Integer.valueOf(allReloaded.size()), "Total 8 containers");
 
-                    // Real webpage filtering: default (active) + c1..c6 shown; c7 excluded!
+                    // Real webpage filtering with live probe: default (active) + c1..c5 shown;
+                    // stale c6 (knownSiteHosts only, !hasLiveCookie) and unrelated c7 are hidden!
                     List<VeilContainerManager.Container> filteredReal =
                         BrowserController.resolveVisibleStripContainers(
                             allReloaded,
@@ -7420,10 +7426,30 @@ public final class TestRunner {
                     assertTrue(visibleIds.contains("c3"), "c3 visible via bound bookmark");
                     assertTrue(visibleIds.contains("c4"), "c4 visible via cookie snapshot");
                     assertTrue(visibleIds.contains("c5"), "c5 visible via keep-alive rule");
-                    assertTrue(visibleIds.contains("c6"), "c6 visible via persisted knownSiteHosts");
+                    assertTrue(!visibleIds.contains("c6"), "c6 with stale knownSiteHosts and !hasLiveCookie pruned when live probe active");
                     assertTrue(!visibleIds.contains("c7"), "Unrelated container c7 hidden on hark.com");
-                    assertEquals(Integer.valueOf(7), Integer.valueOf(filteredReal.size()),
-                        "Exactly 7 matching containers shown on real webpage");
+                    assertEquals(Integer.valueOf(6), Integer.valueOf(filteredReal.size()),
+                        "Exactly 6 matching containers shown on real webpage when live cookie probe is active");
+
+                    // Fallback when liveCookieContainerIds == null: c6 visible via persisted knownSiteHosts
+                    List<VeilContainerManager.Container> filteredFallback =
+                        BrowserController.resolveVisibleStripContainers(
+                            allReloaded,
+                            Arrays.asList(tDefNews, tHarkOpen, tUnrelated),
+                            "default",
+                            "https://hark.com/chat",
+                            "hark.com",
+                            home,
+                            filterBookmarks,
+                            cookieMgr,
+                            kaMgr,
+                            null
+                        );
+                    java.util.Set<String> fallbackIds = new java.util.HashSet<String>();
+                    for (VeilContainerManager.Container vc : filteredFallback) {
+                        fallbackIds.add(vc.id);
+                    }
+                    assertTrue(fallbackIds.contains("c6"), "c6 visible via persisted knownSiteHosts fallback when liveCookieIds is null");
 
                     // Homepage shows ALL 8 containers including c7!
                     List<VeilContainerManager.Container> homeVisible =
@@ -7479,6 +7505,224 @@ public final class TestRunner {
             }
         } finally {
             SkillStorageVault.deleteRecursiveSafe(p3a4Dir);
+        }
+    }
+
+    private static void testPhase3a5PrivacyPermissionsAndContainerHistory() throws Exception {
+        File p3a5Dir = new File(System.getProperty("java.io.tmpdir"), "acid_p3a5_" + System.nanoTime());
+        assertTrue(p3a5Dir.mkdirs(), "Create temp dir for Phase 3A.5 test");
+        try {
+            // 1. Semantic Cookie Filter (hasMeaningfulSessionCookie)
+            assertTrue(!VeilCookieManager.hasMeaningfulSessionCookie(null), "null cookie header -> false");
+            assertTrue(!VeilCookieManager.hasMeaningfulSessionCookie(""), "empty cookie header -> false");
+            String noiseOnly = "__cf_bm=aaa; cf_clearance=bbb; _cfuvid=ccc; __cflb=ddd; "
+                + "_ga=GA1.2.1; _ga_XYZ123=GS1; _gid=1; _gat_gtag=1; _fbp=fb.1; _fbc=fb.2; "
+                + "__gads=ID=1; __gpi=UID=1; AWSALB=abc; AWSALBCORS=def; "
+                + "THEME=dark; color-theme=light; lang=zh; language=en; locale=en-US; NEXT_LOCALE=zh; i18next=en; "
+                + "cookieconsent_status=dismiss; OptanonConsent=1; OptanonAlertBoxClosed=1; "
+                + "__Host-next-auth.csrf-token=t1; csrftoken=t2; _csrf=t3; XSRF-TOKEN=t4; "
+                + "__utma=1; Hm_lvt_abc=1; Hm_lpvt_abc=1; _ym_uid=1; _hjSession_1=1; "
+                + "intercom-device-id-xyz=1; ph_phc_abc=1";
+            assertTrue(!VeilCookieManager.hasMeaningfulSessionCookie(noiseOnly),
+                "Anonymous/CDN/analytics/UI-preference/CSRF cookies alone must return false");
+
+            assertTrue(VeilCookieManager.hasMeaningfulSessionCookie(noiseOnly + "; session_id=real_tok_99"),
+                "Header containing >= 1 meaningful session cookie must return true");
+            assertTrue(VeilCookieManager.hasMeaningfulSessionCookie("auth_token=xyz"),
+                "Single business session cookie returns true");
+
+            // Self-healing strip check: default with stale knownSiteHosts does not appear under c1 when !hasLiveCookie
+            File cmFile = new File(p3a5Dir, "veil_containers.json");
+            File cmLegacy = new File(p3a5Dir, "veil_container_env.json");
+            VeilContainerManager cm = new VeilContainerManager(cmFile, cmLegacy);
+            try {
+                cm.createContainer("WorkAcc", "auto", "", true); // c1
+                cm.recordKnownSiteHost("default", "https://app.example.com/dashboard");
+                cm.recordKnownSiteHost("default", "https://other.example.com/");
+                assertTrue(cm.getContainer("default").hasKnownSiteHost("example.com"), "default recorded example.com");
+
+                BrowserController.TabSession activeC1 = new BrowserController.TabSession(1, null, "c1");
+                activeC1.url = "https://app.example.com/home";
+                List<VeilContainerManager.Container> visible = BrowserController.resolveVisibleStripContainers(
+                    cm.listContainers(),
+                    Collections.singletonList(activeC1),
+                    "c1",
+                    activeC1.url,
+                    "example.com",
+                    BrowserController.HOME_URL,
+                    Collections.<BrowserDataStore.EntryItem>emptyList(),
+                    null,
+                    null,
+                    Collections.<String>singleton("c1")
+                );
+                assertEquals(Integer.valueOf(1), Integer.valueOf(visible.size()),
+                    "Ghost default container must not appear under c1 without live session cookie/tab/bookmark/keep-alive");
+                assertEquals("c1", visible.get(0).id, "Only active container c1 visible");
+
+                assertTrue(cm.removeKnownSiteHost("default", "https://app.example.com/"), "Removed single host from default");
+                assertTrue(!cm.getContainer("default").hasKnownSiteHost("example.com"), "example.com removed");
+            } finally {
+                cm.shutdown();
+            }
+
+            // Verify removeKnownSiteHost leaves unrelated registrable hosts intact
+            VeilContainerManager cm2 = new VeilContainerManager(
+                new File(p3a5Dir, "veil_containers_2.json"),
+                new File(p3a5Dir, "veil_container_env_2.json")
+            );
+            try {
+                cm2.recordKnownSiteHost("default", "https://alpha.com/");
+                cm2.recordKnownSiteHost("default", "https://beta.org/");
+                assertTrue(cm2.removeKnownSiteHost("default", "alpha.com"), "Removed alpha.com");
+                assertTrue(!cm2.getContainer("default").hasKnownSiteHost("alpha.com"), "alpha.com removed");
+                assertTrue(cm2.getContainer("default").hasKnownSiteHost("beta.org"), "beta.org preserved");
+            } finally {
+                cm2.shutdown();
+            }
+
+            // 2. Container-based Browsing History (HistoryRepository + BrowserDataStore)
+            File histFile = new File(p3a5Dir, "history.json");
+            // Seed legacy entry without containerId -> must default to "default"
+            AcidIo.writeFileUtf8(histFile, "[{\"title\":\"Legacy\",\"url\":\"https://legacy.example/\",\"time\":1000}]");
+            InMemoryPrefs histPrefs = new InMemoryPrefs();
+            BrowserDataStore histStore = new BrowserDataStore(
+                histPrefs,
+                new InMemoryPrefs(),
+                new File(p3a5Dir, "settings.json"),
+                new File(p3a5Dir, "bookmarks.json"),
+                histFile
+            );
+            assertTrue(histStore.reloadHistoryFromJsonFile(true), "Reloaded legacy history.json");
+            List<BrowserDataStore.EntryItem> legacyLoaded = histStore.loadHistory();
+            assertEquals(Integer.valueOf(1), Integer.valueOf(legacyLoaded.size()), "1 legacy history item");
+            assertEquals("default", legacyLoaded.get(0).containerId, "Legacy history entry defaults to default container");
+
+            histStore.addHistory("Shared URL in C1", "https://shared.example/page", "c1");
+            histStore.addHistory("Shared URL in C2", "https://shared.example/page", "c2");
+            histStore.addHistory("Default 2-arg", "https://def.example/");
+
+            assertEquals(Integer.valueOf(4), Integer.valueOf(histStore.loadHistory().size()),
+                "Total 4 history items (same URL in c1 and c2 stored independently)");
+            assertEquals(Integer.valueOf(2), Integer.valueOf(histStore.getHistoryForContainer("default").size()),
+                "2 items in default container");
+            assertEquals(Integer.valueOf(1), Integer.valueOf(histStore.getHistoryForContainer("c1").size()),
+                "1 item in c1");
+            assertEquals(Integer.valueOf(1), Integer.valueOf(histStore.getHistoryForContainer("c2").size()),
+                "1 item in c2");
+            assertEquals(Integer.valueOf(4), Integer.valueOf(histStore.getHistoryForContainer("*").size()),
+                "All-filter (*) returns all 4 items");
+
+            // Reload from persisted history.json
+            BrowserDataStore histReload = new BrowserDataStore(
+                new InMemoryPrefs(),
+                new InMemoryPrefs(),
+                new File(p3a5Dir, "settings2.json"),
+                new File(p3a5Dir, "bookmarks2.json"),
+                histFile
+            );
+            assertTrue(histReload.reloadHistoryFromJsonFile(true), "Reloaded container history.json");
+            assertEquals(Integer.valueOf(1), Integer.valueOf(histReload.getHistoryForContainer("c1").size()),
+                "c1 history preserved across history.json reload");
+            assertEquals("Shared URL in C1", histReload.getHistoryForContainer("c1").get(0).title,
+                "c1 title preserved");
+
+            // Scoped single-item delete & container clear
+            assertTrue(histReload.removeHistoryItemForContainer("https://shared.example/page", "c1"),
+                "Removed shared URL only from c1");
+            assertEquals(Integer.valueOf(0), Integer.valueOf(histReload.getHistoryForContainer("c1").size()),
+                "c1 now empty");
+            assertEquals(Integer.valueOf(1), Integer.valueOf(histReload.getHistoryForContainer("c2").size()),
+                "c2 still retains its own shared URL entry");
+
+            histReload.addHistory("C2 Extra", "https://extra.c2/", "c2");
+            assertEquals(Integer.valueOf(2), Integer.valueOf(histReload.clearHistoryForContainer("c2")),
+                "Cleared 2 items from c2");
+            assertEquals(Integer.valueOf(0), Integer.valueOf(histReload.getHistoryForContainer("c2").size()),
+                "c2 cleared");
+            assertEquals(Integer.valueOf(2), Integer.valueOf(histReload.getHistoryForContainer("default").size()),
+                "default history unaffected by clearing c2");
+
+            // 3. VeilSitePrivacyManager & GPC
+            assertEquals("https://meet.google.com",
+                VeilSitePrivacyManager.normalizeOrigin("https://Meet.Google.com:443/abc-def?auth=1"),
+                "Normalized HTTPS origin drops :443 and path/query");
+            assertEquals("http://localhost:3000",
+                VeilSitePrivacyManager.normalizeOrigin("http://localhost:3000/test"),
+                "Normalized non-default port preserved");
+            assertEquals("", VeilSitePrivacyManager.normalizeOrigin("acid://home"), "Internal acid:// -> empty");
+            assertEquals("", VeilSitePrivacyManager.normalizeOrigin("about:blank"), "about:blank -> empty");
+
+            File privFile = new File(p3a5Dir, "veil_site_privacy.json");
+            VeilSitePrivacyManager pm = new VeilSitePrivacyManager(privFile);
+            assertTrue(pm.isGpcEnabled(), "gpcEnabled defaults to true");
+            assertTrue(!pm.isBlockThirdPartyCookies(), "blockThirdPartyCookies defaults to false");
+            assertTrue(!pm.isBlockAutoplayMedia(), "blockAutoplayMedia defaults to false");
+
+            pm.setSitePermission("c1", "https://meet.google.com/call", VeilSitePrivacyManager.PERM_MICROPHONE, VeilSitePrivacyManager.POLICY_ALLOW);
+            pm.setSitePermission("c1", "https://meet.google.com/call", VeilSitePrivacyManager.PERM_CAMERA, VeilSitePrivacyManager.POLICY_DENY);
+            pm.setSitePermission("c2", "https://meet.google.com/call", VeilSitePrivacyManager.PERM_MICROPHONE, VeilSitePrivacyManager.POLICY_DENY);
+            pm.setDefaultBlockLocation(true);
+            pm.setBlockThirdPartyCookies(true);
+            pm.setBlockAutoplayMedia(true);
+
+            VeilSitePrivacyManager pmReload = new VeilSitePrivacyManager(privFile);
+            assertEquals(VeilSitePrivacyManager.POLICY_ALLOW,
+                pmReload.getSitePermission("c1", "https://meet.google.com", VeilSitePrivacyManager.PERM_MICROPHONE),
+                "c1 mic ALLOW persisted");
+            assertEquals(VeilSitePrivacyManager.POLICY_DENY,
+                pmReload.getSitePermission("c1", "https://meet.google.com", VeilSitePrivacyManager.PERM_CAMERA),
+                "c1 camera DENY persisted");
+            assertEquals(VeilSitePrivacyManager.POLICY_DENY,
+                pmReload.getSitePermission("c2", "https://meet.google.com", VeilSitePrivacyManager.PERM_MICROPHONE),
+                "c2 mic DENY isolated from c1");
+            assertEquals(VeilSitePrivacyManager.POLICY_DENY,
+                pmReload.resolveEffectivePolicy("c1", "https://maps.example", VeilSitePrivacyManager.PERM_GEOLOCATION),
+                "Global defaultBlockLocation turns ASK into DENY");
+            pmReload.setSitePermission("c1", "https://maps.example", VeilSitePrivacyManager.PERM_GEOLOCATION, VeilSitePrivacyManager.POLICY_ALLOW);
+            assertEquals(VeilSitePrivacyManager.POLICY_ALLOW,
+                pmReload.resolveEffectivePolicy("c1", "https://maps.example", VeilSitePrivacyManager.PERM_GEOLOCATION),
+                "Per-site ALLOW overrides global defaultBlockLocation");
+            assertTrue(pmReload.isBlockThirdPartyCookies(), "blockThirdPartyCookies persisted");
+            assertTrue(pmReload.isBlockAutoplayMedia(), "blockAutoplayMedia persisted");
+
+            assertTrue(pmReload.deleteRulesForContainer("c1") >= 2, "Deleted c1 privacy rules");
+            assertEquals(VeilSitePrivacyManager.POLICY_ASK,
+                pmReload.getSitePermission("c1", "https://meet.google.com", VeilSitePrivacyManager.PERM_MICROPHONE),
+                "c1 mic reset to ASK after container deletion");
+            assertEquals(VeilSitePrivacyManager.POLICY_DENY,
+                pmReload.getSitePermission("c2", "https://meet.google.com", VeilSitePrivacyManager.PERM_MICROPHONE),
+                "c2 rules preserved after c1 deletion");
+
+            // GPC headers & Anti-Detect JS
+            Map<String, String> gpcHeaders = VeilContainerEnv.extraHeaders(VeilContainerEnv.NATIVE, true);
+            assertTrue(gpcHeaders != null && "1".equals(gpcHeaders.get("Sec-GPC")),
+                "extraHeaders(..., true) sets Sec-GPC: 1 even in Native mode");
+            Map<String, String> noGpcHeaders = VeilContainerEnv.extraHeaders(VeilContainerEnv.NATIVE, false);
+            assertTrue(noGpcHeaders == null || !noGpcHeaders.containsKey("Sec-GPC"),
+                "extraHeaders(..., false) omits Sec-GPC");
+
+            VeilContainerEnv.Profile isoProfile = VeilContainerEnv.createAuto();
+            String jsWithGpc = VeilAntiDetectJs.build(null, isoProfile, false, "", "acid://", true);
+            assertTrue(jsWithGpc.contains("globalPrivacyControl") && jsWithGpc.contains("\"gpc\":true"),
+                "VeilAntiDetectJs includes globalPrivacyControl when gpcEnabled=true");
+            String jsNoGpc = VeilAntiDetectJs.build(null, isoProfile, false, "", "acid://", false);
+            assertTrue(jsNoGpc.contains("\"gpc\":false"),
+                "VeilAntiDetectJs sets gpc=false when gpcEnabled=false");
+
+            // 4. Bilingual translations
+            boolean prevEn = AcidLocale.isEn();
+            try {
+                AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+                assertEquals("Privacy & Perms", AcidLocale.tr("隐私与权限"), "EN menu privacy label");
+                assertEquals("Privacy & Permissions", AcidLocale.tr("隐私与权限中心"), "EN privacy center title");
+                assertEquals("Clear Site Data & Remove", AcidLocale.tr("清除本网站数据并移出"), "EN clear site data & remove");
+                assertEquals("Clear Container History", AcidLocale.tr("清空当前容器历史"), "EN clear container history");
+                assertEquals("Always Allow in Container", AcidLocale.tr("始终允许此容器"), "EN always allow in container");
+            } finally {
+                AcidLocale.applyLanguageIndex(null, prevEn ? AcidSettings.LANG_EN : AcidSettings.LANG_ZH);
+            }
+        } finally {
+            SkillStorageVault.deleteRecursiveSafe(p3a5Dir);
         }
     }
 }

@@ -5,6 +5,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 
 import androidx.webkit.Profile;
@@ -681,6 +683,32 @@ public final class VeilContainerManager {
         return cleared;
     }
 
+    public boolean removeKnownSiteHost(String containerId, String urlOrHost) {
+        if (urlOrHost == null || urlOrHost.trim().isEmpty()) return false;
+        String reg = VeilCookieManager.extractRegistrableHost(urlOrHost);
+        String raw = VeilCookieManager.extractRawHost(urlOrHost);
+        String trimmed = urlOrHost.trim().toLowerCase(Locale.ROOT);
+        String id = normalizeContainerId(containerId);
+        boolean removed = false;
+        synchronized (mLock) {
+            Container existing = mContainers.get(id);
+            if (existing == null || existing.knownSiteHosts.isEmpty()) {
+                return false;
+            }
+            LinkedHashSet<String> nextHosts = new LinkedHashSet<String>(existing.knownSiteHosts);
+            if (!reg.isEmpty() && nextHosts.remove(reg)) removed = true;
+            if (!raw.isEmpty() && nextHosts.remove(raw)) removed = true;
+            if (!trimmed.isEmpty() && nextHosts.remove(trimmed)) removed = true;
+            if (removed) {
+                mContainers.put(id, existing.withKnownSiteHosts(nextHosts));
+            }
+        }
+        if (removed) {
+            saveAsync();
+        }
+        return removed;
+    }
+
     // ------------------------------------------------------------------ WebView ProfileStore Isolation
 
     /**
@@ -751,6 +779,46 @@ public final class VeilContainerManager {
 
     public CookieManager getCookieManager(String containerId) {
         return getCookieManagerForContainer(containerId);
+    }
+
+    public static WebStorage getWebStorageForContainer(String containerId) {
+        String id = normalizeContainerId(containerId);
+        if (DEFAULT_CONTAINER_ID.equals(id) || !isMultiProfileSupported()) {
+            try {
+                return WebStorage.getInstance();
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        try {
+            String profileName = profileNameForContainer(id);
+            if (profileName == null) return WebStorage.getInstance();
+            Profile profile = ProfileStore.getInstance().getOrCreateProfile(profileName);
+            return profile != null ? profile.getWebStorage() : null;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to resolve isolated WebStorage for " + id, t);
+            return null;
+        }
+    }
+
+    public static GeolocationPermissions getGeolocationPermissionsForContainer(String containerId) {
+        String id = normalizeContainerId(containerId);
+        if (DEFAULT_CONTAINER_ID.equals(id) || !isMultiProfileSupported()) {
+            try {
+                return GeolocationPermissions.getInstance();
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        try {
+            String profileName = profileNameForContainer(id);
+            if (profileName == null) return GeolocationPermissions.getInstance();
+            Profile profile = ProfileStore.getInstance().getOrCreateProfile(profileName);
+            return profile != null ? profile.getGeolocationPermissions() : null;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to resolve isolated GeolocationPermissions for " + id, t);
+            return null;
+        }
     }
 
     private void deleteWebViewProfileAsync(final String containerId) {

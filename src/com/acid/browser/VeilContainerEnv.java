@@ -771,10 +771,22 @@ public final class VeilContainerEnv {
     // ------------------------------------------------------------------ Headers & Summary
 
     public static Map<String, String> extraHeaders(Profile p) {
-        if (p == null || !p.isIsolated() || p.acceptLanguage == null || p.acceptLanguage.isEmpty()) {
-            return null;
+        return extraHeaders(p, false);
+    }
+
+    public static Map<String, String> extraHeaders(Profile p, boolean gpcEnabled) {
+        Map<String, String> out = null;
+        if (p != null && p.isIsolated() && p.acceptLanguage != null && !p.acceptLanguage.isEmpty()) {
+            out = new LinkedHashMap<String, String>();
+            out.put("Accept-Language", p.acceptLanguage);
         }
-        return Collections.singletonMap("Accept-Language", p.acceptLanguage);
+        if (gpcEnabled) {
+            if (out == null) {
+                out = new LinkedHashMap<String, String>();
+            }
+            out.put("Sec-GPC", "1");
+        }
+        return out;
     }
 
     public static String summary(Profile p) {

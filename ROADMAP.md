@@ -55,6 +55,14 @@
 
 ---
 
+## Phase 3A.4–3A.5：书签容器绑定、幽灵容器消除、容器隔离历史与隐私权限中心（当前阶段）
+- [x] 书签容器绑定与智能路由（`BrowserDataStore` + `NetscapeBookmarkCodec` + `BookmarksHistorySheet` + `BrowserController`）：支持按容器绑定书签、主页/书签打开时同容器同 URL 自动复用标签、三层优先级底部容器胶囊点击与折叠状态持久化（`ACCOUNT_STRIP_COLLAPSED`）
+- [x] 消除幽灵 `default` 容器（`VeilCookieManager.hasMeaningfulSessionCookie` + `BrowserController.resolveVisibleStripContainers`）：过滤 CDN/统计/UI偏好/CSRF 匿名 Cookie 门控、惰性自愈清理陈旧 `knownSiteHosts`、胶囊长按一键「清除本网站数据并移出」（Cookie + `WebStorage` + `knownSiteHosts` + 可选保活规则）
+- [x] 按容器隔离的浏览历史（`HistoryRepository` + `BrowserDataStore` + `BookmarksHistorySheet`）：持久化 `containerId` 并按 `(url, containerId)` 独立去重；历史页提供容器过滤胶囊条（默认当前容器）、「全部」视图容器角标、容器安全打开路由与清空当前容器历史，删除容器同步清理对应历史
+- [x] 站点权限与隐私数据中心（`VeilSitePrivacyManager` + `VeilPrivacyCenterSheet` + `BrowserController` + `BrowserActivity`）：支持麦克风/摄像头/定位/DRM 按 `containerId × origin` 独立授权、原生三选弹窗串联动态运行时权限申请、阻止第三方 Cookie、GPC（`Sec-GPC: 1` + `navigator.globalPrivacyControl`）、禁止媒体自动播放与默认拒绝定位/摄像头，提供主菜单/盾牌长按/容器胶囊三入口与 `TestRunner` 第 40–41 项回归验证
+
+---
+
 ## Phase 3B：多进程 / 更新源切换（后续规划）
 - [ ] 多容器并发与跨容器多进程/独立 `DataDirectorySuffix` 进一步隔离探索
 - [ ] `AboutSheet` / `AppUpdateChecker` 切换至 `zr987459/veil-browser` Releases 源

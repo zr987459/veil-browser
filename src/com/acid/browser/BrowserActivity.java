@@ -125,6 +125,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private VeilContainerSheet mVeilContainerSheet;
     private VeilCookieKeepAliveSheet mCookieKeepAliveSheet;
     private VeilProxySubscriptionSheet mProxySubSheet;
+    private VeilPrivacyCenterSheet mVeilPrivacyCenterSheet;
     private BrowserSettingsSheet mSettingsSheet;
     private AboutSheet mAboutSheet;
     private McpSheet mMcpSheet;
@@ -152,6 +153,11 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private boolean mAgentInputFocused = false;
     private TextView mInAppToastView;
     private int mInAppToastLevel = AcidFeedback.LEVEL_INFO;
+    private static final int REQUEST_CODE_SITE_PERMISSIONS = 102;
+    private BrowserController.RuntimePermissionCallback mPendingRuntimePermissionCallback = null;
+    private String[] mPendingRuntimePermissions = null;
+    private android.app.Dialog mActiveSitePermissionDialog = null;
+    private String mActiveSitePermissionRequestId = null;
     private final Runnable mHideInAppToastRunnable = new Runnable() {
         @Override
         public void run() {
@@ -220,6 +226,19 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             mController.openNewTabInContainer(url, cid, true);
         } else {
             mController.openBookmarkUrl(url, containerId);
+        }
+    }
+
+    private void navigateHistoryFromSecondaryUi(String url, String containerId) {
+        if (mController == null) return;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        if (mController.getContainerManager() != null && !mController.getContainerManager().hasContainer(cid)) {
+            cid = VeilContainerManager.DEFAULT_CONTAINER_ID;
+        }
+        if (isChromeLockedByAgent()) {
+            mController.openNewTabInContainer(url, cid, true);
+        } else {
+            mController.openHistoryUrl(url, cid);
         }
     }
 
@@ -571,6 +590,12 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                     mOverlayStack.dismissAllModals();
                     navigateBookmarkFromSecondaryUi(url, containerId);
                 }
+
+                @Override
+                public void onNavigateHistory(String url, String containerId) {
+                    mOverlayStack.dismissAllModals();
+                    navigateHistoryFromSecondaryUi(url, containerId);
+                }
             }
         );
         mBookmarksHistorySheet.setBookmarkIoListener(new BookmarksHistorySheet.BookmarkIoListener() {
@@ -670,6 +695,18 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 }
             }
         );
+        mAdBlockSheet.setOnOpenPrivacyCenterListener(new Runnable() {
+            @Override
+            public void run() {
+                if (mVeilPrivacyCenterSheet == null) return;
+                mVeilPrivacyCenterSheet.prepareDefault();
+                if (mAdBlockSheet != null && mAdBlockSheet.isShowing()) {
+                    mOverlayStack.pushModal(mAdBlockSheet, mVeilPrivacyCenterSheet);
+                } else {
+                    mOverlayStack.openRootModal(mVeilPrivacyCenterSheet);
+                }
+            }
+        });
         attachModalSheet(mAdBlockSheet);
 
         // 7b. Veil Stealth & Anti-Detect Console
@@ -738,6 +775,33 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         // 7e. Veil Proxy Subscriptions & IP Purity Console
         mProxySubSheet = new VeilProxySubscriptionSheet(this, mController);
         attachModalSheet(mProxySubSheet);
+
+        // 7f. Veil Privacy, Permissions & Site Data Center
+        mVeilPrivacyCenterSheet = new VeilPrivacyCenterSheet(
+            this,
+            mController,
+            new VeilPrivacyCenterSheet.OnPrivacyActionListener() {
+                @Override
+                public void onSiteDataCleared(String containerId, String host) {
+                    updateAccountStrip();
+                    updateContainerBadge();
+                }
+
+                @Override
+                public void onOpenCookieKeepAliveRequested() {
+                    if (mCookieKeepAliveSheet == null) return;
+                    BrowserController.TabSession cur = mController != null ? mController.getActiveTab() : null;
+                    String cid = cur != null ? cur.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+                    mCookieKeepAliveSheet.prepare(VeilCookieKeepAliveSheet.TAB_COOKIE, cid);
+                    if (mVeilPrivacyCenterSheet != null && mVeilPrivacyCenterSheet.isShowing()) {
+                        mOverlayStack.pushModal(mVeilPrivacyCenterSheet, mCookieKeepAliveSheet);
+                    } else {
+                        mOverlayStack.openRootModal(mCookieKeepAliveSheet);
+                    }
+                }
+            }
+        );
+        attachModalSheet(mVeilPrivacyCenterSheet);
 
         // 8. Model Provider Configuration
         mProviderConfigSheet = new ModelProviderConfigSheet(
@@ -1125,6 +1189,11 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
 
             @Override
+            public void onOpenPrivacyCenter() {
+                openPrivacyCenterSheet(null, null, VeilPrivacyCenterSheet.TAB_CURRENT_SITE);
+            }
+
+            @Override
             public void onOpenSettings() {
                 mSettingsSheet.setMcpRunning(mHttpServer != null && mHttpServer.isRunning());
                 mOverlayStack.openRootModal(mSettingsSheet);
@@ -1271,6 +1340,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                     mAdBlockSheet.renderContent();
                     mOverlayStack.openRootModal(mAdBlockSheet);
                 }
+            }
+        });
+        mShieldBox.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                if (blockIfChromeLocked()) return true;
+                openPrivacyCenterSheet(null, null, VeilPrivacyCenterSheet.TAB_CURRENT_SITE);
+                return true;
             }
         });
         mTopBar.addView(mShieldBox);
@@ -1960,7 +2037,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
         AcidBottomSheetView[] allSheets = new AcidBottomSheetView[]{
             mSettingsSheet, mAboutSheet, mMcpSheet, mAdBlockSheet, mStealthSheet,
-            mVeilContainerSheet, mCookieKeepAliveSheet, mProxySubSheet, mUserscriptSheet, mSkillSheet, mBookmarksHistorySheet,
+            mVeilContainerSheet, mCookieKeepAliveSheet, mProxySubSheet, mVeilPrivacyCenterSheet,
+            mUserscriptSheet, mSkillSheet, mBookmarksHistorySheet,
             mDownloadsSheet, mDownloadConfirmSheet, mSessionsSheet,
             mModelSelectorSheet, mProviderConfigSheet
         };
@@ -2581,12 +2659,12 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     }
 
     @Override
-    public void onVisitHistoryUpdated(final String url, final String title) {
+    public void onVisitHistoryUpdated(final String url, final String title, final String containerId) {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 if (mDataStore != null) {
-                    mDataStore.recordHistory(url, title, mIncognitoMode);
+                    mDataStore.recordHistory(url, title, mIncognitoMode, containerId);
                 }
             }
         });
@@ -2834,8 +2912,227 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                     && mCookieKeepAliveSheet.getPageDepth() == 0) {
                     mCookieKeepAliveSheet.renderContent();
                 }
+                if (mVeilPrivacyCenterSheet != null && mVeilPrivacyCenterSheet.isShowing()
+                    && mVeilPrivacyCenterSheet.getPageDepth() == 0) {
+                    mVeilPrivacyCenterSheet.renderContent();
+                }
             }
         });
+    }
+
+    @Override
+    public void onSitePermissionPromptRequested(final BrowserController.SitePermissionPrompt prompt) {
+        if (prompt == null) return;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) {
+                    prompt.onDeny.run();
+                    return;
+                }
+                dismissActiveSitePermissionDialogSilently();
+
+                String containerLabel = prompt.containerId;
+                if (mController != null && mController.getContainerManager() != null) {
+                    VeilContainerManager.Container c = mController.getContainerManager().getContainer(prompt.containerId);
+                    if (c != null) containerLabel = AcidLocale.tr(c.label);
+                }
+                StringBuilder permNames = new StringBuilder();
+                for (int i = 0; i < prompt.permTypes.size(); i++) {
+                    if (i > 0) permNames.append("、");
+                    permNames.append(AcidLocale.tr(VeilPrivacyCenterSheet.labelForPermission(prompt.permTypes.get(i))));
+                }
+                String msg = prompt.origin + "\n"
+                    + AcidLocale.tr("请求使用：") + permNames.toString() + "\n"
+                    + AcidLocale.tr("所属容器：") + containerLabel;
+
+                final boolean[] handled = new boolean[]{false};
+                LinearLayout choices = new LinearLayout(BrowserActivity.this);
+                choices.setOrientation(LinearLayout.VERTICAL);
+                choices.setPadding(0, dp(4), 0, 0);
+
+                final android.app.Dialog[] dlgRef = new android.app.Dialog[1];
+                int accent = AcidTheme.accent(mIsDarkMode);
+
+                TextView btnOnce = AcidWidgets.secondaryButton(
+                    BrowserActivity.this, mIsDarkMode, "仅本次允许", AcidTheme.text(mIsDarkMode),
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            handled[0] = true;
+                            if (dlgRef[0] != null) dlgRef[0].dismiss();
+                            prompt.onAllowOnce.run();
+                        }
+                    }
+                );
+                LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                lp1.bottomMargin = dp(8);
+                choices.addView(btnOnce, lp1);
+
+                TextView btnAlways = AcidWidgets.primaryButton(
+                    BrowserActivity.this, mIsDarkMode, "始终允许此容器", accent,
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            handled[0] = true;
+                            if (dlgRef[0] != null) dlgRef[0].dismiss();
+                            prompt.onAlwaysAllow.run();
+                        }
+                    }
+                );
+                LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                lp2.bottomMargin = dp(8);
+                choices.addView(btnAlways, lp2);
+
+                TextView btnDeny = AcidWidgets.secondaryButton(
+                    BrowserActivity.this, mIsDarkMode, "拒绝", AcidTheme.COLOR_RED,
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            handled[0] = true;
+                            if (dlgRef[0] != null) dlgRef[0].dismiss();
+                            prompt.onDeny.run();
+                        }
+                    }
+                );
+                choices.addView(btnDeny, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ));
+
+                mActiveSitePermissionRequestId = prompt.requestId;
+                dlgRef[0] = new AcidDialog(BrowserActivity.this, mIsDarkMode)
+                    .setTitle("网站权限请求")
+                    .setRawMessage(msg)
+                    .setCustomView(choices)
+                    .setCancelable(true)
+                    .setOnCancelListener(new android.content.DialogInterface.OnCancelListener() {
+                        @Override
+                        public void onCancel(android.content.DialogInterface dialog) {
+                            if (!handled[0]) {
+                                handled[0] = true;
+                                prompt.onDeny.run();
+                            }
+                        }
+                    })
+                    .setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                        @Override
+                        public void onDismiss(android.content.DialogInterface dialog) {
+                            if (mActiveSitePermissionDialog == dialog) {
+                                mActiveSitePermissionDialog = null;
+                                mActiveSitePermissionRequestId = null;
+                            }
+                        }
+                    })
+                    .show();
+                mActiveSitePermissionDialog = dlgRef[0];
+            }
+        });
+    }
+
+    @Override
+    public void onSitePermissionPromptCanceled(final String requestId) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (requestId != null && requestId.equals(mActiveSitePermissionRequestId)) {
+                    dismissActiveSitePermissionDialogSilently();
+                }
+            }
+        });
+    }
+
+    private void dismissActiveSitePermissionDialogSilently() {
+        if (mActiveSitePermissionDialog != null) {
+            try {
+                mActiveSitePermissionDialog.setOnCancelListener(null);
+                mActiveSitePermissionDialog.dismiss();
+            } catch (Throwable ignored) {}
+            mActiveSitePermissionDialog = null;
+        }
+        mActiveSitePermissionRequestId = null;
+    }
+
+    @Override
+    public void onRuntimePermissionsRequested(
+        final String[] permissions,
+        final BrowserController.RuntimePermissionCallback callback
+    ) {
+        if (callback == null) return;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (Build.VERSION.SDK_INT < 23 || permissions == null || permissions.length == 0) {
+                    callback.onResult(true);
+                    return;
+                }
+                if (mPendingRuntimePermissionCallback != null) {
+                    try {
+                        mPendingRuntimePermissionCallback.onResult(false);
+                    } catch (Throwable ignored) {}
+                }
+                mPendingRuntimePermissionCallback = callback;
+                mPendingRuntimePermissions = permissions;
+                try {
+                    requestPermissions(permissions, REQUEST_CODE_SITE_PERMISSIONS);
+                } catch (Throwable t) {
+                    mPendingRuntimePermissionCallback = null;
+                    mPendingRuntimePermissions = null;
+                    callback.onResult(false);
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_CODE_SITE_PERMISSIONS) {
+            BrowserController.RuntimePermissionCallback cb = mPendingRuntimePermissionCallback;
+            String[] requested = mPendingRuntimePermissions;
+            mPendingRuntimePermissionCallback = null;
+            mPendingRuntimePermissions = null;
+            if (cb == null) return;
+
+            boolean granted = true;
+            boolean needMic = false, gotMic = false;
+            boolean needCam = false, gotCam = false;
+            boolean needLoc = false, gotLoc = false;
+
+            if (requested != null) {
+                for (String p : requested) {
+                    if (android.Manifest.permission.RECORD_AUDIO.equals(p)) needMic = true;
+                    if (android.Manifest.permission.CAMERA.equals(p)) needCam = true;
+                    if (android.Manifest.permission.ACCESS_FINE_LOCATION.equals(p)
+                        || android.Manifest.permission.ACCESS_COARSE_LOCATION.equals(p)) needLoc = true;
+                }
+            }
+            if (permissions != null && grantResults != null) {
+                for (int i = 0; i < permissions.length && i < grantResults.length; i++) {
+                    if (grantResults[i] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        String p = permissions[i];
+                        if (android.Manifest.permission.RECORD_AUDIO.equals(p)) gotMic = true;
+                        if (android.Manifest.permission.CAMERA.equals(p)) gotCam = true;
+                        if (android.Manifest.permission.ACCESS_FINE_LOCATION.equals(p)
+                            || android.Manifest.permission.ACCESS_COARSE_LOCATION.equals(p)) gotLoc = true;
+                    }
+                }
+            }
+            if (needMic && !gotMic) granted = false;
+            if (needCam && !gotCam) granted = false;
+            if (needLoc && !gotLoc) granted = false;
+            if (!needMic && !needCam && !needLoc) {
+                granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            }
+            if (!granted) {
+                AcidFeedback.warn(this, "系统权限未授予，已拒绝本次网站请求");
+            }
+            cb.onResult(granted);
+        }
     }
 
     private HorizontalScrollView buildAccountStrip() {
@@ -3233,6 +3530,34 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 }
             }
         ));
+        items.add(new AcidContextMenu.ActionItem(
+            AcidIcons.ICON_PRIVACY,
+            "隐私与权限",
+            new Runnable() {
+                @Override
+                public void run() {
+                    openPrivacyCenterSheet(target.id, curUrl, VeilPrivacyCenterSheet.TAB_CURRENT_SITE);
+                }
+            }
+        ));
+        if (curUrl != null) {
+            final String regHost = VeilCookieManager.extractRegistrableHost(curUrl);
+            final String displayHost = !regHost.isEmpty() ? regHost : VeilCookieManager.extractRawHost(curUrl);
+            if (!displayHost.isEmpty()) {
+                final boolean isNonActive = (active == null || !active.id.equals(target.id));
+                items.add(new AcidContextMenu.ActionItem(
+                    AcidIcons.ICON_TRASH,
+                    isNonActive ? "清除本网站数据并移出" : "清除本网站数据",
+                    true,
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            confirmClearCapsuleSiteData(target, curUrl, displayHost, isNonActive);
+                        }
+                    }
+                ));
+            }
+        }
         if (!target.isDefault()) {
             items.add(new AcidContextMenu.ActionItem(
                 AcidIcons.ICON_EDIT,
@@ -3310,6 +3635,77 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         if (mCookieKeepAliveSheet == null) return;
         mCookieKeepAliveSheet.prepare(tabIndex, containerId);
         mOverlayStack.openRootModal(mCookieKeepAliveSheet);
+    }
+
+    private void openPrivacyCenterSheet(String containerId, String currentUrl, int tabIndex) {
+        if (mVeilPrivacyCenterSheet == null) return;
+        if (containerId == null || containerId.trim().isEmpty()) {
+            mVeilPrivacyCenterSheet.prepareDefault();
+            if (tabIndex != VeilPrivacyCenterSheet.TAB_CURRENT_SITE) {
+                BrowserController.TabSession cur = mController != null ? mController.getActiveTab() : null;
+                mVeilPrivacyCenterSheet.prepareForSite(
+                    cur != null ? cur.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID,
+                    cur != null ? cur.url : "",
+                    tabIndex
+                );
+            }
+        } else {
+            mVeilPrivacyCenterSheet.prepareForSite(containerId, currentUrl, tabIndex);
+        }
+        mOverlayStack.openRootModal(mVeilPrivacyCenterSheet);
+    }
+
+    private void confirmClearCapsuleSiteData(
+        final VeilContainerManager.Container target,
+        final String url,
+        final String host,
+        final boolean removeFromStrip
+    ) {
+        if (mController == null || target == null) return;
+        final int kaCount = mController.countKeepAliveRulesForHost(target.id, host);
+        final Runnable executeClear = new Runnable() {
+            @Override
+            public void run() {
+                int cleared = mController.clearSiteDataForContainerHost(target.id, url, host, false);
+                updateAccountStrip();
+                AcidFeedback.ok(
+                    BrowserActivity.this,
+                    AcidLocale.tr("已清除「") + host + AcidLocale.tr("」数据 (") + cleared + AcidLocale.tr(" 条 Cookie)")
+                );
+            }
+        };
+        if (kaCount > 0) {
+            new AcidDialog(this, mIsDarkMode)
+                .setTitle(removeFromStrip ? "清除本网站数据并移出" : "清除本网站数据")
+                .setRawMessage(
+                    AcidLocale.tr("将清除「") + host + AcidLocale.tr("」在容器「") + AcidLocale.tr(target.label)
+                        + AcidLocale.tr("」的 Cookie 与本地存储。\n\n检测到 ") + kaCount
+                        + AcidLocale.tr(" 条同域名保活规则，是否一并移除？")
+                )
+                .setNeutralButton("保留保活规则", false, new AcidDialog.OnActionListener() {
+                    @Override
+                    public boolean onAction(android.app.Dialog dialog) {
+                        executeClear.run();
+                        return true;
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .setDangerButton("一并移除", new AcidDialog.OnActionListener() {
+                    @Override
+                    public boolean onAction(android.app.Dialog dialog) {
+                        int cleared = mController.clearSiteDataForContainerHost(target.id, url, host, true);
+                        updateAccountStrip();
+                        AcidFeedback.ok(
+                            BrowserActivity.this,
+                            AcidLocale.tr("已清除数据与保活规则 (") + cleared + AcidLocale.tr(" 条 Cookie)")
+                        );
+                        return true;
+                    }
+                })
+                .show();
+        } else {
+            executeClear.run();
+        }
     }
 
     private void updateContainerBadge() {
@@ -3550,6 +3946,9 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
     @Override
     protected void onDestroy() {
+        dismissActiveSitePermissionDialogSilently();
+        mPendingRuntimePermissionCallback = null;
+        mPendingRuntimePermissions = null;
         hideInAppToastImmediately();
         AcidFeedback.unregisterHost(mInAppToastHost);
         if (mController != null && mController.getUserscriptManager() != null) {

@@ -113,6 +113,16 @@
     <string name="account_strip_show">Show Bottom Container Strip</string>
     <string name="account_strip_collapsed_toast">Container strip collapsed. Long-press the address bar container badge or Tabs button to expand.</string>
 
+    <!-- Veil Phase 3A.5: Privacy, Permissions & Container History -->
+    <string name="menu_privacy_center">Privacy &amp; Perms</string>
+    <string name="privacy_center_title">Privacy &amp; Permissions</string>
+    <string name="privacy_tab_site">Current Site</string>
+    <string name="privacy_tab_switches">Switches</string>
+    <string name="privacy_tab_data">Site Data</string>
+    <string name="clear_capsule_site_data_remove">Clear Site Data &amp; Remove</string>
+    <string name="clear_capsule_site_data">Clear Site Data</string>
+    <string name="clear_current_container_history">Clear Current Container History</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">OK</string>
     <string name="action_cancel">Cancel</string>

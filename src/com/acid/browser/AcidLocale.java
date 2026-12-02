@@ -1826,5 +1826,99 @@ public final class AcidLocale {
             "Pick an existing container to open this site, or create a new isolated container");
         EN_MAP.put("＋ 新建独立隔离容器", "+ New Isolated Container");
         EN_MAP.put("打开", "Open");
+
+        // Phase 3A.5: Privacy, Permissions, Site Data & Container History
+        EN_MAP.put("隐私与权限", "Privacy & Perms");
+        EN_MAP.put("隐私与权限中心", "Privacy & Permissions");
+        EN_MAP.put("站点权限与隐私中心", "Site Permissions & Privacy");
+        EN_MAP.put("麦克风 · 摄像头 · 定位 · Cookie 数据", "Mic · Camera · Location · Cookies");
+        EN_MAP.put("当前网站", "Current Site");
+        EN_MAP.put("权限与开关", "Switches");
+        EN_MAP.put("网站数据", "Site Data");
+        EN_MAP.put("清除本网站数据并移出", "Clear Site Data & Remove");
+        EN_MAP.put("清除本网站数据", "Clear Site Data");
+        EN_MAP.put("清空当前容器历史", "Clear Container History");
+        EN_MAP.put("清空当前容器", "Clear Container");
+        EN_MAP.put("确定要清空容器「", "Clear browsing history in container \"");
+        EN_MAP.put("」下的全部历史浏览记录吗？其他容器的历史记录将保留。", "\"? History in other containers will be kept.");
+        EN_MAP.put("已清空当前容器历史 (", "Cleared container history (");
+        EN_MAP.put("站点权限（按容器隔离）", "Site Permissions (Per-Container)");
+        EN_MAP.put("当前容器已配置站点", "Configured Sites in Container");
+        EN_MAP.put("当前容器尚无自定义站点权限规则。", "No custom site permission rules in this container.");
+        EN_MAP.put("重置当前网站权限为默认", "Reset Site Permissions");
+        EN_MAP.put("已重置当前网站权限", "Site permissions reset");
+        EN_MAP.put("清除当前网站 Cookie 与存储", "Clear Site Cookies & Storage");
+        EN_MAP.put("清除网站数据", "Clear Site Data");
+        EN_MAP.put("清除", "Clear");
+        EN_MAP.put("仅清数据", "Data Only");
+        EN_MAP.put("一并移除", "Remove Both");
+        EN_MAP.put("保留保活规则", "Keep Rules");
+        EN_MAP.put("当前不在真实网页（如主页或空白页）。打开任意网页后，可在此管理该站点的麦克风、摄像头、位置、DRM 权限及 Cookie 数据。",
+            "Not on a real webpage. Open a website to manage its mic, camera, location, DRM permissions, and cookies.");
+        EN_MAP.put("清除站点权限规则", "Clear Site Permission Rules");
+        EN_MAP.put("已清除站点权限规则", "Site permission rules cleared");
+        EN_MAP.put("反追踪与全局隐私开关", "Anti-Tracking & Privacy Switches");
+        EN_MAP.put("阻止第三方 Cookie", "Block Third-Party Cookies");
+        EN_MAP.put("禁用跨站第三方追踪 Cookie（可能影响部分三方登录弹窗）",
+            "Disables cross-site third-party tracking cookies (may affect some OAuth popups)");
+        EN_MAP.put("已开启阻止第三方 Cookie", "Third-party cookie blocking enabled");
+        EN_MAP.put("已允许第三方 Cookie", "Third-party cookies allowed");
+        EN_MAP.put("发送 GPC 隐私信号", "Send Global Privacy Control (GPC)");
+        EN_MAP.put("向网站发送 Sec-GPC: 1 请求头与 navigator.globalPrivacyControl",
+            "Sends Sec-GPC: 1 header and sets navigator.globalPrivacyControl = true");
+        EN_MAP.put("已开启 GPC 信号", "GPC signal enabled");
+        EN_MAP.put("已关闭 GPC 信号", "GPC signal disabled");
+        EN_MAP.put("阻止媒体自动播放", "Block Media Autoplay");
+        EN_MAP.put("要求有声视频/音频必须由用户手势触发播放",
+            "Requires a user gesture to play media with audio");
+        EN_MAP.put("已开启阻止媒体自动播放", "Media autoplay blocking enabled");
+        EN_MAP.put("已允许媒体自动播放", "Media autoplay allowed");
+        EN_MAP.put("默认硬件权限策略", "Default Hardware Permission Policy");
+        EN_MAP.put("默认拒绝位置权限请求", "Deny Location Requests by Default");
+        EN_MAP.put("未单独授权的网站请求定位时直接拒绝，不再弹窗",
+            "Automatically denies geolocation requests unless explicitly allowed for the site");
+        EN_MAP.put("已默认拒绝位置请求", "Default-deny location enabled");
+        EN_MAP.put("已恢复位置请求询问", "Location prompts restored to Ask");
+        EN_MAP.put("默认拒绝摄像头权限请求", "Deny Camera Requests by Default");
+        EN_MAP.put("未单独授权的网站请求摄像头时直接拒绝，不再弹窗",
+            "Automatically denies camera requests unless explicitly allowed for the site");
+        EN_MAP.put("已默认拒绝摄像头请求", "Default-deny camera enabled");
+        EN_MAP.put("已恢复摄像头请求询问", "Camera prompts restored to Ask");
+        EN_MAP.put("说明：单站点在某个容器中明确设置为「允许」或「拒绝」时，优先级高于全局默认拒绝开关；Android 系统运行时权限仅在您同意网页授权后才会向系统申请。",
+            "Per-container site Allow/Deny overrides take priority over global defaults. Android runtime permissions are requested only after you approve a site prompt.");
+        EN_MAP.put("当前容器暂无已记录的站点 Cookie 数据", "No recorded site cookie data in this container");
+        EN_MAP.put("快捷操作", "Quick Actions");
+        EN_MAP.put("打开 Cookie 与保活控制台", "Open Cookie & Keep-Alive Console");
+        EN_MAP.put("导入导出 Cookie 快照 · 自动保活调度", "Import/Export Cookie Snapshots · Keep-Alive");
+        EN_MAP.put("清除当前容器全部已知站点 Cookie", "Clear All Known Site Cookies");
+        EN_MAP.put("清除容器站点数据", "Clear Container Site Data");
+        EN_MAP.put("全部清除", "Clear All");
+        EN_MAP.put("会话 Cookie: ", "Session Cookies: ");
+        EN_MAP.put(" · 全部 Cookie: ", " · Total Cookies: ");
+        EN_MAP.put(" · 全部: ", " · Total: ");
+        EN_MAP.put(" · 已绑定保活", " · Keep-Alive");
+        EN_MAP.put("麦克风", "Microphone");
+        EN_MAP.put("摄像头", "Camera");
+        EN_MAP.put("位置信息", "Location");
+        EN_MAP.put("受保护媒体 (DRM)", "Protected Media (DRM)");
+        EN_MAP.put("语音通话与音频录制", "Voice calls & audio recording");
+        EN_MAP.put("视频通话与拍照扫码", "Video calls & camera capture");
+        EN_MAP.put("精确与粗略地理位置", "Precise & approximate geolocation");
+        EN_MAP.put("加密流媒体播放标识 (Widevine)", "Encrypted media playback ID (Widevine)");
+        EN_MAP.put("询问 (默认)", "Ask (Default)");
+        EN_MAP.put("始终允许", "Always Allow");
+        EN_MAP.put("询问", "Ask");
+        EN_MAP.put("允许", "Allow");
+        EN_MAP.put("拒绝", "Deny");
+        EN_MAP.put("默认拒绝", "Default Deny");
+        EN_MAP.put("网站权限请求", "Site Permission Request");
+        EN_MAP.put("请求使用：", "Requests access to: ");
+        EN_MAP.put("所属容器：", "Container: ");
+        EN_MAP.put("仅本次允许", "Allow Once");
+        EN_MAP.put("始终允许此容器", "Always Allow in Container");
+        EN_MAP.put("系统权限未授予，已拒绝本次网站请求", "System permission denied; site request rejected");
+        EN_MAP.put("已清除「", "Cleared \"");
+        EN_MAP.put("」数据 (", "\" data (");
+        EN_MAP.put(" 条 Cookie)", " cookies)");
     }
 }

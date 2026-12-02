@@ -18,9 +18,11 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
 import android.webkit.MimeTypeMap;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
@@ -77,9 +79,41 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
      */
     public static final int MAX_TABS = 24;
 
+    public interface RuntimePermissionCallback {
+        void onResult(boolean granted);
+    }
+
+    public static final class SitePermissionPrompt {
+        public final String requestId;
+        public final String origin;
+        public final String containerId;
+        public final List<String> permTypes;
+        public final Runnable onAllowOnce;
+        public final Runnable onAlwaysAllow;
+        public final Runnable onDeny;
+
+        public SitePermissionPrompt(
+            String requestId,
+            String origin,
+            String containerId,
+            List<String> permTypes,
+            Runnable onAllowOnce,
+            Runnable onAlwaysAllow,
+            Runnable onDeny
+        ) {
+            this.requestId = requestId;
+            this.origin = origin;
+            this.containerId = containerId;
+            this.permTypes = permTypes;
+            this.onAllowOnce = onAllowOnce;
+            this.onAlwaysAllow = onAlwaysAllow;
+            this.onDeny = onDeny;
+        }
+    }
+
     public interface BrowserStateListener {
         void onUrlChanged(String url, String title);
-        void onVisitHistoryUpdated(String url, String title);
+        void onVisitHistoryUpdated(String url, String title, String containerId);
         void onProgressChanged(int progress, boolean isLoading);
         void onModeChanged(boolean isDesktopMode, int controlMode, boolean somEnabled);
         void onDeepLinkBlocked(String blockedUri, int totalBlocked);
@@ -93,6 +127,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         /** 网页(input type=file)请求选文件：宿主 Activity 负责 startActivityForResult。 */
         void onFileChooserRequested(Intent intent, int requestCode);
         void onActiveContainerChanged(VeilContainerManager.Container container);
+        void onSitePermissionPromptRequested(SitePermissionPrompt prompt);
+        void onSitePermissionPromptCanceled(String requestId);
+        void onRuntimePermissionsRequested(String[] permissions, RuntimePermissionCallback callback);
     }
 
     public static class TabSession {
@@ -184,6 +221,15 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private VeilProxySubscriptionManager mSubscriptionManager = null;
     private VeilMihomoEngine mMihomoEngine = null;
     private VeilNodeProbeManager mNodeProbeManager = null;
+    private VeilSitePrivacyManager mSitePrivacyManager = null;
+    private final Map<PermissionRequest, PendingPermissionState> mPendingWebPermissions =
+        new java.util.IdentityHashMap<PermissionRequest, PendingPermissionState>();
+    private PendingPermissionState mActiveGeoPromptState = null;
+
+    private static final class PendingPermissionState {
+        final String requestId = java.util.UUID.randomUUID().toString();
+        volatile boolean canceled = false;
+    }
     private VeilContainerEnv.Profile mContainerEnv = VeilContainerEnv.NATIVE;
     private boolean mApplyingHotReload = false;
     private static final long TAB_SESSION_SAVE_DEBOUNCE_MS = 350L;
@@ -297,6 +343,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         });
         mProxyManager.setSubscriptionRuntime(mSubscriptionManager, mMihomoEngine);
         mVeilCookieManager = new VeilCookieManager(context);
+        mSitePrivacyManager = new VeilSitePrivacyManager(context);
         mKeepAliveManager = new VeilKeepAliveManager(context, mContainerManager, mProxyManager);
         mKeepAliveManager.setSubscriptionRuntime(mSubscriptionManager, mMihomoEngine);
         VeilContainerManager.Container defContainer = mContainerManager.getDefaultContainer();
@@ -427,6 +474,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
     public VeilNodeProbeManager getNodeProbeManager() {
         return mNodeProbeManager;
+    }
+
+    public VeilSitePrivacyManager getSitePrivacyManager() {
+        return mSitePrivacyManager;
     }
 
     public String getCurrentRegistrableHost() {
@@ -600,11 +651,11 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             if (cm == null) return false;
             if (url != null && !url.trim().isEmpty()) {
                 String c1 = cm.getCookie(url);
-                if (c1 != null && !c1.trim().isEmpty()) return true;
+                if (VeilCookieManager.hasMeaningfulSessionCookie(c1)) return true;
             }
             if (registrableHost != null && !registrableHost.trim().isEmpty()) {
                 String c2 = cm.getCookie("https://" + registrableHost.trim() + "/");
-                if (c2 != null && !c2.trim().isEmpty()) return true;
+                if (VeilCookieManager.hasMeaningfulSessionCookie(c2)) return true;
             }
         } catch (Throwable ignored) {}
         return false;
@@ -683,6 +734,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             }
         }
 
+        boolean liveCookiesProbed = (liveCookieContainerIds != null);
         List<VeilContainerManager.Container> prioritized = new ArrayList<VeilContainerManager.Container>();
         List<VeilContainerManager.Container> others = new ArrayList<VeilContainerManager.Container>();
         for (int i = 0; i < allContainers.size(); i++) {
@@ -690,14 +742,16 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             if (c == null) continue;
             boolean isActive = normActiveId.equals(c.id);
             boolean hasOpenTab = openSameSiteCids.contains(c.id);
-            boolean hasLiveCookie = liveCookieContainerIds != null && liveCookieContainerIds.contains(c.id);
+            boolean hasLiveCookie = liveCookiesProbed && liveCookieContainerIds.contains(c.id);
             boolean hasBookmark = bookmarkBoundCids.contains(c.id);
             boolean hasKeepAlive = keepAliveCids.contains(c.id);
-            boolean hasKnownHost = c.hasKnownSiteHost(normHost);
-            boolean hasSnapshot = !hasOpenTab && !hasLiveCookie && !hasBookmark && !hasKeepAlive && !hasKnownHost
+            boolean hasSnapshot = !hasOpenTab && !hasLiveCookie && !hasBookmark && !hasKeepAlive
                 && cookieManager != null && !cookieManager.listSnapshots(c.id, normHost).isEmpty();
+            // Self-healing: when live cookies were probed and no tab/bookmark/keep-alive/snapshot/liveCookie
+            // exists, stale knownSiteHosts alone must NOT keep a non-active container visible.
+            boolean hasKnownHostFallback = !liveCookiesProbed && c.hasKnownSiteHost(normHost);
 
-            if (isActive || hasOpenTab || hasLiveCookie || hasBookmark || hasKeepAlive || hasKnownHost || hasSnapshot) {
+            if (isActive || hasOpenTab || hasLiveCookie || hasBookmark || hasKeepAlive || hasSnapshot || hasKnownHostFallback) {
                 if (isActive || hasOpenTab) {
                     prioritized.add(c);
                 } else {
@@ -730,6 +784,46 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             }
         }
         List<BrowserDataStore.EntryItem> bookmarks = mDataStore != null ? mDataStore.loadBookmarks() : null;
+        // Lazily prune stale knownSiteHosts on containers that no longer hold live meaningful cookies,
+        // bookmarks, keep-alive rules, or cookie snapshots for currentHost.
+        if (liveCookieCids != null && currentHost != null && !currentHost.isEmpty()) {
+            for (int i = 0; i < all.size(); i++) {
+                VeilContainerManager.Container c = all.get(i);
+                if (c == null || !c.hasKnownSiteHost(currentHost)) continue;
+                if (liveCookieCids.contains(c.id)) continue;
+                boolean hasStrongBinding = false;
+                if (bookmarks != null) {
+                    for (int b = 0; b < bookmarks.size(); b++) {
+                        BrowserDataStore.EntryItem bm = bookmarks.get(b);
+                        if (bm != null && c.id.equals(VeilContainerManager.normalizeContainerId(bm.containerId))
+                            && currentHost.equals(VeilCookieManager.extractRegistrableHost(bm.url))) {
+                            hasStrongBinding = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasStrongBinding && mKeepAliveManager != null) {
+                    List<VeilKeepAliveManager.KeepAliveRule> rules = mKeepAliveManager.listRules();
+                    if (rules != null) {
+                        for (int r = 0; r < rules.size(); r++) {
+                            VeilKeepAliveManager.KeepAliveRule rule = rules.get(r);
+                            if (rule != null && c.id.equals(rule.containerId) && currentHost.equals(rule.host)) {
+                                hasStrongBinding = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!hasStrongBinding && mVeilCookieManager != null
+                    && !mVeilCookieManager.listSnapshots(c.id, currentHost).isEmpty()) {
+                    hasStrongBinding = true;
+                }
+                if (!hasStrongBinding) {
+                    mContainerManager.removeKnownSiteHost(c.id, currentHost);
+                }
+            }
+            all = mContainerManager.listContainers();
+        }
         return resolveVisibleStripContainers(
             all,
             mTabs,
@@ -742,6 +836,57 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             mKeepAliveManager,
             liveCookieCids
         );
+    }
+
+    public int countKeepAliveRulesForHost(String containerId, String urlOrHost) {
+        if (mKeepAliveManager == null) return 0;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        String reg = VeilCookieManager.extractRegistrableHost(urlOrHost);
+        if (reg.isEmpty() && urlOrHost != null) {
+            reg = urlOrHost.trim().toLowerCase(Locale.ROOT);
+        }
+        if (reg.isEmpty()) return 0;
+        int count = 0;
+        List<VeilKeepAliveManager.KeepAliveRule> rules = mKeepAliveManager.listRules();
+        if (rules != null) {
+            for (int i = 0; i < rules.size(); i++) {
+                VeilKeepAliveManager.KeepAliveRule r = rules.get(i);
+                if (r != null && cid.equals(r.containerId) && reg.equals(r.host)) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    public int clearSiteDataForContainerHost(
+        String containerId,
+        String url,
+        String registrableHost,
+        boolean removeKeepAliveRules
+    ) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        String reg = (registrableHost != null && !registrableHost.trim().isEmpty())
+            ? registrableHost.trim().toLowerCase(Locale.ROOT)
+            : VeilCookieManager.extractRegistrableHost(url);
+        int clearedCookies = VeilCookieManager.clearSiteCookies(cid, url, reg);
+        VeilCookieManager.clearSiteWebStorage(cid, url, reg);
+        if (mContainerManager != null) {
+            if (!reg.isEmpty()) mContainerManager.removeKnownSiteHost(cid, reg);
+            if (url != null && !url.isEmpty()) mContainerManager.removeKnownSiteHost(cid, url);
+        }
+        if (removeKeepAliveRules && mKeepAliveManager != null && !reg.isEmpty()) {
+            List<VeilKeepAliveManager.KeepAliveRule> rules = mKeepAliveManager.listRules();
+            if (rules != null) {
+                for (int i = 0; i < rules.size(); i++) {
+                    VeilKeepAliveManager.KeepAliveRule r = rules.get(i);
+                    if (r != null && cid.equals(r.containerId) && reg.equals(r.host)) {
+                        mKeepAliveManager.deleteRule(r.id);
+                    }
+                }
+            }
+        }
+        return clearedCookies;
     }
 
     public List<VeilContainerManager.Container> getHiddenAccountStripContainers() {
@@ -1637,7 +1782,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             return;
         }
         if (prepareHistoryCommit(tab)) {
-            mListener.onVisitHistoryUpdated(tab.url, tab.lastHistoryTitle);
+            mListener.onVisitHistoryUpdated(tab.url, tab.lastHistoryTitle, tab.containerId);
         }
     }
 
@@ -1786,8 +1931,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         if (cm != null) {
             cm.setAcceptCookie(true);
             if (Build.VERSION.SDK_INT >= 21) {
-                cm.setAcceptThirdPartyCookies(wv, true);
+                boolean allowThirdParty = mSitePrivacyManager == null || !mSitePrivacyManager.isBlockThirdPartyCookies();
+                cm.setAcceptThirdPartyCookies(wv, allowThirdParty);
             }
+        }
+        if (Build.VERSION.SDK_INT >= 17) {
+            boolean blockAutoplay = mSitePrivacyManager != null && mSitePrivacyManager.isBlockAutoplayMedia();
+            s.setMediaPlaybackRequiresUserGesture(blockAutoplay);
         }
         if (Build.VERSION.SDK_INT >= 21) {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
@@ -2066,6 +2216,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 if (mDataStore != null && mDataStore.isDoNotTrackEnabled()) {
                     view.evaluateJavascript("try{Object.defineProperty(navigator,'doNotTrack',{get:function(){return'1';},configurable:true,enumerable:true});}catch(e){}", null);
                 }
+                if (mSitePrivacyManager != null && mSitePrivacyManager.isGpcEnabled() && tab.veilScriptHandler == null) {
+                    view.evaluateJavascript("try{Object.defineProperty(navigator,'globalPrivacyControl',{get:function(){return true;},configurable:true,enumerable:true});}catch(e){}", null);
+                }
                 if (tab.isDesktopMode && DesktopViewportManager.isEligibleUrl(url)) {
                     DesktopViewportManager.applyDesktopViewport(view, true);
                 }
@@ -2093,13 +2246,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
                 flushContainerCookiesNow(tab.containerId);
                 if (mContainerManager != null && url != null
-                        && (url.startsWith("http://") || url.startsWith("https://"))
-                        && containerHasLiveCookiesForUrl(
-                            tab.containerId,
-                            url,
-                            VeilCookieManager.extractRegistrableHost(url)
-                        )) {
-                    mContainerManager.recordKnownSiteHost(tab.containerId, url);
+                        && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    String regHost = VeilCookieManager.extractRegistrableHost(url);
+                    if (containerHasLiveCookiesForUrl(tab.containerId, url, regHost)) {
+                        mContainerManager.recordKnownSiteHost(tab.containerId, url);
+                    } else if (!regHost.isEmpty()) {
+                        mContainerManager.removeKnownSiteHost(tab.containerId, regHost);
+                    }
                 }
 
                 if (mDarkMode) {
@@ -2284,6 +2437,50 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
                 return handleFileChooserRequest(view, filePathCallback, fileChooserParams);
+            }
+
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                if (request == null) return;
+                if (Build.VERSION.SDK_INT < 21) return;
+                mMainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleWebPermissionRequest(tab, request);
+                    }
+                });
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(final PermissionRequest request) {
+                if (request == null) return;
+                mMainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleWebPermissionRequestCanceled(request);
+                    }
+                });
+            }
+
+            @Override
+            public void onGeolocationPermissionsShowPrompt(final String origin, final GeolocationPermissions.Callback callback) {
+                if (callback == null) return;
+                mMainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleGeolocationPrompt(tab, origin, callback);
+                    }
+                });
+            }
+
+            @Override
+            public void onGeolocationPermissionsHidePrompt() {
+                mMainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleGeolocationPromptHide();
+                    }
+                });
             }
         });
 
@@ -2601,21 +2798,42 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private void installVeilDocumentStartScript(TabSession tab, boolean forceReinstall) {
         if (tab == null || tab.webView == null) return;
         VeilContainerEnv.Profile env = getProfileForTab(tab);
+        boolean gpcEnabled = mSitePrivacyManager != null && mSitePrivacyManager.isGpcEnabled();
         if (env == null || !env.isIsolated()) {
+            String key = tab.containerId + "|native|gpc=" + gpcEnabled;
+            if (!gpcEnabled) {
+                removeVeilScriptHandler(tab);
+                return;
+            }
+            if (!forceReinstall && tab.veilScriptHandler != null && key.equals(tab.lastAppliedVeilKey)) {
+                return;
+            }
             removeVeilScriptHandler(tab);
+            try {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    String gpcJs = "(function(){try{if(typeof Navigator!=='undefined'&&Navigator.prototype){Object.defineProperty(Navigator.prototype,'globalPrivacyControl',{get:function(){return true;},configurable:true,enumerable:true});}}catch(e){}})();";
+                    tab.veilScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                        tab.webView, gpcJs, Collections.singleton("*")
+                    );
+                }
+            } catch (Throwable t) {
+                tab.veilScriptHandler = null;
+            }
+            tab.lastAppliedVeilKey = key;
             return;
         }
         boolean effectiveDesktop = tab.isDesktopMode || env.desktop;
         String effectiveUa = VeilContainerEnv.buildEffectiveUa(mContext, env, effectiveDesktop, null);
         String key = tab.containerId + "|" + env.preset + "|" + env.timezone + "|" + env.locale + "|" + env.acceptLanguage
-            + "|" + env.device + "|" + effectiveDesktop + "|" + env.seed + "|" + env.webrtcMode + "|" + effectiveUa;
+            + "|" + env.device + "|" + effectiveDesktop + "|" + env.seed + "|" + env.webrtcMode + "|" + effectiveUa
+            + "|gpc=" + gpcEnabled;
         if (!forceReinstall && tab.veilScriptHandler != null && key.equals(tab.lastAppliedVeilKey)) {
             return;
         }
         removeVeilScriptHandler(tab);
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                String antiJs = VeilAntiDetectJs.build(mContext, env, effectiveDesktop, effectiveUa, "acid://");
+                String antiJs = VeilAntiDetectJs.build(mContext, env, effectiveDesktop, effectiveUa, "acid://", gpcEnabled);
                 if (antiJs != null && !antiJs.isEmpty()) {
                     tab.veilScriptHandler = WebViewCompat.addDocumentStartJavaScript(
                         tab.webView, antiJs, Collections.singleton("*")
@@ -2633,13 +2851,36 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         if (wv == null || url == null) return;
         if (url.startsWith("http://") || url.startsWith("https://")) {
             VeilContainerEnv.Profile env = getProfileForTab(tab);
-            Map<String, String> headers = VeilContainerEnv.extraHeaders(env);
+            boolean gpcEnabled = mSitePrivacyManager != null && mSitePrivacyManager.isGpcEnabled();
+            Map<String, String> headers = VeilContainerEnv.extraHeaders(env, gpcEnabled);
             if (headers != null && !headers.isEmpty()) {
                 wv.loadUrl(url, headers);
                 return;
             }
         }
         wv.loadUrl(url);
+    }
+
+    public void syncPrivacySettingsToTabs() {
+        boolean allowThirdParty = mSitePrivacyManager == null || !mSitePrivacyManager.isBlockThirdPartyCookies();
+        boolean blockAutoplay = mSitePrivacyManager != null && mSitePrivacyManager.isBlockAutoplayMedia();
+        for (TabSession t : mTabs) {
+            if (t == null || t.webView == null) continue;
+            try {
+                CookieManager cm = mContainerManager != null
+                    ? mContainerManager.getCookieManager(t.containerId)
+                    : CookieManager.getInstance();
+                if (cm != null && Build.VERSION.SDK_INT >= 21) {
+                    cm.setAcceptThirdPartyCookies(t.webView, allowThirdParty);
+                }
+            } catch (Throwable ignored) {}
+            try {
+                if (Build.VERSION.SDK_INT >= 17) {
+                    t.webView.getSettings().setMediaPlaybackRequiresUserGesture(blockAutoplay);
+                }
+            } catch (Throwable ignored) {}
+            installVeilDocumentStartScript(t, true);
+        }
     }
 
     public VeilContainerEnv.Profile getContainerEnv() {
@@ -2773,6 +3014,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             }
             if (mKeepAliveManager != null) {
                 mKeepAliveManager.deleteRulesForContainer(cid);
+            }
+            if (mSitePrivacyManager != null) {
+                mSitePrivacyManager.deleteRulesForContainer(cid);
+            }
+            if (mDataStore != null) {
+                mDataStore.clearHistoryForContainer(cid);
             }
         }
         if (mListener != null) {
@@ -3875,6 +4122,398 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         }
         return intent;
+    }
+
+    public void openHistoryUrl(String url, String containerId) {
+        if (url == null || url.trim().isEmpty()) return;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        if (mContainerManager != null && !mContainerManager.hasContainer(cid)) {
+            cid = VeilContainerManager.DEFAULT_CONTAINER_ID;
+        }
+        openBookmarkUrl(url, cid);
+    }
+
+    private void handleWebPermissionRequest(final TabSession tab, final PermissionRequest request) {
+        if (request == null || Build.VERSION.SDK_INT < 21) return;
+        String[] rawResources;
+        try {
+            rawResources = request.getResources();
+        } catch (Throwable t) {
+            safeDenyPermissionRequest(request);
+            return;
+        }
+        if (rawResources == null || rawResources.length == 0) {
+            safeDenyPermissionRequest(request);
+            return;
+        }
+
+        final List<String> permTypes = new ArrayList<String>(3);
+        final List<String> grantResourcesList = new ArrayList<String>(3);
+        for (int i = 0; i < rawResources.length; i++) {
+            String res = rawResources[i];
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                if (!permTypes.contains(VeilSitePrivacyManager.PERM_MICROPHONE)) {
+                    permTypes.add(VeilSitePrivacyManager.PERM_MICROPHONE);
+                }
+                grantResourcesList.add(res);
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                if (!permTypes.contains(VeilSitePrivacyManager.PERM_CAMERA)) {
+                    permTypes.add(VeilSitePrivacyManager.PERM_CAMERA);
+                }
+                grantResourcesList.add(res);
+            } else if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID.equals(res)) {
+                if (!permTypes.contains(VeilSitePrivacyManager.PERM_PROTECTED_MEDIA)) {
+                    permTypes.add(VeilSitePrivacyManager.PERM_PROTECTED_MEDIA);
+                }
+                grantResourcesList.add(res);
+            }
+        }
+        if (permTypes.isEmpty() || grantResourcesList.isEmpty()) {
+            safeDenyPermissionRequest(request);
+            return;
+        }
+        final String[] grantResources = grantResourcesList.toArray(new String[grantResourcesList.size()]);
+
+        String rawOrigin = request.getOrigin() != null ? request.getOrigin().toString() : "";
+        String normOrigin = VeilSitePrivacyManager.normalizeOrigin(rawOrigin);
+        if (normOrigin.isEmpty() && tab != null) {
+            normOrigin = VeilSitePrivacyManager.normalizeOrigin(tab.url);
+        }
+        final String origin = normOrigin;
+        final String cid = tab != null ? tab.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+
+        if (getControlMode() == AgentOverlayView.MODE_AGENT
+            && (permTypes.contains(VeilSitePrivacyManager.PERM_MICROPHONE)
+                || permTypes.contains(VeilSitePrivacyManager.PERM_CAMERA))) {
+            safeDenyPermissionRequest(request);
+            return;
+        }
+
+        boolean anyDeny = false;
+        boolean allAllow = true;
+        if (mSitePrivacyManager != null && !origin.isEmpty()) {
+            for (int i = 0; i < permTypes.size(); i++) {
+                String pol = mSitePrivacyManager.resolveEffectivePolicy(cid, origin, permTypes.get(i));
+                if (VeilSitePrivacyManager.POLICY_DENY.equals(pol)) {
+                    anyDeny = true;
+                    break;
+                }
+                if (!VeilSitePrivacyManager.POLICY_ALLOW.equals(pol)) {
+                    allAllow = false;
+                }
+            }
+        } else {
+            allAllow = false;
+        }
+
+        if (anyDeny) {
+            safeDenyPermissionRequest(request);
+            return;
+        }
+
+        final PendingPermissionState state = new PendingPermissionState();
+        mPendingWebPermissions.put(request, state);
+
+        if (allAllow) {
+            ensureRuntimePermissionsForTypes(permTypes, state, new RuntimePermissionCallback() {
+                @Override
+                public void onResult(boolean granted) {
+                    mPendingWebPermissions.remove(request);
+                    if (state.canceled) return;
+                    if (granted) {
+                        safeGrantPermissionRequest(request, grantResources);
+                    } else {
+                        safeDenyPermissionRequest(request);
+                    }
+                }
+            });
+            return;
+        }
+
+        if (mListener == null) {
+            mPendingWebPermissions.remove(request);
+            safeDenyPermissionRequest(request);
+            return;
+        }
+
+        SitePermissionPrompt prompt = new SitePermissionPrompt(
+            state.requestId,
+            origin.isEmpty() ? (tab != null ? tab.url : "") : origin,
+            cid,
+            Collections.unmodifiableList(permTypes),
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (state.canceled) {
+                        mPendingWebPermissions.remove(request);
+                        return;
+                    }
+                    ensureRuntimePermissionsForTypes(permTypes, state, new RuntimePermissionCallback() {
+                        @Override
+                        public void onResult(boolean granted) {
+                            mPendingWebPermissions.remove(request);
+                            if (state.canceled) return;
+                            if (granted) {
+                                safeGrantPermissionRequest(request, grantResources);
+                            } else {
+                                safeDenyPermissionRequest(request);
+                            }
+                        }
+                    });
+                }
+            },
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (state.canceled) {
+                        mPendingWebPermissions.remove(request);
+                        return;
+                    }
+                    if (mSitePrivacyManager != null && !origin.isEmpty()) {
+                        for (int i = 0; i < permTypes.size(); i++) {
+                            mSitePrivacyManager.setSitePermission(
+                                cid, origin, permTypes.get(i), VeilSitePrivacyManager.POLICY_ALLOW
+                            );
+                        }
+                    }
+                    ensureRuntimePermissionsForTypes(permTypes, state, new RuntimePermissionCallback() {
+                        @Override
+                        public void onResult(boolean granted) {
+                            mPendingWebPermissions.remove(request);
+                            if (state.canceled) return;
+                            if (granted) {
+                                safeGrantPermissionRequest(request, grantResources);
+                            } else {
+                                safeDenyPermissionRequest(request);
+                            }
+                        }
+                    });
+                }
+            },
+            new Runnable() {
+                @Override
+                public void run() {
+                    mPendingWebPermissions.remove(request);
+                    if (state.canceled) return;
+                    if (mSitePrivacyManager != null && !origin.isEmpty()) {
+                        for (int i = 0; i < permTypes.size(); i++) {
+                            mSitePrivacyManager.setSitePermission(
+                                cid, origin, permTypes.get(i), VeilSitePrivacyManager.POLICY_DENY
+                            );
+                        }
+                    }
+                    safeDenyPermissionRequest(request);
+                }
+            }
+        );
+        mListener.onSitePermissionPromptRequested(prompt);
+    }
+
+    private void handleWebPermissionRequestCanceled(PermissionRequest request) {
+        if (request == null) return;
+        PendingPermissionState state = mPendingWebPermissions.remove(request);
+        if (state != null) {
+            state.canceled = true;
+            if (mListener != null) {
+                mListener.onSitePermissionPromptCanceled(state.requestId);
+            }
+        }
+    }
+
+    private void handleGeolocationPrompt(
+        final TabSession tab,
+        final String rawOrigin,
+        final GeolocationPermissions.Callback callback
+    ) {
+        if (callback == null) return;
+        String normOrigin = VeilSitePrivacyManager.normalizeOrigin(rawOrigin);
+        if (normOrigin.isEmpty() && tab != null) {
+            normOrigin = VeilSitePrivacyManager.normalizeOrigin(tab.url);
+        }
+        final String origin = normOrigin;
+        final String cid = tab != null ? tab.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+
+        if (getControlMode() == AgentOverlayView.MODE_AGENT) {
+            safeInvokeGeo(callback, rawOrigin, false);
+            return;
+        }
+
+        String policy = (mSitePrivacyManager != null && !origin.isEmpty())
+            ? mSitePrivacyManager.resolveEffectivePolicy(cid, origin, VeilSitePrivacyManager.PERM_GEOLOCATION)
+            : VeilSitePrivacyManager.POLICY_ASK;
+
+        if (VeilSitePrivacyManager.POLICY_DENY.equals(policy)) {
+            safeInvokeGeo(callback, rawOrigin, false);
+            return;
+        }
+
+        final List<String> geoTypes = Collections.singletonList(VeilSitePrivacyManager.PERM_GEOLOCATION);
+        if (VeilSitePrivacyManager.POLICY_ALLOW.equals(policy)) {
+            ensureRuntimePermissionsForTypes(geoTypes, null, new RuntimePermissionCallback() {
+                @Override
+                public void onResult(boolean granted) {
+                    safeInvokeGeo(callback, rawOrigin, granted);
+                }
+            });
+            return;
+        }
+
+        if (mListener == null) {
+            safeInvokeGeo(callback, rawOrigin, false);
+            return;
+        }
+
+        if (mActiveGeoPromptState != null) {
+            mActiveGeoPromptState.canceled = true;
+            mListener.onSitePermissionPromptCanceled(mActiveGeoPromptState.requestId);
+        }
+        final PendingPermissionState state = new PendingPermissionState();
+        mActiveGeoPromptState = state;
+
+        SitePermissionPrompt prompt = new SitePermissionPrompt(
+            state.requestId,
+            origin.isEmpty() ? (rawOrigin != null ? rawOrigin : "") : origin,
+            cid,
+            geoTypes,
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (mActiveGeoPromptState == state) mActiveGeoPromptState = null;
+                    if (state.canceled) return;
+                    ensureRuntimePermissionsForTypes(geoTypes, state, new RuntimePermissionCallback() {
+                        @Override
+                        public void onResult(boolean granted) {
+                            if (!state.canceled) {
+                                safeInvokeGeo(callback, rawOrigin, granted);
+                            }
+                        }
+                    });
+                }
+            },
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (mActiveGeoPromptState == state) mActiveGeoPromptState = null;
+                    if (state.canceled) return;
+                    if (mSitePrivacyManager != null && !origin.isEmpty()) {
+                        mSitePrivacyManager.setSitePermission(
+                            cid, origin, VeilSitePrivacyManager.PERM_GEOLOCATION, VeilSitePrivacyManager.POLICY_ALLOW
+                        );
+                    }
+                    ensureRuntimePermissionsForTypes(geoTypes, state, new RuntimePermissionCallback() {
+                        @Override
+                        public void onResult(boolean granted) {
+                            if (!state.canceled) {
+                                safeInvokeGeo(callback, rawOrigin, granted);
+                            }
+                        }
+                    });
+                }
+            },
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (mActiveGeoPromptState == state) mActiveGeoPromptState = null;
+                    if (state.canceled) return;
+                    if (mSitePrivacyManager != null && !origin.isEmpty()) {
+                        mSitePrivacyManager.setSitePermission(
+                            cid, origin, VeilSitePrivacyManager.PERM_GEOLOCATION, VeilSitePrivacyManager.POLICY_DENY
+                        );
+                    }
+                    safeInvokeGeo(callback, rawOrigin, false);
+                }
+            }
+        );
+        mListener.onSitePermissionPromptRequested(prompt);
+    }
+
+    private void handleGeolocationPromptHide() {
+        if (mActiveGeoPromptState != null) {
+            mActiveGeoPromptState.canceled = true;
+            String id = mActiveGeoPromptState.requestId;
+            mActiveGeoPromptState = null;
+            if (mListener != null) {
+                mListener.onSitePermissionPromptCanceled(id);
+            }
+        }
+    }
+
+    private void ensureRuntimePermissionsForTypes(
+        List<String> permTypes,
+        final PendingPermissionState state,
+        final RuntimePermissionCallback callback
+    ) {
+        if (callback == null) return;
+        if (permTypes == null || permTypes.isEmpty() || Build.VERSION.SDK_INT < 23 || mContext == null) {
+            callback.onResult(true);
+            return;
+        }
+        Set<String> needed = new LinkedHashSet<String>();
+        for (int i = 0; i < permTypes.size(); i++) {
+            String pt = permTypes.get(i);
+            if (VeilSitePrivacyManager.PERM_MICROPHONE.equals(pt)) {
+                if (mContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(android.Manifest.permission.RECORD_AUDIO);
+                }
+            } else if (VeilSitePrivacyManager.PERM_CAMERA.equals(pt)) {
+                if (mContext.checkSelfPermission(android.Manifest.permission.CAMERA)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(android.Manifest.permission.CAMERA);
+                }
+            } else if (VeilSitePrivacyManager.PERM_GEOLOCATION.equals(pt)) {
+                boolean hasFine = mContext.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+                boolean hasCoarse = mContext.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+                if (!hasFine && !hasCoarse) {
+                    needed.add(android.Manifest.permission.ACCESS_FINE_LOCATION);
+                    needed.add(android.Manifest.permission.ACCESS_COARSE_LOCATION);
+                }
+            }
+        }
+        if (needed.isEmpty()) {
+            callback.onResult(true);
+            return;
+        }
+        if (mListener == null) {
+            callback.onResult(false);
+            return;
+        }
+        mListener.onRuntimePermissionsRequested(
+            needed.toArray(new String[needed.size()]),
+            new RuntimePermissionCallback() {
+                @Override
+                public void onResult(boolean granted) {
+                    if (state != null && state.canceled) {
+                        callback.onResult(false);
+                        return;
+                    }
+                    callback.onResult(granted);
+                }
+            }
+        );
+    }
+
+    private static void safeGrantPermissionRequest(PermissionRequest request, String[] resources) {
+        if (request == null || Build.VERSION.SDK_INT < 21) return;
+        try {
+            request.grant(resources);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void safeDenyPermissionRequest(PermissionRequest request) {
+        if (request == null || Build.VERSION.SDK_INT < 21) return;
+        try {
+            request.deny();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void safeInvokeGeo(GeolocationPermissions.Callback cb, String origin, boolean allow) {
+        if (cb == null) return;
+        try {
+            cb.invoke(origin, allow, false);
+        } catch (Throwable ignored) {}
     }
 
     public void destroy() {

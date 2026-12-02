@@ -113,6 +113,16 @@
     <string name="account_strip_show">显示底部容器条</string>
     <string name="account_strip_collapsed_toast">已收起底部容器条，长按地址栏容器角标或标签键可随时展开</string>
 
+    <!-- Veil Phase 3A.5: Privacy, Permissions & Container History -->
+    <string name="menu_privacy_center">隐私与权限</string>
+    <string name="privacy_center_title">隐私与权限中心</string>
+    <string name="privacy_tab_site">当前网站</string>
+    <string name="privacy_tab_switches">权限与开关</string>
+    <string name="privacy_tab_data">网站数据</string>
+    <string name="clear_capsule_site_data_remove">清除本网站数据并移出</string>
+    <string name="clear_capsule_site_data">清除本网站数据</string>
+    <string name="clear_current_container_history">清空当前容器历史</string>
+
     <!-- Common Dialog Actions -->
     <string name="action_confirm">确定</string>
     <string name="action_cancel">取消</string>

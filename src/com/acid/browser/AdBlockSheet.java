@@ -29,6 +29,7 @@ public class AdBlockSheet extends AcidBottomSheetView {
 
     private final AdBlockManager mManager;
     private final OnAdBlockStateChangeListener mStateListener;
+    private Runnable mOpenPrivacyCenterListener = null;
 
     private String mDraftSubUrl = null;
     private String mDraftCustomRules = null;
@@ -42,6 +43,10 @@ public class AdBlockSheet extends AcidBottomSheetView {
         mManager = manager;
         mStateListener = listener;
         setRootPage(buildAdBlockPage());
+    }
+
+    public void setOnOpenPrivacyCenterListener(Runnable listener) {
+        mOpenPrivacyCenterListener = listener;
     }
 
     @Override
@@ -155,6 +160,31 @@ public class AdBlockSheet extends AcidBottomSheetView {
                 addStatPill(pillRow, "自定义规则", mManager.getCustomRulesCount() + " 条");
                 statusCard.addView(pillRow);
                 container.addView(statusCard);
+
+                if (mOpenPrivacyCenterListener != null) {
+                    container.addView(AcidWidgets.groupCard(
+                        ctx,
+                        mIsDarkMode,
+                        AcidWidgets.navRow(
+                            ctx,
+                            mIsDarkMode,
+                            AcidIcons.ICON_PRIVACY,
+                            accentColor,
+                            "站点权限与隐私中心",
+                            "麦克风 · 摄像头 · 定位 · Cookie 数据",
+                            "",
+                            true,
+                            new OnClickListener() {
+                                @Override
+                                public void onClick(View v) {
+                                    if (mOpenPrivacyCenterListener != null) {
+                                        mOpenPrivacyCenterListener.run();
+                                    }
+                                }
+                            }
+                        )
+                    ));
+                }
 
                 // 1b. 3-Level External App Launch Interception Section (阻止调用第三方 APP)
                 container.addView(AcidWidgets.sectionHeader(ctx, mIsDarkMode, "阻止调用第三方 APP"));

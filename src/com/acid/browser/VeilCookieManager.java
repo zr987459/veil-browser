@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Build;
 import android.util.Log;
 import android.webkit.CookieManager;
+import android.webkit.WebStorage;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -50,6 +51,24 @@ public final class VeilCookieManager {
         "co.nz", "net.nz", "org.nz",
         "com.tr", "co.za", "com.ar", "com.my", "com.ph", "co.id", "co.th", "com.vn"
     ));
+
+    /**
+     * Known anonymous/CDN/analytics/consent/UI-preference/CSRF noise cookies that do not
+     * indicate an authenticated or stateful user account session.
+     */
+    private static final Set<String> ANONYMOUS_NOISE_COOKIE_EXACT = new HashSet<String>(Arrays.asList(
+        "__cf_bm", "cf_clearance", "_cfuvid", "__cflb",
+        "_ga", "_gid", "_fbp", "_fbc", "__gads", "__gpi",
+        "awsalbcors",
+        "theme", "color-theme", "lang", "language", "locale", "next_locale", "i18next",
+        "optanonconsent", "optanonalertboxclosed",
+        "__host-next-auth.csrf-token", "csrftoken", "_csrf", "xsrf-token"
+    ));
+
+    private static final String[] ANONYMOUS_NOISE_COOKIE_PREFIXES = new String[]{
+        "_ga_", "_gat", "awsalb", "cookieconsent", "__utm",
+        "hm_lvt_", "hm_lpvt_", "_ym_", "_hj", "intercom-device-id", "ph_"
+    };
 
     public static final class CookieEntry {
         public final String name;
@@ -435,6 +454,177 @@ public final class VeilCookieManager {
         String raw = readCookieHeaderFromContainer(containerId, url);
         if (raw == null || raw.isEmpty()) return Collections.emptyList();
         return parseCookieHeader(raw);
+    }
+
+    /**
+     * Returns {@code true} if {@code name} matches a known anonymous/CDN/analytics/UI-preference
+     * or CSRF token cookie that should not cause an unrelated container to appear as logged-in.
+     */
+    public static boolean isAnonymousNoiseCookieName(String name) {
+        if (name == null) return true;
+        String low = name.trim().toLowerCase(Locale.ROOT);
+        if (low.isEmpty()) return true;
+        if (ANONYMOUS_NOISE_COOKIE_EXACT.contains(low)) {
+            return true;
+        }
+        for (int i = 0; i < ANONYMOUS_NOISE_COOKIE_PREFIXES.length; i++) {
+            if (low.startsWith(ANONYMOUS_NOISE_COOKIE_PREFIXES[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Semantic session cookie check: parses {@code rawCookieHeader} and returns {@code true}
+     * only if at least 1 non-anonymous/session/business cookie exists.
+     */
+    public static boolean hasMeaningfulSessionCookie(String rawCookieHeader) {
+        List<CookieEntry> entries = parseCookieHeader(rawCookieHeader);
+        if (entries.isEmpty()) return false;
+        for (int i = 0; i < entries.size(); i++) {
+            CookieEntry entry = entries.get(i);
+            if (entry != null && !entry.name.isEmpty() && !isAnonymousNoiseCookieName(entry.name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Reads deduplicated cookie entries across the page URL and registrable host roots
+     * inside {@code containerId}.
+     */
+    public static List<CookieEntry> readEntriesForUrlAndHost(
+        String containerId,
+        String url,
+        String registrableHost
+    ) {
+        Map<String, CookieEntry> combined = new LinkedHashMap<String, CookieEntry>();
+        String rawHost = extractRawHost(url);
+        String regHost = (registrableHost != null && !registrableHost.trim().isEmpty())
+            ? registrableHost.trim().toLowerCase(Locale.ROOT)
+            : extractRegistrableHost(url);
+        List<String> probeUrls = new ArrayList<String>(5);
+        if (url != null && !url.trim().isEmpty()) probeUrls.add(url.trim());
+        if (!rawHost.isEmpty()) {
+            probeUrls.add("https://" + rawHost + "/");
+            probeUrls.add("http://" + rawHost + "/");
+        }
+        if (!regHost.isEmpty() && !regHost.equals(rawHost)) {
+            probeUrls.add("https://" + regHost + "/");
+            probeUrls.add("http://" + regHost + "/");
+        }
+        for (int i = 0; i < probeUrls.size(); i++) {
+            List<CookieEntry> list = readEntriesFromContainer(containerId, probeUrls.get(i));
+            if (list != null) {
+                for (int j = 0; j < list.size(); j++) {
+                    CookieEntry e = list.get(j);
+                    if (e != null && !e.name.isEmpty() && !combined.containsKey(e.name)) {
+                        combined.put(e.name, e);
+                    }
+                }
+            }
+        }
+        return new ArrayList<CookieEntry>(combined.values());
+    }
+
+    /**
+     * Expires and flushes all cookies for {@code containerId} on {@code url}, {@code rawHost},
+     * and {@code registrableHost} (covering both host-only and domain-wide cookies).
+     */
+    public static int clearSiteCookies(String containerId, String url, String registrableHost) {
+        CookieManager cm = VeilContainerManager.getCookieManagerForContainer(containerId);
+        if (cm == null) return 0;
+
+        String rawHost = extractRawHost(url);
+        String regHost = (registrableHost != null && !registrableHost.trim().isEmpty())
+            ? registrableHost.trim().toLowerCase(Locale.ROOT)
+            : extractRegistrableHost(url);
+
+        Set<String> targetUrls = new java.util.LinkedHashSet<String>();
+        if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+            targetUrls.add(url);
+        }
+        if (!rawHost.isEmpty()) {
+            targetUrls.add("https://" + rawHost + "/");
+            targetUrls.add("http://" + rawHost + "/");
+        }
+        if (!regHost.isEmpty()) {
+            targetUrls.add("https://" + regHost + "/");
+            targetUrls.add("http://" + regHost + "/");
+        }
+        if (targetUrls.isEmpty()) return 0;
+
+        Set<String> cookieNames = new java.util.LinkedHashSet<String>();
+        for (String target : targetUrls) {
+            try {
+                String header = cm.getCookie(target);
+                List<CookieEntry> entries = parseCookieHeader(header);
+                for (CookieEntry e : entries) {
+                    if (e != null && !e.name.isEmpty()) {
+                        cookieNames.add(e.name);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (cookieNames.isEmpty()) {
+            flushQuietly(cm);
+            return 0;
+        }
+
+        Set<String> domainCandidates = new java.util.LinkedHashSet<String>();
+        domainCandidates.add("");
+        if (!rawHost.isEmpty()) {
+            domainCandidates.add(rawHost);
+            domainCandidates.add("." + rawHost);
+        }
+        if (!regHost.isEmpty()) {
+            domainCandidates.add(regHost);
+            domainCandidates.add("." + regHost);
+        }
+
+        for (String name : cookieNames) {
+            for (String target : targetUrls) {
+                for (String dom : domainCandidates) {
+                    String domAttr = dom.isEmpty() ? "" : ("; Domain=" + dom);
+                    try {
+                        cm.setCookie(target, name + "=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/" + domAttr);
+                        cm.setCookie(target, name + "=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; Secure" + domAttr);
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+        flushQuietly(cm);
+        return cookieNames.size();
+    }
+
+    /**
+     * Clears WebStorage (localStorage / IndexedDB) for {@code originUrl} / host in {@code containerId}.
+     */
+    public static void clearSiteWebStorage(String containerId, String originUrl, String registrableHost) {
+        WebStorage ws = VeilContainerManager.getWebStorageForContainer(containerId);
+        if (ws == null) return;
+        String rawHost = extractRawHost(originUrl);
+        String regHost = (registrableHost != null && !registrableHost.trim().isEmpty())
+            ? registrableHost.trim().toLowerCase(Locale.ROOT)
+            : extractRegistrableHost(originUrl);
+        Set<String> origins = new java.util.LinkedHashSet<String>();
+        String normOrigin = VeilSitePrivacyManager.normalizeOrigin(originUrl);
+        if (!normOrigin.isEmpty()) origins.add(normOrigin);
+        if (!rawHost.isEmpty()) {
+            origins.add("https://" + rawHost);
+            origins.add("http://" + rawHost);
+        }
+        if (!regHost.isEmpty()) {
+            origins.add("https://" + regHost);
+            origins.add("http://" + regHost);
+        }
+        for (String origin : origins) {
+            try {
+                ws.deleteOrigin(origin);
+            } catch (Throwable ignored) {}
+        }
     }
 
     public static ImportResult importCookiesToContainer(

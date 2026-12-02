@@ -159,11 +159,26 @@ public class HistoryRepository {
         return removeHistoryByUrls(Collections.singleton(url)) > 0;
     }
 
+    public boolean removeHistoryItemForContainer(String url, String containerId) {
+        if (TextUtils.isEmpty(url)) return false;
+        return removeHistoryByUrlsForContainer(Collections.singleton(url), containerId) > 0;
+    }
+
     /**
      * Removes all history entries whose URL appears in {@code urls} in one atomic rewrite.
      */
     public int removeHistoryByUrls(Set<String> urls) {
+        return removeHistoryByUrlsForContainer(urls, null);
+    }
+
+    /**
+     * Removes history entries whose URL appears in {@code urls}. When {@code containerId} is
+     * non-null/non-{@code "*"}, removal is scoped strictly to that container.
+     */
+    public int removeHistoryByUrlsForContainer(Set<String> urls, String containerId) {
         if (urls == null || urls.isEmpty()) return 0;
+        boolean filterByContainer = containerId != null && !containerId.trim().isEmpty() && !"*".equals(containerId.trim());
+        String targetCid = filterByContainer ? VeilContainerManager.normalizeContainerId(containerId) : null;
         int removed = 0;
         final JSONArray snapshot;
         final long rev;
@@ -178,18 +193,88 @@ public class HistoryRepository {
                 for (int i = 0; i < arr.length(); i++) {
                     BrowserDataStore.EntryItem item = decodeHistoryEntry(arr.optJSONObject(i), i);
                     if (item == null) continue;
-                    if (urls.contains(item.url)) {
+                    String itemCid = VeilContainerManager.normalizeContainerId(item.containerId);
+                    boolean matchContainer = !filterByContainer || targetCid.equals(itemCid);
+                    if (matchContainer && urls.contains(item.url)) {
                         removed++;
                         continue;
                     }
-                    JSONObject o = new JSONObject();
-                    o.put("title", item.title);
-                    o.put("url", item.url);
-                    o.put("time", item.time);
-                    next.put(o);
+                    next.put(encodeHistoryEntry(item));
                 }
             } catch (Exception e) {
                 Log.w(TAG, "Failed to remove history entries: " + e.getMessage(), e);
+                return 0;
+            }
+            if (removed == 0) return 0;
+
+            rev = mHistoryRevision.incrementAndGet();
+            prefs
+                .edit()
+                .putString(PREF_HISTORY, next.toString())
+                .putBoolean(PREF_HISTORY_PENDING_SYNC, true)
+                .apply();
+            snapshot = next;
+        }
+
+        dispatchJsonSave(snapshot, rev);
+        dispatchCallback(new Runnable() {
+            @Override
+            public void run() {
+                if (mHistoryChangedListener != null) {
+                    mHistoryChangedListener.onHistoryChanged();
+                }
+            }
+        });
+        return removed;
+    }
+
+    public List<BrowserDataStore.EntryItem> getHistoryForContainer(String containerId) {
+        List<BrowserDataStore.EntryItem> all = loadHistory();
+        if (containerId == null || containerId.trim().isEmpty() || "*".equals(containerId.trim())) {
+            return all;
+        }
+        String target = VeilContainerManager.normalizeContainerId(containerId);
+        List<BrowserDataStore.EntryItem> filtered = new ArrayList<BrowserDataStore.EntryItem>();
+        for (int i = 0; i < all.size(); i++) {
+            BrowserDataStore.EntryItem item = all.get(i);
+            if (item == null) continue;
+            if (target.equals(VeilContainerManager.normalizeContainerId(item.containerId))) {
+                filtered.add(item);
+            }
+        }
+        return filtered;
+    }
+
+    public int clearHistoryForContainer(String containerId) {
+        if (containerId == null || containerId.trim().isEmpty() || "*".equals(containerId.trim())) {
+            int count = loadHistory().size();
+            clearHistory();
+            return count;
+        }
+        String target = VeilContainerManager.normalizeContainerId(containerId);
+        int removed = 0;
+        final JSONArray snapshot;
+        final long rev;
+
+        synchronized (this) {
+            SharedPreferences prefs = prefs();
+            String raw = prefs.getString(PREF_HISTORY, null);
+            if (raw == null) return 0;
+            JSONArray next = new JSONArray();
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    BrowserDataStore.EntryItem item = decodeHistoryEntry(arr.optJSONObject(i), i);
+                    if (item == null) continue;
+                    String itemCid = VeilContainerManager.normalizeContainerId(item.containerId);
+                    if (target.equals(itemCid)) {
+                        removed++;
+                        continue;
+                    }
+                    next.put(encodeHistoryEntry(item));
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to clear history for container " + target, e);
                 return 0;
             }
             if (removed == 0) return 0;
@@ -233,11 +318,7 @@ public class HistoryRepository {
             for (BrowserDataStore.EntryItem item : list) {
                 if (item == null) continue;
                 try {
-                    JSONObject o = new JSONObject();
-                    o.put("title", item.title);
-                    o.put("url", item.url);
-                    o.put("time", item.time);
-                    arr.put(o);
+                    arr.put(encodeHistoryEntry(item));
                 } catch (Exception ignored) {}
             }
         }
@@ -310,11 +391,7 @@ public class HistoryRepository {
 
                 JSONArray next = new JSONArray();
                 for (BrowserDataStore.EntryItem item : list) {
-                    JSONObject o = new JSONObject();
-                    o.put("title", item.title);
-                    o.put("url", item.url);
-                    o.put("time", item.time);
-                    next.put(o);
+                    next.put(encodeHistoryEntry(item));
                 }
                 synchronized (this) {
                     mHistoryRevision.incrementAndGet();
@@ -342,13 +419,26 @@ public class HistoryRepository {
         return true;
     }
 
+    public void addHistory(String title, String url) {
+        addHistory(title, url, VeilContainerManager.DEFAULT_CONTAINER_ID);
+    }
+
+    public void addHistory(String title, String url, String containerId) {
+        recordHistory(url, title, false, containerId);
+    }
+
     public void recordHistory(String url, String title, boolean incognitoMode) {
+        recordHistory(url, title, incognitoMode, VeilContainerManager.DEFAULT_CONTAINER_ID);
+    }
+
+    public void recordHistory(String url, String title, boolean incognitoMode, String containerId) {
         if (incognitoMode) return;
         if (url == null || url.isEmpty() || url.equals(BrowserController.HOME_URL)
             || url.contains("/acid_workspace/homepage/index.html")
             || "acid://home".equalsIgnoreCase(url) || "about:home".equalsIgnoreCase(url)) {
             return;
         }
+        String normCid = VeilContainerManager.normalizeContainerId(containerId);
         final JSONArray snapshot;
         final long rev;
         synchronized (this) {
@@ -360,13 +450,15 @@ public class HistoryRepository {
                 cur.put("title", TextUtils.isEmpty(title) ? url : title);
                 cur.put("url", url);
                 cur.put("time", System.currentTimeMillis());
+                cur.put("containerId", normCid);
                 next.put(cur);
             } catch (Exception e) {
                 Log.w(TAG, "Failed to encode history entry: " + url, e);
                 return;
             }
 
-            // Bounded retention policy up to MAX_HISTORY_RETENTION_ENTRIES, skipping corrupt items and deduplicating
+            // Bounded retention policy up to MAX_HISTORY_RETENTION_ENTRIES, skipping corrupt items
+            // and deduplicating per (url, containerId) so distinct containers keep independent history.
             try {
                 JSONArray arr = new JSONArray(raw);
                 for (int i = 0; i < arr.length() && next.length() < MAX_HISTORY_RETENTION_ENTRIES; i++) {
@@ -375,7 +467,14 @@ public class HistoryRepository {
                         Log.w(TAG, "history[" + i + "] is not a JSON object; dropped on rewrite");
                         continue;
                     }
-                    if (!url.equals(o.optString("url", ""))) {
+                    String existingUrl = o.optString("url", "");
+                    String existingCid = VeilContainerManager.normalizeContainerId(
+                        o.optString("containerId", VeilContainerManager.DEFAULT_CONTAINER_ID)
+                    );
+                    if (!url.equals(existingUrl) || !normCid.equals(existingCid)) {
+                        if (!o.has("containerId") || o.optString("containerId", "").trim().isEmpty()) {
+                            o.put("containerId", existingCid);
+                        }
                         next.put(o);
                     }
                 }
@@ -404,6 +503,15 @@ public class HistoryRepository {
         });
     }
 
+    private static JSONObject encodeHistoryEntry(BrowserDataStore.EntryItem item) throws org.json.JSONException {
+        JSONObject o = new JSONObject();
+        o.put("title", item.title);
+        o.put("url", item.url);
+        o.put("time", item.time);
+        o.put("containerId", VeilContainerManager.normalizeContainerId(item.containerId));
+        return o;
+    }
+
     private static BrowserDataStore.EntryItem decodeHistoryEntry(JSONObject o, int index) {
         if (o == null) {
             Log.w(TAG, "history[" + index + "] is not a JSON object; skipped");
@@ -415,6 +523,9 @@ public class HistoryRepository {
             return null;
         }
         long time = o.optLong("time", 0);
-        return new BrowserDataStore.EntryItem(o.optString("title", url), url, time);
+        String cid = VeilContainerManager.normalizeContainerId(
+            o.optString("containerId", VeilContainerManager.DEFAULT_CONTAINER_ID)
+        );
+        return new BrowserDataStore.EntryItem(o.optString("title", url), url, time, "", cid);
     }
 }

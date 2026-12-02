@@ -1061,17 +1061,33 @@ public class BrowserDataStore {
         return mHistoryRepo.loadHistory();
     }
 
+    public List<EntryItem> getHistoryForContainer(String containerId) {
+        return mHistoryRepo.getHistoryForContainer(containerId);
+    }
+
     public void clearHistory() {
         mHistoryRepo.clearHistory();
         clearTabSession();
+    }
+
+    public int clearHistoryForContainer(String containerId) {
+        return mHistoryRepo.clearHistoryForContainer(containerId);
     }
 
     public boolean removeHistoryItem(String url) {
         return mHistoryRepo.removeHistoryItem(url);
     }
 
+    public boolean removeHistoryItemForContainer(String url, String containerId) {
+        return mHistoryRepo.removeHistoryItemForContainer(url, containerId);
+    }
+
     public int removeHistoryItems(Set<String> urls) {
         return mHistoryRepo.removeHistoryByUrls(urls);
+    }
+
+    public int removeHistoryItemsForContainer(Set<String> urls, String containerId) {
+        return mHistoryRepo.removeHistoryByUrlsForContainer(urls, containerId);
     }
 
     public boolean saveHistoryToJsonFile() {
@@ -1090,8 +1106,20 @@ public class BrowserDataStore {
         return mHistoryRepo.reloadHistoryFromJsonFile(forceOverwritePending);
     }
 
+    public void addHistory(String title, String url) {
+        mHistoryRepo.addHistory(title, url);
+    }
+
+    public void addHistory(String title, String url, String containerId) {
+        mHistoryRepo.addHistory(title, url, containerId);
+    }
+
     public void recordHistory(String url, String title, boolean incognitoMode) {
         mHistoryRepo.recordHistory(url, title, incognitoMode);
+    }
+
+    public void recordHistory(String url, String title, boolean incognitoMode, String containerId) {
+        mHistoryRepo.recordHistory(url, title, incognitoMode, containerId);
     }
 
     public List<DownloadItem> loadDownloads() {
