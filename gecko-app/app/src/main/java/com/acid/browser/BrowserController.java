@@ -1239,8 +1239,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     screenY,
                     linkUrl,
                     imageUrl,
-                    mDarkMode,
-                    tab.containerId
+                    tab.containerId,
+                    mDarkMode
                 );
             }
 

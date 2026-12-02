@@ -643,7 +643,7 @@ public class VeilExtensionsHubSheet extends AcidBottomSheetView {
                 if (mListener != null) mListener.onOpenUrl("https://scriptcat.org/");
             }
         }));
-        stores.add(new ToolItem(AcidIcons.ICON_UPLOAD, en ? "Import .xpi" : "导入 .xpi", 0xFF0EA5E9, new OnClickListener() {
+        stores.add(new ToolItem(AcidIcons.ICON_FILE_APK, en ? "Import .xpi" : "导入 .xpi", 0xFF0EA5E9, new OnClickListener() {
             @Override public void onClick(View v) {
                 if (mListener != null) mListener.onRequestImportLocalExtension();
             }
