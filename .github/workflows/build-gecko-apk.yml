@@ -41,13 +41,13 @@ jobs:
         with:
           gradle-version: 9.8.1
 
-      - name: Ensure Android SDK platform 37.0
+      - name: Ensure Android SDK platform 37.2
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          if [ ! -f "$SDK_ROOT/platforms/android-37.0/android.jar" ] && [ ! -f "$SDK_ROOT/platforms/android-37/android.jar" ]; then
+          if [ ! -f "$SDK_ROOT/platforms/android-37.2/android.jar" ]; then
             SDKMANAGER="$(command -v sdkmanager || echo "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager")"
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" "platforms;android-37.0"
+            "$SDKMANAGER" "platforms;android-37.2"
           fi
 
       - name: Prepare signing keystore (release secret or debug fallback)
