@@ -8281,10 +8281,8 @@ public final class TestRunner {
                 + "  \"action\": {\"default_popup\": \"popup.html\"},\n"
                 + "  \"content_scripts\": [{\"matches\": [\"<all_urls>\"], \"js\": [\"content.js\"]}]\n"
                 + "}";
-            java.util.Map<String, String> extraFiles = new java.util.HashMap<String, String>();
-            extraFiles.put("_locales/en/messages.json", "{\"appName\":{\"message\":\"Test MV3 Ext\"},\"hello\":{\"message\":\"Hi $1\"}}");
-            extraFiles.put("popup.html", "<!doctype html><html><body>Popup</body></html>");
-            byte[] zipBytes = buildTestExtensionZipBytes(mv3Manifest, null, extraFiles, false);
+            String enMsgs = "{\"appName\":{\"message\":\"Test MV3 Ext\"},\"hello\":{\"message\":\"Hi $1\"}}";
+            byte[] zipBytes = buildTestExtensionZipBytes(mv3Manifest, null, enMsgs, false);
             VeilExtensionManager.PreparedInstall prep = extMgr.prepareFromLocalArchive("mv3_test.zip", zipBytes);
             VeilExtensionManager.ExtensionRecord rec = extMgr.commitPreparedInstall(prep);
 
