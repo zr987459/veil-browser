@@ -7904,17 +7904,29 @@ public final class TestRunner {
             assertTrue(installed != null && installed.enabled && installed.allowInStealth, "Committed extension enabled & stealth-allowed");
             assertTrue(new File(extMgr.getExtensionDir(installed.id), "manifest.json").exists(), "manifest.json exists in committed dir");
 
-            // Native alt compatibility grading for webRequestBlocking + proxy
-            String blockedManifest = "{\n"
+            // Partial compat grading for heavy Chrome APIs (webRequestBlocking + proxy)
+            String partialManifest = "{\n"
                 + "  \"manifest_version\": 2,\n"
-                + "  \"name\": \"Proxy Switcher\",\n"
+                + "  \"name\": \"Header Helper\",\n"
                 + "  \"version\": \"2.0.0\",\n"
                 + "  \"permissions\": [\"proxy\", \"webRequestBlocking\"]\n"
                 + "}";
-            byte[] nativeAltZip = buildTestExtensionZipBytes(blockedManifest, null, null, false);
-            VeilExtensionManager.PreparedInstall prepAlt = extMgr.prepareFromLocalArchive("proxy.zip", nativeAltZip);
-            assertEquals(VeilExtensionManager.COMPAT_NATIVE_ALT, prepAlt.compat.level, "proxy/webRequestBlocking -> COMPAT_NATIVE_ALT");
-            assertTrue(prepAlt.compat.summary != null && !prepAlt.compat.summary.isEmpty(), "Compat summary populated");
+            byte[] partialZip = buildTestExtensionZipBytes(partialManifest, null, null, false);
+            VeilExtensionManager.PreparedInstall prepPartial = extMgr.prepareFromLocalArchive("partial.zip", partialZip);
+            assertEquals(VeilExtensionManager.COMPAT_PARTIAL, prepPartial.compat.level, "proxy/webRequestBlocking -> COMPAT_PARTIAL");
+            assertTrue(prepPartial.compat.summary != null && !prepPartial.compat.summary.isEmpty(), "Compat summary populated");
+            extMgr.discardPreparedInstall(prepPartial);
+
+            // Native alt compatibility grading for known AdBlock/Userscript managers
+            String nativeAltManifest = "{\n"
+                + "  \"manifest_version\": 3,\n"
+                + "  \"name\": \"uBlock Origin Lite\",\n"
+                + "  \"version\": \"1.0.0\",\n"
+                + "  \"permissions\": [\"declarativeNetRequest\"]\n"
+                + "}";
+            byte[] nativeAltZip = buildTestExtensionZipBytes(nativeAltManifest, null, null, false);
+            VeilExtensionManager.PreparedInstall prepAlt = extMgr.prepareFromLocalArchive("ublock.zip", nativeAltZip);
+            assertEquals(VeilExtensionManager.COMPAT_NATIVE_ALT, prepAlt.compat.level, "AdBlocker -> COMPAT_NATIVE_ALT");
             extMgr.discardPreparedInstall(prepAlt);
 
             // Toggle & reload persistence
