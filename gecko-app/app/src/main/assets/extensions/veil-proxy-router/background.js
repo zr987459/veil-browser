@@ -214,6 +214,7 @@ async function loadPersistedObservedCookies() {
     if (!saved || typeof saved !== "object") return;
     const nowSec = Date.now() / 1000;
     for (const cid of Object.keys(saved)) {
+      const normCid = normalizeContextId(cid);
       const arr = saved[cid];
       if (!Array.isArray(arr)) continue;
       for (const raw of arr) {
@@ -223,7 +224,7 @@ async function loadPersistedObservedCookies() {
         }
         const norm = normalizeCookieItem(raw, raw.hostKey || raw.domain || "", "");
         if (!norm || !norm.hostKey) continue;
-        upsertObservedCookie(cid, norm, false);
+        upsertObservedCookie(normCid, norm, false);
       }
     }
   } catch (e) {}
@@ -420,16 +421,27 @@ function bindContextCookieStore(contextId, storeId) {
   }
 }
 
+function normalizeContextId(raw) {
+  if (!raw || typeof raw !== "string") return "veil_default";
+  const s = raw.trim();
+  if (!s) return "veil_default";
+  if (s === "__private__") return "__private__";
+  if (s === "default" || s === "veil_default") return "veil_default";
+  if (s.startsWith("veil_")) return s;
+  return "veil_" + s;
+}
+
 function resolveCookieStoreId(contextId) {
-  if (!contextId || contextId === "veil_default") {
+  const normCtx = normalizeContextId(contextId);
+  if (!normCtx || normCtx === "veil_default") {
     return "firefox-default";
   }
-  if (contextToCookieStore[contextId]) {
-    return contextToCookieStore[contextId];
+  if (contextToCookieStore[normCtx]) {
+    return contextToCookieStore[normCtx];
   }
   for (const sid of Object.keys(cookieStoreToContext)) {
-    if (cookieStoreToContext[sid] === contextId) {
-      contextToCookieStore[contextId] = sid;
+    if (normalizeContextId(cookieStoreToContext[sid]) === normCtx) {
+      contextToCookieStore[normCtx] = sid;
       return sid;
     }
   }
@@ -683,15 +695,15 @@ function resolveContextIdForCookieDetails(details) {
     return "veil_default";
   }
   if (storeId && cookieStoreToContext[storeId]) {
-    return cookieStoreToContext[storeId];
+    return normalizeContextId(cookieStoreToContext[storeId]);
   }
   if (tabId >= 0 && tabIdToContext[tabId]) {
-    return tabIdToContext[tabId];
+    return normalizeContextId(tabIdToContext[tabId]);
   }
   if (storeId && storeId.startsWith("firefox-container-")) {
     const suffix = storeId.slice("firefox-container-".length);
     if (suffix && !/^\d+$/.test(suffix)) {
-      return suffix;
+      return normalizeContextId(suffix);
     }
   }
   return null;
@@ -1215,13 +1227,125 @@ function enqueuePendingClearCookies(contextId, targetDomain, namesToClear) {
   pendingInjections[contextId] = filtered;
 }
 
+async function readDocumentCookieFromTab(tabId) {
+  if (!browser.tabs || !browser.tabs.sendMessage || typeof tabId !== "number") return "";
+  let timerId = null;
+  try {
+    const res = await Promise.race([
+      browser.tabs.sendMessage(tabId, { type: "veil_eval", code: "document.cookie" }, { frameId: 0 }),
+      new Promise((resolve) => {
+        timerId = setTimeout(() => resolve(null), 1200);
+      })
+    ]);
+    if (!res) return "";
+    if (typeof res === "string") return res;
+    if (res.ok && typeof res.rawResult === "string") return res.rawResult;
+    return "";
+  } catch (e) {
+    return "";
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
+async function mergeLiveTabDocumentCookies(contextId, storeId, targetDomain, baseCookies, fromObservedStore) {
+  const out = Array.isArray(baseCookies) ? baseCookies.slice() : [];
+  if (!browser.tabs || !browser.tabs.query || !browser.tabs.sendMessage) {
+    return out;
+  }
+  let tabs = [];
+  try {
+    tabs = (await browser.tabs.query({})) || [];
+  } catch (e) {
+    return out;
+  }
+  if (!Array.isArray(tabs) || tabs.length === 0) return out;
+
+  const matchingTabs = [];
+  for (const tab of tabs) {
+    if (!tab || typeof tab.id !== "number") continue;
+    if (!tabMatchesContainer(tab, contextId, storeId)) continue;
+    const urlInfo = extractUrlInfo(tab.url || "");
+    if (!urlInfo) continue;
+    if (targetDomain && !cookieDomainMatches(urlInfo.host, targetDomain)) continue;
+    matchingTabs.push({ tab, urlInfo });
+  }
+  if (matchingTabs.length === 0) return out;
+
+  let observedDirty = false;
+  for (const item of matchingTabs) {
+    const rawDocCookie = await readDocumentCookieFromTab(item.tab.id);
+    if (!rawDocCookie) continue;
+    const pairs = parseCookieHeaderPairs(rawDocCookie);
+    if (pairs.size === 0) continue;
+
+    for (const [cname, cval] of pairs.entries()) {
+      const existing = out.find(
+        (c) => c && c.name === cname && cookieMatchesRequestDomain(c, item.urlInfo.host)
+      );
+      if (existing) {
+        // Never overwrite observed HttpOnly attributes or metadata
+        if (!existing.httpOnly && fromObservedStore && existing.value !== cval) {
+          existing.value = cval;
+          const refreshed = normalizeCookieItem(
+            {
+              name: existing.name,
+              value: cval,
+              domain: existing.domain || item.urlInfo.host,
+              path: existing.path || "/",
+              secure: !!existing.secure,
+              httpOnly: false,
+              sameSite: existing.sameSite || "unspecified",
+              expirationDate: existing.expirationDate || 0,
+              hostOnly: !!existing.hostOnly
+            },
+            item.urlInfo.host,
+            item.tab.url
+          );
+          if (refreshed) {
+            upsertObservedCookie(contextId, refreshed, false);
+            observedDirty = true;
+          }
+        }
+        continue;
+      }
+
+      const domEntry = {
+        name: cname,
+        value: cval,
+        domain: item.urlInfo.host,
+        path: "/",
+        secure: !!item.urlInfo.isHttps && (cname.startsWith("__Secure-") || cname.startsWith("__Host-")),
+        httpOnly: false,
+        sameSite: "unspecified",
+        expirationDate: 0,
+        hostOnly: true,
+        session: true
+      };
+      out.push(domEntry);
+      const norm = normalizeCookieItem(domEntry, item.urlInfo.host, item.tab.url);
+      if (norm && norm.hostKey) {
+        upsertObservedCookie(contextId, norm, false);
+        observedDirty = true;
+      }
+    }
+  }
+
+  if (observedDirty) {
+    schedulePersistObservedCookies();
+  }
+  return out;
+}
+
 async function handleCookiesExport(msg) {
   const reqId = msg.reqId || "";
-  const contextId = msg.contextId || "veil_default";
+  const contextId = normalizeContextId(msg && msg.contextId);
   const targetDomain = msg.domain || "";
+  const storeId = resolveCookieStoreId(contextId);
   try {
     await storageLoadedPromise;
-    const storeId = resolveCookieStoreId(contextId);
     let apiCookies = null;
     if (storeId && isCookieStoreIdApiSupported(storeId) && browser.cookies && browser.cookies.getAll) {
       try {
@@ -1251,17 +1375,27 @@ async function handleCookiesExport(msg) {
         apiCookies = null;
       }
     }
-    if (apiCookies !== null) {
-      return { type: "cookieResult", reqId, ok: true, cookies: apiCookies };
-    }
-    const observed = collectObservedCookiesForExport(contextId, targetDomain);
-    return {
+    const viaObserved = apiCookies === null;
+    const baseCookies = viaObserved
+      ? collectObservedCookiesForExport(contextId, targetDomain)
+      : apiCookies;
+    const mergedCookies = await mergeLiveTabDocumentCookies(
+      contextId,
+      storeId,
+      targetDomain,
+      baseCookies,
+      viaObserved
+    );
+    const resp = {
       type: "cookieResult",
       reqId,
       ok: true,
-      cookies: observed,
-      viaObservedStore: true
+      cookies: mergedCookies
     };
+    if (viaObserved) {
+      resp.viaObservedStore = true;
+    }
+    return resp;
   } catch (err) {
     const observed = collectObservedCookiesForExport(contextId, targetDomain);
     return {
@@ -1276,7 +1410,7 @@ async function handleCookiesExport(msg) {
 
 async function handleCookiesImport(msg) {
   const reqId = msg.reqId || "";
-  const contextId = msg.contextId || "veil_default";
+  const contextId = normalizeContextId(msg && msg.contextId);
   const fallbackUrl = msg.url || "";
   const fallbackDomain = msg.domain || "";
   const rawCookies = Array.isArray(msg.cookies) ? msg.cookies : [];
@@ -1386,7 +1520,7 @@ async function handleCookiesImport(msg) {
 
 async function handleCookiesClear(msg) {
   const reqId = msg.reqId || "";
-  const contextId = msg.contextId || "veil_default";
+  const contextId = normalizeContextId(msg && msg.contextId);
   const targetDomain = msg.domain || "";
   try {
     await storageLoadedPromise;
@@ -1515,15 +1649,15 @@ function handleMessage(msg) {
 function getTabContextForMatching(tab) {
   if (!tab) return "";
   if (typeof tab.id === "number" && tabIdToContext[tab.id]) {
-    return String(tabIdToContext[tab.id]);
+    return normalizeContextId(String(tabIdToContext[tab.id]));
   }
   const sid = tab.cookieStoreId ? String(tab.cookieStoreId) : "";
   if (!sid) return "";
   if (sid === "firefox-default") return "veil_default";
-  if (cookieStoreToContext[sid]) return String(cookieStoreToContext[sid]);
+  if (cookieStoreToContext[sid]) return normalizeContextId(String(cookieStoreToContext[sid]));
   if (sid.startsWith("firefox-container-")) {
     const suffix = sid.slice("firefox-container-".length);
-    if (suffix.startsWith("veil_")) return suffix;
+    if (suffix && !/^\d+$/.test(suffix)) return normalizeContextId(suffix);
   }
   return "";
 }
@@ -1540,14 +1674,18 @@ function getOriginKey(url) {
 
 function tabMatchesContainer(tab, wantCtx, wantStore) {
   if (!tab) return false;
-  if (wantCtx) {
+  const normWantCtx = wantCtx ? normalizeContextId(wantCtx) : "";
+  if (normWantCtx) {
     const tabCtx = getTabContextForMatching(tab);
-    if (tabCtx && tabCtx === wantCtx) return true;
+    if (tabCtx && tabCtx === normWantCtx) return true;
   }
   const sid = tab.cookieStoreId ? String(tab.cookieStoreId) : "";
   if (wantStore && sid && sid === wantStore) return true;
-  if (wantCtx === "veil_default" && sid === "firefox-default") return true;
-  if (wantCtx && wantCtx !== "veil_default" && sid === "firefox-container-" + wantCtx) return true;
+  if (normWantCtx === "veil_default" && sid === "firefox-default") return true;
+  if (normWantCtx && normWantCtx !== "veil_default") {
+    if (sid === "firefox-container-" + normWantCtx) return true;
+    if (normWantCtx.startsWith("veil_") && sid === "firefox-container-" + normWantCtx.slice(5)) return true;
+  }
   return false;
 }
 

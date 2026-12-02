@@ -1060,9 +1060,136 @@ function testAgentBridgeObserveAndReadEnhancements() {
   assert.strictEqual(occurrences, 1, 'Expected deduplicated visible lines in readPage fallback');
 }
 
+async function testCookieContextNormalizationAndDocumentCookieMerge() {
+  const invalidStoreCookieApi = {
+    async getAll({ storeId }) {
+      throw new Error(`Invalid cookie store id: "${storeId}"`);
+    },
+    async set(details) {
+      throw new Error(`Invalid cookie store id: "${details.storeId}"`);
+    },
+    async remove(details) {
+      throw new Error(`Invalid cookie store id: "${details.storeId}"`);
+    },
+  };
+
+  const h = createHarness({
+    cookiesApi: invalidStoreCookieApi,
+    tabs: [
+      {
+        id: 501,
+        cookieStoreId: 'firefox-container-veil_c3',
+        url: 'https://m.weizhuan365.com/#/home',
+        active: true,
+      },
+      {
+        id: 502,
+        cookieStoreId: 'firefox-default',
+        url: 'https://default.example.com/app',
+        active: false,
+      },
+    ],
+    onTabSendMessage: async (tabId, msg, sendOpts) => {
+      assert.strictEqual(sendOpts && sendOpts.frameId, 0);
+      if (msg && msg.type === 'veil_eval' && msg.code === 'document.cookie') {
+        if (tabId === 501) {
+          // Includes a missing client-side JS cookie AND attempts to shadow observed HttpOnly sid
+          return { ok: true, rawResult: 'client_flag=abc123; uid=7788; sid=dom_shadow_attempt' };
+        }
+        if (tabId === 502) {
+          return { ok: true, rawResult: 'def_js=ok1' };
+        }
+      }
+      return { ok: true };
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 15.1 Import with short container id "c3", observe HttpOnly sid via Set-Cookie, export with "veil_c3" AND "c3"
+  await h.emitPortMessage({
+    type: 'cookies_import',
+    reqId: 'norm-imp-c3',
+    contextId: 'c3',
+    url: 'https://m.weizhuan365.com/',
+    domain: 'weizhuan365.com',
+    cookies: [
+      { name: 'sid', value: 'server_httponly_secret', domain: '.weizhuan365.com', secure: true, httpOnly: true },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const impC3 = h.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'norm-imp-c3');
+  assert.ok(impC3 && impC3.ok && impC3.count === 1);
+
+  // Export using prefixed "veil_c3"
+  await h.emitPortMessage({
+    type: 'cookies_export',
+    reqId: 'norm-exp-veil-c3',
+    contextId: 'veil_c3',
+    domain: 'weizhuan365.com',
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  const expVeilC3 = h.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'norm-exp-veil-c3');
+  assert.ok(expVeilC3 && expVeilC3.ok, 'Expected cookies_export for veil_c3 to succeed');
+  const sidCookie = expVeilC3.cookies.find((c) => c.name === 'sid');
+  const clientFlag = expVeilC3.cookies.find((c) => c.name === 'client_flag');
+  const uidCookie = expVeilC3.cookies.find((c) => c.name === 'uid');
+  assert.ok(sidCookie, 'Expected observed HttpOnly cookie sid');
+  assert.strictEqual(sidCookie.httpOnly, true, 'Observed HttpOnly flag must never be overwritten by document.cookie');
+  assert.strictEqual(sidCookie.value, 'server_httponly_secret', 'Observed HttpOnly value must be preserved');
+  assert.ok(clientFlag && clientFlag.value === 'abc123' && clientFlag.httpOnly === false, 'Missing document.cookie must be merged');
+  assert.ok(uidCookie && uidCookie.value === '7788' && uidCookie.httpOnly === false);
+
+  // Export using short "c3" hits the exact same normalized container
+  await h.emitPortMessage({
+    type: 'cookies_export',
+    reqId: 'norm-exp-short-c3',
+    contextId: 'c3',
+    domain: 'weizhuan365.com',
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  const expShortC3 = h.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'norm-exp-short-c3');
+  assert.ok(expShortC3 && expShortC3.ok && expShortC3.cookies.length === 3);
+
+  // Clear using short "c3", verify observed store for "veil_c3" is cleared
+  await h.emitPortMessage({
+    type: 'cookies_clear',
+    reqId: 'norm-clr-c3',
+    contextId: 'c3',
+    domain: 'weizhuan365.com',
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  const clrC3 = h.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'norm-clr-c3');
+  assert.ok(clrC3 && clrC3.ok && clrC3.removedCount >= 3);
+  const stateAfterClr = h.hooks.exports.getState();
+  assert.strictEqual(stateAfterClr.observedCookiesByContext['c3'], undefined, 'No raw unprefixed key should exist');
+
+  // 15.2 "default" <-> "veil_default" normalization
+  await h.emitPortMessage({
+    type: 'cookies_import',
+    reqId: 'norm-imp-def',
+    contextId: 'default',
+    url: 'https://default.example.com/',
+    domain: 'default.example.com',
+    cookies: [{ name: 'pref_tok', value: 'v1', domain: 'default.example.com', httpOnly: true }],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  await h.emitPortMessage({
+    type: 'cookies_export',
+    reqId: 'norm-exp-def',
+    contextId: 'veil_default',
+    domain: 'default.example.com',
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  const expDef = h.portMessages.find((m) => m.type === 'cookieResult' && m.reqId === 'norm-exp-def');
+  assert.ok(expDef && expDef.ok);
+  assert.ok(expDef.cookies.some((c) => c.name === 'pref_tok' && c.httpOnly === true));
+  assert.ok(expDef.cookies.some((c) => c.name === 'def_js' && c.value === 'ok1' && c.httpOnly === false));
+}
+
 main()
   .then(() => testDirectStoreIdContainerResolution())
   .then(() => testAgentBridgeObserveAndReadEnhancements())
+  .then(() => testCookieContextNormalizationAndDocumentCookieMerge())
   .catch((err) => {
     console.error(err);
     process.exit(1);

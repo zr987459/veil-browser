@@ -1051,11 +1051,18 @@ public final class VeilGeckoRuntime {
 
     @NonNull
     public static String contextIdForContainer(@Nullable String containerId) {
-        if (containerId == null || containerId.trim().isEmpty()
-            || VeilContainerManager.DEFAULT_CONTAINER_ID.equals(containerId.trim())) {
+        if (containerId == null || containerId.trim().isEmpty()) {
             return "veil_default";
         }
-        return "veil_" + containerId.trim();
+        String trimmed = containerId.trim();
+        if (VeilContainerManager.DEFAULT_CONTAINER_ID.equalsIgnoreCase(trimmed)
+            || "veil_default".equalsIgnoreCase(trimmed)) {
+            return "veil_default";
+        }
+        if (trimmed.startsWith("veil_")) {
+            return trimmed;
+        }
+        return "veil_" + trimmed;
     }
 
     // ------------------------------------------------------------------ Cookie Host Stats Cache

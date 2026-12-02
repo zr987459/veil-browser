@@ -767,7 +767,16 @@ public class AcidSandboxTools {
             VeilContainerManager cm = mController.getContainerManager();
             String containerId;
             if (args.has("container_id") && !args.optString("container_id", "").trim().isEmpty()) {
-                containerId = VeilContainerManager.normalizeContainerId(args.optString("container_id"));
+                String rawCid = args.optString("container_id").trim();
+                if ("veil_default".equalsIgnoreCase(rawCid)) {
+                    rawCid = VeilContainerManager.DEFAULT_CONTAINER_ID;
+                } else if (rawCid.startsWith("veil_") && rawCid.length() > 5) {
+                    String stripped = VeilContainerManager.normalizeContainerId(rawCid.substring(5));
+                    if (cm == null || cm.hasContainer(stripped) || !cm.hasContainer(rawCid)) {
+                        rawCid = stripped;
+                    }
+                }
+                containerId = VeilContainerManager.normalizeContainerId(rawCid);
                 if (cm != null && !cm.hasContainer(containerId)) {
                     return new ToolExecResult("Error: CONTAINER_NOT_FOUND: container_id='" + containerId + "' does not exist.", false, null);
                 }
@@ -777,6 +786,7 @@ public class AcidSandboxTools {
                 BrowserController.TabSession cur = mController.getTargetTab();
                 containerId = cur != null ? cur.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
             }
+            String geckoCtxId = com.ziro.veil.gecko.VeilGeckoRuntime.contextIdForContainer(containerId);
             String rawUrl = args.optString("url", "").trim();
             String rawDomain = args.optString("domain", "").trim().toLowerCase(Locale.US);
             if (rawDomain.isEmpty() && !rawUrl.isEmpty()) {
@@ -787,7 +797,7 @@ public class AcidSandboxTools {
             }
 
             if ("get".equals(op)) {
-                List<VeilCookieManager.CookieEntry> entries = rt.exportContainerCookies(containerId, rawDomain, 8000L);
+                List<VeilCookieManager.CookieEntry> entries = rt.exportContainerCookies(geckoCtxId, rawDomain, 8000L);
                 String jsonStr = VeilCookieManager.formatCookieEditorJson(entries, rawDomain, true);
                 StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: COOKIES (GET)] ===\n");
                 sb.append("container_id=").append(containerId)
@@ -808,7 +818,7 @@ public class AcidSandboxTools {
                 if (parsed.isEmpty()) {
                     return new ToolExecResult("Error: NO_VALID_COOKIES: Unable to parse any valid cookies from payload.", false, null);
                 }
-                boolean ok = rt.importContainerCookies(containerId, rawUrl, rawDomain, parsed, 8000L);
+                boolean ok = rt.importContainerCookies(geckoCtxId, rawUrl, rawDomain, parsed, 8000L);
                 JSONObject receipt = new JSONObject();
                 receipt.put("ok", ok);
                 receipt.put("op", "set");
@@ -817,7 +827,7 @@ public class AcidSandboxTools {
                 receipt.put("imported_count", parsed.size());
                 return new ToolExecResult("=== [BROWSER ACTION: COOKIES (SET)] ===\n" + receipt.toString(), false, null);
             }
-            int removed = rt.clearContainerCookies(containerId, rawDomain, 8000L);
+            int removed = rt.clearContainerCookies(geckoCtxId, rawDomain, 8000L);
             JSONObject receipt = new JSONObject();
             receipt.put("ok", removed >= 0);
             receipt.put("op", "clear");

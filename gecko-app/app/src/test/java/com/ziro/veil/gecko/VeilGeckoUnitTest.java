@@ -56,7 +56,10 @@ public class VeilGeckoUnitTest {
     assertEquals(
         "veil_default",
         VeilGeckoRuntime.contextIdForContainer(VeilContainerManager.DEFAULT_CONTAINER_ID));
+    assertEquals("veil_default", VeilGeckoRuntime.contextIdForContainer("veil_default"));
     assertEquals("veil_us_work", VeilGeckoRuntime.contextIdForContainer("us_work"));
+    assertEquals("veil_c3", VeilGeckoRuntime.contextIdForContainer("c3"));
+    assertEquals("veil_c3", VeilGeckoRuntime.contextIdForContainer("veil_c3"));
   }
 
   @Test
@@ -524,8 +527,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20013, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.12", BuildInfo.VERSION_NAME);
+    assertEquals(20014, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.13", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -939,8 +942,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void geckoAutomationBridgeAndMcpSchemaContract() throws Exception {
-    assertEquals(20013, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.12", BuildInfo.VERSION_NAME);
+    assertEquals(20014, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.13", BuildInfo.VERSION_NAME);
 
     // 1. MCP tools/list excludes bash while internal OpenAI schema keeps bash
     JSONArray openAiTools = AcidSandboxTools.buildToolsSchema();
@@ -1068,6 +1071,138 @@ public class VeilGeckoUnitTest {
     assertEquals("gecko-lazy", AcidSandboxTools.resolveTabEngineLabel(lazyGeckoTab));
 
     assertEquals("gecko", AcidSandboxTools.resolveTabEngineLabel(geckoTab));
+  }
+
+  @Test
+  public void clickAsyncTabPollingAndBridgeAutoRecoveryAndCookiesNormalization() throws Exception {
+    // 1. Verify AcidSandboxTools.cookies normalizes container_id -> VeilGeckoRuntime.contextIdForContainer
+    File toolsFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AcidSandboxTools.java");
+    String toolsSrc = new String(Files.readAllBytes(toolsFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(toolsSrc.contains("VeilGeckoRuntime.contextIdForContainer(containerId)"));
+    assertTrue(toolsSrc.contains("rt.exportContainerCookies(geckoCtxId"));
+    assertTrue(toolsSrc.contains("rt.importContainerCookies(geckoCtxId"));
+    assertTrue(toolsSrc.contains("rt.clearContainerCookies(geckoCtxId"));
+
+    // 2. Verify bridge recoverable error detection and single transparent retry
+    assertTrue(WebAutomationDriver.isBridgeRecoverableError(
+        "{\"ok\":false,\"error\":\"JS_EVAL_ERROR\",\"message\":\"TypeError: can't access property \\\"prepareClick\\\", window.__acidBridge is undefined\"}"));
+    assertTrue(WebAutomationDriver.isBridgeRecoverableError("{\"ok\":false,\"error\":\"GECKO_TAB_NOT_FOUND\"}"));
+    assertTrue(WebAutomationDriver.isBridgeRecoverableError(""));
+    assertFalse(WebAutomationDriver.isBridgeRecoverableError("{\"ok\":false,\"error\":\"RENDERER_BUSY\"}"));
+    assertFalse(WebAutomationDriver.isBridgeRecoverableError("{\"ok\":false,\"error\":\"ELEMENT_NOT_FOUND\"}"));
+
+    final BrowserController.TabSession tab = new BrowserController.TabSession(11, null, "c3");
+    tab.usingGecko = true;
+    tab.url = "https://www.weizhuan365.com/#/tasks";
+    tab.title = "Tasks";
+    final List<Integer> tabIds = Collections.synchronizedList(new java.util.ArrayList<>(Arrays.asList(11)));
+    final AtomicInteger injectCalls = new AtomicInteger(0);
+    final AtomicInteger prepareCalls = new AtomicInteger(0);
+    final AtomicInteger jsClickCalls = new AtomicInteger(0);
+
+    WebAutomationDriver driver = new WebAutomationDriver(null, new WebAutomationDriver.AutomationHost() {
+      @Override public BrowserController.TabSession getActiveTab() { return tab; }
+      @Override public BrowserController.TabSession getTargetTab() { return tab; }
+      @Override public boolean isTargetTabActive() { return false; }
+      @Override public boolean isTargetDesktopMode() { return false; }
+      @Override public boolean isDesktopMode() { return false; }
+      @Override public boolean isSomEnabled() { return false; }
+      @Override public UserscriptManager getUserscriptManager() { return null; }
+      @Override public AgentOverlayView getOverlayView() { return null; }
+      @Override public void loadUrl(String url) {}
+      @Override public void emitLog(String message) {}
+      @Override public int getBlockedDeepLinksCount() { return 0; }
+      @Override public String getLastBlockedDeepLink() { return ""; }
+      @Override public int getTriggeredDownloadsCount() { return 0; }
+      @Override public String getLastTriggeredDownloadInfo() { return ""; }
+      @Override public List<Integer> getTabIds() {
+        synchronized (tabIds) {
+          return new java.util.ArrayList<>(tabIds);
+        }
+      }
+    }) {
+      @Override
+      protected boolean injectBridgeScriptSync() {
+        injectCalls.incrementAndGet();
+        return true;
+      }
+
+      @Override
+      public String evaluateJsSync(String jsExpr, long timeoutMs) {
+        if (jsExpr.contains("window.__acidBridge.__initialized")) {
+          return "ok";
+        }
+        if (jsExpr.contains("prepareClick")) {
+          int attempt = prepareCalls.incrementAndGet();
+          if (attempt == 1) {
+            return "{\"ok\":false,\"error\":\"JS_EVAL_ERROR\",\"message\":\"TypeError: can't access property \\\"prepareClick\\\", window.__acidBridge is undefined\"}";
+          }
+          return "{\"ok\":true,\"cssX\":120,\"cssY\":240,\"vvWidth\":360,\"ref\":\"e5\",\"label\":\"立即参与\",\"revisionBefore\":10,\"urlBefore\":\"https://www.weizhuan365.com/#/tasks\"}";
+        }
+        if (jsExpr.contains("jsClick")) {
+          jsClickCalls.incrementAndGet();
+          // Simulate SPA XHR -> async window.open creating tab 12 after 280ms
+          new Thread(() -> {
+            try { Thread.sleep(280L); } catch (InterruptedException ignored) {}
+            tabIds.add(12);
+          }).start();
+          return "{\"ok\":true,\"ref\":\"e5\",\"label\":\"立即参与\",\"verified\":false,\"hit\":{\"ok\":true},\"effect\":{\"changed\":false,\"dom_mutations\":0,\"url_changed\":false}}";
+        }
+        if (jsExpr.contains("getState")) {
+          return "{\"revision\":10,\"url\":\"https://www.weizhuan365.com/#/tasks\",\"activeTag\":\"BUTTON\",\"activeId\":\"\"}";
+        }
+        return "{}";
+      }
+    };
+
+    JSONObject clickOpts = new JSONObject();
+    clickOpts.put("ref", "e5");
+    JSONObject res = driver.clickTargetSync(clickOpts, false);
+    assertTrue("Expected clickTargetSync to succeed after transparent bridge re-injection", res.optBoolean("ok", false));
+    assertEquals(1, injectCalls.get());
+    assertEquals(2, prepareCalls.get());
+    assertEquals(1, jsClickCalls.get());
+    assertTrue("Expected verified=true once async tab opened", res.optBoolean("verified", false));
+    assertEquals(12, res.optInt("opened_tab_id", -1));
+    JSONObject eff = res.getJSONObject("effect");
+    assertTrue(eff.optBoolean("changed", false));
+    assertTrue(eff.optBoolean("tab_opened", false));
+    assertEquals(12, eff.optInt("opened_tab_id", -1));
+
+    // 3. Verify immediate DOM mutation exits fast without waiting 900ms polling window
+    WebAutomationDriver fastDriver = new WebAutomationDriver(null, new WebAutomationDriver.AutomationHost() {
+      @Override public BrowserController.TabSession getActiveTab() { return tab; }
+      @Override public BrowserController.TabSession getTargetTab() { return tab; }
+      @Override public boolean isTargetTabActive() { return false; }
+      @Override public UserscriptManager getUserscriptManager() { return null; }
+      @Override public AgentOverlayView getOverlayView() { return null; }
+      @Override public void loadUrl(String url) {}
+      @Override public void emitLog(String message) {}
+      @Override public boolean isSomEnabled() { return false; }
+      @Override public boolean isDesktopMode() { return false; }
+      @Override public int getBlockedDeepLinksCount() { return 0; }
+      @Override public String getLastBlockedDeepLink() { return ""; }
+      @Override public int getTriggeredDownloadsCount() { return 0; }
+      @Override public String getLastTriggeredDownloadInfo() { return ""; }
+      @Override public List<Integer> getTabIds() { return Arrays.asList(11); }
+    }) {
+      @Override
+      public String evaluateJsSync(String jsExpr, long timeoutMs) {
+        if (jsExpr.contains("window.__acidBridge.__initialized")) return "ok";
+        if (jsExpr.contains("prepareClick")) {
+          return "{\"ok\":true,\"cssX\":10,\"cssY\":20,\"vvWidth\":360,\"ref\":\"e1\",\"label\":\"Next\",\"revisionBefore\":1,\"urlBefore\":\"https://example.org/\"}";
+        }
+        if (jsExpr.contains("jsClick")) {
+          return "{\"ok\":true,\"ref\":\"e1\",\"label\":\"Next\",\"verified\":true,\"hit\":{\"ok\":true},\"effect\":{\"changed\":true,\"dom_mutations\":3,\"url_changed\":false}}";
+        }
+        return "{}";
+      }
+    };
+    long t0 = System.nanoTime();
+    JSONObject fastRes = fastDriver.clickTargetSync(clickOpts, false);
+    long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+    assertTrue(fastRes.optBoolean("ok", false));
+    assertTrue("Immediate DOM change must not sleep 900ms (elapsed=" + elapsedMs + "ms)", elapsedMs < 400L);
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {
