@@ -1669,7 +1669,7 @@ public class AcidSandboxTools {
         }
     }
 
-    static String resolveTabEngineLabel(BrowserController.TabSession tab) {
+    public static String resolveTabEngineLabel(BrowserController.TabSession tab) {
         if (tab == null) return "unknown";
         if (tab.usingGecko) return "gecko";
         String u = tab.url != null ? tab.url.trim() : "";
