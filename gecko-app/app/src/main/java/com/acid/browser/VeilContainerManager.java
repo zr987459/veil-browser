@@ -251,12 +251,30 @@ public final class VeilContainerManager {
         }
     }
 
+    public interface OnContainersMutatedListener {
+        void onContainersMutated();
+    }
+
     private final File mContainersFile;
     private final File mLegacyEnvFile;
     private final Object mLock = new Object();
     private final Object mWriteLock = new Object();
     private final Map<String, Container> mContainers = new LinkedHashMap<String, Container>();
     private final ExecutorService mIoExecutor = Executors.newSingleThreadExecutor();
+    private volatile OnContainersMutatedListener mContainersMutatedListener;
+
+    public void setOnContainersMutatedListener(OnContainersMutatedListener listener) {
+        mContainersMutatedListener = listener;
+    }
+
+    private void notifyContainersMutated() {
+        OnContainersMutatedListener l = mContainersMutatedListener;
+        if (l != null) {
+            try {
+                l.onContainersMutated();
+            } catch (Throwable ignored) {}
+        }
+    }
     private int mNextIndex = 1;
 
     public VeilContainerManager(Context context) {
@@ -518,6 +536,7 @@ public final class VeilContainerManager {
             mContainers.put(id, created);
         }
         saveAsync();
+        notifyContainersMutated();
         return created;
     }
 
@@ -537,6 +556,7 @@ public final class VeilContainerManager {
             mContainers.put(id, updated);
         }
         saveAsync();
+        notifyContainersMutated();
         return updated;
     }
 
@@ -553,6 +573,7 @@ public final class VeilContainerManager {
             mContainers.put(id, updated);
         }
         saveAsync();
+        notifyContainersMutated();
         return updated;
     }
 
@@ -567,6 +588,7 @@ public final class VeilContainerManager {
             mContainers.put(id, updated);
         }
         saveAsync();
+        notifyContainersMutated();
         return updated;
     }
 
@@ -598,6 +620,7 @@ public final class VeilContainerManager {
         }
         saveAsync();
         deleteWebViewProfileAsync(id);
+        notifyContainersMutated();
         return true;
     }
 
@@ -631,6 +654,7 @@ public final class VeilContainerManager {
             for (String id : toDelete) {
                 deleteWebViewProfileAsync(id);
             }
+            notifyContainersMutated();
         }
         return toDelete;
     }

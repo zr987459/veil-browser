@@ -260,6 +260,11 @@
             return true;
         }
 
+        const cls = typeof el.className === 'string' ? el.className : '';
+        if (cls && /\b(el-dialog__headerbtn|el-dialog__close|el-message-box__headerbtn|van-popup__close-icon|van-icon-cross|ant-modal-close|modal-close)\b/.test(cls)) {
+            return true;
+        }
+
         if (style && style.cursor === 'pointer' && !pointerCapturedByAncestor) {
             // Allow clickable cards, table rows, and list items (avoid huge page wrappers > 280px high)
             if (rect && rect.height > 0 && rect.height <= 280 && rect.width > 0) {
@@ -458,6 +463,56 @@
         return cleanText(primary, 90);
     }
 
+    function hasExplicitTextOrAriaLabel(el, hiddenSet) {
+        if (!el) return false;
+        if (el.getAttribute) {
+            const aria = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') ||
+                el.getAttribute('title') || el.getAttribute('placeholder') || el.getAttribute('alt');
+            if (aria && String(aria).trim().length > 0) return true;
+        }
+        const tag = (el.tagName || '').toLowerCase();
+        if (tag !== 'select') {
+            const inner = cleanText(extractVisibleText(el, 30, hiddenSet), 30);
+            if (inner.length > 0) return true;
+        }
+        if (el.querySelector) {
+            const svgTitle = el.querySelector('svg title, svg[aria-label]');
+            if (svgTitle) {
+                const st = cleanText(svgTitle.textContent || svgTitle.getAttribute('aria-label'), 30);
+                if (st.length > 0) return true;
+            }
+        }
+        return false;
+    }
+
+    function extractNearContext(el, hiddenSet) {
+        if (!el) return undefined;
+        function capNear(raw) {
+            if (!raw) return '';
+            const cleaned = String(raw).replace(/\s+/g, ' ').trim();
+            if (!cleaned) return '';
+            return cleaned.length > 24 ? (cleaned.slice(0, 23) + '…') : cleaned;
+        }
+        try {
+            const sibs = [el.previousElementSibling, el.nextElementSibling];
+            for (let i = 0; i < sibs.length; i++) {
+                const sib = sibs[i];
+                if (!sib) continue;
+                const txt = capNear(extractVisibleText(sib, 40, hiddenSet));
+                if (txt) return txt;
+            }
+            let cur = el.parentElement;
+            for (let depth = 0; depth < 3 && cur; depth++) {
+                const pTag = (cur.tagName || '').toLowerCase();
+                if (pTag === 'body' || pTag === 'html' || pTag === 'main') break;
+                const txt = capNear(extractVisibleText(cur, 60, hiddenSet));
+                if (txt) return txt;
+                cur = cur.parentElement;
+            }
+        } catch (e) {}
+        return undefined;
+    }
+
     function extractBadge(el, elementLabel, hiddenSet) {
         try {
             if (!el.children || el.children.length === 0 || el.children.length > 12 || !el.querySelector) {
@@ -642,10 +697,14 @@
             return false;
         }
 
+        const visitedElements = new Set();
+
         function walk(node, activeParent, frameOffsetX, frameOffsetY, pointerCapturedByAncestor) {
             if (!node || budgetTruncated) return;
             if (node.nodeType !== Node.ELEMENT_NODE) return;
             if (node.id === SOM_OVERLAY_ID) return;
+            if (visitedElements.has(node)) return;
+            visitedElements.add(node);
 
             visitedNodes++;
             if (visitedNodes > maxNodes || ((visitedNodes & 63) === 0 && (Date.now() - scanStartMs) > maxMs)) {
@@ -689,11 +748,14 @@
                     if (!inVp || isTopMostAtCenter(el, localRect)) {
                         const role = (el.getAttribute('role') || '').toLowerCase().trim() || tag;
                         const label = extractElementLabel(el, lookupLabelByFor, hiddenSet);
+                        const hasExplicitLabel = hasExplicitTextOrAriaLabel(el, hiddenSet);
+                        const nearCtx = !hasExplicitLabel ? extractNearContext(el, hiddenSet) : undefined;
+                        const hasIconChild = !!(el.querySelector && el.querySelector('svg, img, i, [class*="icon"]'));
 
                         const isRedundant = isRedundantChildOf(el, label, rect, activeParent) ||
                                             isGeometricSiblingDuplicate(el, rect);
 
-                        if (!isRedundant && (label || tag !== 'div' && tag !== 'span' || role !== tag)) {
+                        if (!isRedundant && (label || nearCtx || tag !== 'div' && tag !== 'span' || role !== tag || hasIconChild)) {
                             totalCandidates++;
                             if (style.cursor === 'pointer') {
                                 nextPointerCaptured = true;
@@ -804,6 +866,7 @@
                                     accept: acceptTypes,
                                     fileMultiple: fileMultiple,
                                     label: label,
+                                    near: nearCtx,
                                     value: val,
                                     badge: badge,
                                     href: href,
@@ -874,6 +937,32 @@
         }
 
         if (rootNode) {
+            if (!scopedSelector && rootNode === document.body && typeof document.querySelectorAll === 'function') {
+                try {
+                    const modalCandidates = document.querySelectorAll(
+                        '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], ' +
+                        '.el-dialog, .el-message-box, .van-dialog, .van-popup, .ant-modal, .modal.show'
+                    );
+                    const visibleModals = [];
+                    for (let mIdx = 0; mIdx < modalCandidates.length; mIdx++) {
+                        const m = modalCandidates[mIdx];
+                        if (!m || m.id === SOM_OVERLAY_ID) continue;
+                        try {
+                            const mStyle = window.getComputedStyle ? window.getComputedStyle(m) : (m.style || {});
+                            const mRect = m.getBoundingClientRect ? m.getBoundingClientRect() : { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 };
+                            if (isElementVisible(m, mRect, mStyle) && mRect.width >= 20 && mRect.height >= 20 && isInViewport(mRect, 40)) {
+                                const z = parseInt(mStyle.zIndex, 10);
+                                visibleModals.push({ el: m, z: Number.isFinite(z) ? z : 0 });
+                            }
+                        } catch (ignoreModal) {}
+                    }
+                    visibleModals.sort((a, b) => b.z - a.z);
+                    for (let mIdx = 0; mIdx < visibleModals.length; mIdx++) {
+                        if (budgetTruncated) break;
+                        walk(visibleModals[mIdx].el, null, 0, 0, false);
+                    }
+                } catch (ignoreModalQuery) {}
+            }
             walk(rootNode, null, 0, 0, false);
         }
 
@@ -947,6 +1036,7 @@
             else if (it.fileTrigger) desc += '(file-trigger)';
             else if (it.role && it.role !== it.tag) desc += '(' + it.role + ')';
             if (it.label) desc += ' "' + it.label + '"';
+            if (it.near) desc += ' near="' + it.near + '"';
             if (it.badge) desc += ' badge="' + it.badge + '"';
             if (it.accept) desc += ' accept="' + it.accept + '"';
             if (it.fileMultiple) desc += ' [multiple]';
@@ -965,7 +1055,7 @@
             lines.push('  ' + desc);
         }
 
-        if (totalCandidates <= offset) {
+        if (offset > 0 && totalCandidates <= offset) {
             const isMobile = !desktopSpoofEnabled && vw < 600;
             let outNotice = 'Notice: [OFFSET_OUT_OF_BOUNDS] offset=' + offset + ' exceeds total elements (' + totalCandidates + '). ';
             if (isMobile) {
@@ -2088,7 +2178,13 @@
         };
     }
 
-    function readPage(selector, maxChars, includeLinks) {
+    function readPage(selectorOrOpts, maxChars, includeLinks) {
+        let selector = selectorOrOpts;
+        if (selectorOrOpts && typeof selectorOrOpts === 'object') {
+            selector = selectorOrOpts.selector;
+            maxChars = selectorOrOpts.maxChars;
+            includeLinks = selectorOrOpts.includeLinks;
+        }
         const cap = (typeof maxChars === 'number' && maxChars > 0) ? Math.min(50000, Math.floor(maxChars)) : 8000;
         const wantLinks = includeLinks !== false;
         let root = null;
@@ -2168,9 +2264,45 @@
             return chunks.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/ {2,}/g, ' ').trim();
         }
 
+        function extractDeduplicatedVisibleLines(startNode) {
+            if (!startNode) return '';
+            const rawInner = (typeof startNode.innerText === 'string' && startNode.innerText.trim().length > 0)
+                ? startNode.innerText
+                : extractClean(startNode, false);
+            if (!rawInner) return '';
+            const rawLines = rawInner.split(/\r?\n/);
+            const seen = new Set();
+            const outLines = [];
+            for (let i = 0; i < rawLines.length; i++) {
+                const line = rawLines[i].replace(/\s+/g, ' ').trim();
+                if (!line) continue;
+                if (seen.has(line)) continue;
+                seen.add(line);
+                outLines.push(line);
+            }
+            return outLines.join('\n').trim();
+        }
+
         let fullText = extractClean(root, !scoped);
-        if (fullText.length < 80 && document.body) {
-            fullText = extractClean(document.body, false);
+        const bodyInnerLen = (document.body && typeof document.body.innerText === 'string')
+            ? document.body.innerText.trim().length
+            : 0;
+        if (!scoped && document.body && (fullText.length < 120 || (bodyInnerLen > 160 && fullText.length * 3 < bodyInnerLen))) {
+            const bodyClean = extractClean(document.body, false);
+            if (bodyClean.length > fullText.length) {
+                fullText = bodyClean;
+            }
+            if (fullText.length < 120 || (bodyInnerLen > 160 && fullText.length * 3 < bodyInnerLen)) {
+                const deduped = extractDeduplicatedVisibleLines(document.body);
+                if (deduped.length > fullText.length) {
+                    fullText = deduped;
+                }
+            }
+        } else if (fullText.length < 120 && root) {
+            const dedupedScoped = extractDeduplicatedVisibleLines(root);
+            if (dedupedScoped.length > fullText.length) {
+                fullText = dedupedScoped;
+            }
         }
         const totalChars = fullText.length;
         const truncated = totalChars > cap;
@@ -2197,8 +2329,10 @@
             title: document.title || '',
             url: location.href,
             totalChars: totalChars,
+            totalLength: totalChars,
             truncated: truncated,
             content: content,
+            text: content,
             links: links
         };
     }

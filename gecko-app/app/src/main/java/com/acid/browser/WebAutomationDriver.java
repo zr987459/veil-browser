@@ -96,6 +96,11 @@ public class WebAutomationDriver {
                 }
             }
         }
+
+        default int getTabCount() { return 0; }
+        default int getNewestTabId() { return -1; }
+        default List<Integer> getTabIds() { return java.util.Collections.emptyList(); }
+        default boolean recoverGeckoTabSession(int tabId) { return false; }
     }
 
     /** Outcome of {@link #resolveNavigationTarget}. */
@@ -142,6 +147,8 @@ public class WebAutomationDriver {
     private final Handler mMainHandler;
     private final ScreenshotCaptureHelper mScreenshotHelper = new ScreenshotCaptureHelper();
     private final RendererSingleFlightGate mRenderGate = new RendererSingleFlightGate();
+    private final java.util.concurrent.ConcurrentHashMap<Integer, Integer> mGeckoConsecutiveTimeouts =
+        new java.util.concurrent.ConcurrentHashMap<Integer, Integer>();
     private final ThreadLocal<BrowserController.TabSession> mTargetTabOverride =
         new ThreadLocal<BrowserController.TabSession>();
     private static final Pattern CROSS_FRAME_REF_PATTERN = Pattern.compile("^f(\\d+):(e\\d+)$");
@@ -328,13 +335,34 @@ public class WebAutomationDriver {
             if (geckoRuntime == null) {
                 return "{\"ok\":false,\"error\":\"GECKO_JS_BRIDGE_UNAVAILABLE\"}";
             }
-            return geckoRuntime.evaluateJsInGeckoTabSync(
+            String res = geckoRuntime.evaluateJsInGeckoTabSync(
                 preTab.containerId,
                 preTab.url,
                 isEffectiveTargetTabActive(),
                 jsExpr,
                 timeoutMs
             );
+            if (res != null && res.contains("GECKO_TAB_NOT_FOUND")) {
+                mGeckoConsecutiveTimeouts.remove(preTab.id);
+                if (mHost != null) {
+                    mHost.recoverGeckoTabSession(preTab.id);
+                }
+            } else if (res != null && res.contains("GECKO_EVAL_TIMEOUT")) {
+                Integer prev = mGeckoConsecutiveTimeouts.get(preTab.id);
+                int nextCount = (prev != null ? prev : 0) + 1;
+                boolean sessionBroken = preTab.geckoSession == null || !preTab.geckoSession.isOpen() || preTab.geckoNeedsRevive;
+                if (sessionBroken || nextCount >= 2) {
+                    mGeckoConsecutiveTimeouts.put(preTab.id, 0);
+                    if (mHost != null) {
+                        mHost.recoverGeckoTabSession(preTab.id);
+                    }
+                } else {
+                    mGeckoConsecutiveTimeouts.put(preTab.id, nextCount);
+                }
+            } else {
+                mGeckoConsecutiveTimeouts.remove(preTab.id);
+            }
+            return res;
         }
 
         if (mMainHandler == null) {
@@ -815,7 +843,9 @@ public class WebAutomationDriver {
             "  });\n" +
             "} catch(e) { return null; }\n" +
             "})()";
-        String raw = evaluateJsSync(degradedJs, 2500);
+        BrowserController.TabSession degradedTab = resolveTargetTab();
+        long degradedTimeout = (degradedTab != null && degradedTab.isLoading) ? 900L : 2500L;
+        String raw = evaluateJsSync(degradedJs, degradedTimeout);
         if (raw != null && raw.startsWith("{")) {
             try {
                 JSONObject obj = new JSONObject(raw);
@@ -842,6 +872,8 @@ public class WebAutomationDriver {
             );
         }
         try {
+            BrowserController.TabSession preTarget = resolveTargetTab();
+            long evalTimeoutMs = (preTarget != null && preTarget.isLoading) ? 900L : 3500L;
             JSONObject jsOpts = new JSONObject();
             if (extraOpts != null) {
                 java.util.Iterator<String> keys = extraOpts.keys();
@@ -859,12 +891,12 @@ public class WebAutomationDriver {
                 + (desktop ? "if(window.__acidBridge.enforceDesktopViewport)window.__acidBridge.enforceDesktopViewport(true);" : "")
                 + "return JSON.stringify(window.__acidBridge.observe(" + optsStr + "));"
                 + "})()";
-            String raw = evaluateJsSync(expr, 3500);
+            String raw = evaluateJsSync(expr, evalTimeoutMs);
             if ("BRIDGE_MISSING".equals(raw) && injectBridgeScriptSync()) {
                 raw = evaluateJsSync(
                     "(function(){return (window.__acidBridge&&window.__acidBridge.observe)?JSON.stringify(window.__acidBridge.observe("
                         + optsStr + ")):'BRIDGE_MISSING';})()",
-                    3500
+                    evalTimeoutMs
                 );
             }
             if (raw != null && raw.contains("NO_TARGET_TAB")) {
@@ -1059,15 +1091,32 @@ public class WebAutomationDriver {
             boolean isFirst = true;
             while (true) {
                 String checkExpr = "(function(){\n" +
-                    "  if (!window.__acidBridge || !window.__acidBridge.checkCondition) return JSON.stringify({ok:false, error:'BRIDGE_NOT_READY'});\n" +
-                    "  return JSON.stringify(window.__acidBridge.checkCondition(" +
+                    "  if (window.__acidBridge && window.__acidBridge.checkCondition) {\n" +
+                    "    return JSON.stringify(window.__acidBridge.checkCondition(" +
                     JSONObject.quote(cond) + ", " +
                     (tgt != null ? JSONObject.quote(tgt) : "null") + ", " +
                     effectiveQuietMs + ", " +
                     isFirst + "));\n" +
+                    "  }\n" +
+                    "  if ('stable' === " + JSONObject.quote(cond) + " && (document.readyState === 'interactive' || document.readyState === 'complete') && document.body) {\n" +
+                    "    var bodyTxt = (document.body.innerText || document.body.textContent || '').trim();\n" +
+                    "    if (bodyTxt.length > 0 || document.body.children.length > 0) {\n" +
+                    "      var now = Date.now();\n" +
+                    "      var sig = bodyTxt.length + ':' + document.body.children.length;\n" +
+                    "      var p = window.__veilStableProbe;\n" +
+                    "      if (!p || p.sig !== sig) {\n" +
+                    "        p = window.__veilStableProbe = { start: (p ? p.start : now), lastChange: now, sig: sig };\n" +
+                    "      }\n" +
+                    "      var quietElapsed = now - p.lastChange;\n" +
+                    "      return JSON.stringify({ ok: true, satisfied: (quietElapsed >= " + effectiveQuietMs + "), fallback: true, readyState: document.readyState, quietElapsedMs: quietElapsed });\n" +
+                    "    }\n" +
+                    "  }\n" +
+                    "  return JSON.stringify({ok:false, error:'BRIDGE_NOT_READY'});\n" +
                     "})()";
                 checks++;
-                String raw = evaluateJsSync(checkExpr, 1500);
+                BrowserController.TabSession curWaitTab = resolveTargetTab();
+                long checkTimeoutMs = (curWaitTab != null && curWaitTab.isLoading) ? 900L : 1500L;
+                String raw = evaluateJsSync(checkExpr, checkTimeoutMs);
                 JSONObject res = null;
                 if (raw != null && raw.startsWith("{")) {
                     try {
@@ -1080,12 +1129,18 @@ public class WebAutomationDriver {
                     lastCheck = res;
                     if (res.optBoolean("ok", false)) {
                         isFirst = false; // baseline is only established once the bridge actually answered
+                        if (res.optBoolean("fallback", false)) {
+                            injectBridgeScriptSync();
+                        }
                         if (res.optBoolean("satisfied", false)) {
                             satisfied = true;
                             break;
                         }
                     } else {
                         String e = res.optString("error", "");
+                        if ("BRIDGE_NOT_READY".equals(e)) {
+                            injectBridgeScriptSync();
+                        }
                         if ("NO_ACTIVE_TAB".equals(e) || "NO_TARGET_TAB".equals(e)
                             || "GECKO_JS_BRIDGE_UNAVAILABLE".equals(e) || "GECKO_TAB_NOT_FOUND".equals(e)
                             || "MAIN_LOOPER_UNSUPPORTED".equals(e) || "NO_HANDLER".equals(e)) {
@@ -1337,6 +1392,12 @@ public class WebAutomationDriver {
             final JSONObject hit = prep.optJSONObject("hit") != null ? prep.optJSONObject("hit") : new JSONObject();
             final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
 
+            final List<Integer> tabIdsBefore = mHost != null ? mHost.getTabIds() : java.util.Collections.<Integer>emptyList();
+            final BrowserController.TabSession activeTabBefore = mHost != null ? mHost.getActiveTab() : null;
+            final int activeTabIdBefore = activeTabBefore != null ? activeTabBefore.id : -1;
+            final String targetTabUrlBefore = initialTab != null && initialTab.url != null ? initialTab.url : "";
+            final boolean targetTabLoadingBefore = initialTab != null && initialTab.isLoading;
+
             boolean isForeground = isEffectiveTargetTabActive();
             if (useNativeMotionEvent && isForeground) {
                 final AtomicReference<Float> viewXRef = new AtomicReference<Float>(0f);
@@ -1403,7 +1464,7 @@ public class WebAutomationDriver {
                     try {
                         tapLatch.await(2000, TimeUnit.MILLISECONDS);
                         if (dispatchedRef[0]) {
-                            Thread.sleep(120);
+                            Thread.sleep(150);
                         }
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
@@ -1415,29 +1476,59 @@ public class WebAutomationDriver {
                 }
                 ensureDesktopOverviewIfZoomedSync();
 
-                String stateRaw = evaluateJsSync("(function(){ return JSON.stringify(window.__acidBridge.getState()); })()", 2000);
-                JSONObject stateAfter = (stateRaw != null && stateRaw.startsWith("{"))
-                    ? new JSONObject(stateRaw)
-                    : new JSONObject();
-                int revAfter = stateAfter.optInt("revision", revBefore);
-                String urlAfter = stateAfter.optString("url", urlBefore);
-                String activeAfter = stateAfter.optString("activeTag", "") + "#" + stateAfter.optString("activeId", "");
+                final List<Integer> tabIdsAfter = mHost != null ? mHost.getTabIds() : java.util.Collections.<Integer>emptyList();
+                final BrowserController.TabSession activeTabAfter = mHost != null ? mHost.getActiveTab() : null;
+                final int activeTabIdAfter = activeTabAfter != null ? activeTabAfter.id : -1;
+                int openedTabId = -1;
+                for (Integer tid : tabIdsAfter) {
+                    if (tid != null && !tabIdsBefore.contains(tid)) {
+                        openedTabId = tid;
+                    }
+                }
+                boolean tabOpened = openedTabId > 0 || tabIdsAfter.size() > tabIdsBefore.size();
+                boolean activeTabChanged = activeTabIdBefore > 0 && activeTabIdAfter > 0 && activeTabIdAfter != activeTabIdBefore;
+                String targetTabUrlAfter = initialTab != null && initialTab.url != null ? initialTab.url : "";
+                boolean targetTabLoadingAfter = initialTab != null && initialTab.isLoading;
+                boolean tabUrlChanged = !targetTabUrlBefore.isEmpty() && !targetTabUrlAfter.isEmpty()
+                    && !targetTabUrlBefore.equals(targetTabUrlAfter);
+                boolean navigationStarted = tabUrlChanged || (targetTabLoadingAfter && !targetTabLoadingBefore);
+
+                int revAfter = revBefore;
+                String urlAfter = urlBefore;
+                String activeAfter = activeBefore;
+                if (!tabOpened && !activeTabChanged) {
+                    long stateTimeout = (initialTab != null && initialTab.isLoading) ? 900L : 2000L;
+                    String stateRaw = evaluateJsSync("(function(){ return window.__acidBridge && window.__acidBridge.getState ? JSON.stringify(window.__acidBridge.getState()) : '{}'; })()", stateTimeout);
+                    JSONObject stateAfter = (stateRaw != null && stateRaw.startsWith("{"))
+                        ? new JSONObject(stateRaw)
+                        : new JSONObject();
+                    revAfter = stateAfter.optInt("revision", revBefore);
+                    urlAfter = stateAfter.optString("url", urlBefore);
+                    activeAfter = stateAfter.optString("activeTag", "") + "#" + stateAfter.optString("activeId", "");
+                }
 
                 boolean domChanged = (revAfter > revBefore);
-                boolean urlChanged = !urlBefore.isEmpty() && !urlBefore.equals(urlAfter);
+                boolean urlChanged = (!urlBefore.isEmpty() && !urlBefore.equals(urlAfter)) || tabUrlChanged;
                 boolean focusChanged = !activeBefore.equals(activeAfter);
-                boolean effectChanged = domChanged || urlChanged || focusChanged;
+                boolean effectChanged = domChanged || urlChanged || focusChanged || tabOpened || activeTabChanged || navigationStarted;
                 String strategy = isGeckoTapRef[0] ? "GECKOVIEW_NATIVE_MOTION_EVENT" : "ANDROID_NATIVE_MOTION_EVENT";
 
                 mHost.emitLog("[CLICK] [" + targetRef + "] \"" + label + "\" @(" +
                     Math.round(viewXRef.get()) + "," + Math.round(viewYRef.get()) + ")" +
-                    (reResolved ? " (re-resolved via " + matchedBy + ")" : ""));
+                    (reResolved ? " (re-resolved via " + matchedBy + ")" : "") +
+                    (openedTabId > 0 ? " (opened_tab_id=" + openedTabId + ")" : ""));
 
                 JSONObject effect = new JSONObject();
                 effect.put("changed", effectChanged);
                 effect.put("dom_mutations", Math.max(0, revAfter - revBefore));
                 effect.put("url_changed", urlChanged);
                 effect.put("focus_changed", focusChanged);
+                effect.put("tab_opened", tabOpened);
+                effect.put("active_tab_changed", activeTabChanged);
+                effect.put("navigation_started", navigationStarted);
+                if (openedTabId > 0) {
+                    effect.put("opened_tab_id", openedTabId);
+                }
 
                 hit.put("strategy", strategy);
                 hit.put("ref", targetRef);
@@ -1453,6 +1544,9 @@ public class WebAutomationDriver {
                 receipt.put("verified", verified);
                 receipt.put("re_resolved", reResolved);
                 receipt.put("matchedBy", matchedBy);
+                if (openedTabId > 0) {
+                    receipt.put("opened_tab_id", openedTabId);
+                }
                 receipt.put("hit", hit);
                 receipt.put("effect", effect);
                 if (!verified) {
@@ -1470,9 +1564,44 @@ public class WebAutomationDriver {
                     3000
                 );
                 ensureDesktopOverviewIfZoomedSync();
+                JSONObject jsRes = new JSONObject(jsRaw);
+                final List<Integer> tabIdsAfter = mHost != null ? mHost.getTabIds() : java.util.Collections.<Integer>emptyList();
+                final BrowserController.TabSession activeTabAfter = mHost != null ? mHost.getActiveTab() : null;
+                final int activeTabIdAfter = activeTabAfter != null ? activeTabAfter.id : -1;
+                int openedTabId = -1;
+                for (Integer tid : tabIdsAfter) {
+                    if (tid != null && !tabIdsBefore.contains(tid)) {
+                        openedTabId = tid;
+                    }
+                }
+                boolean tabOpened = openedTabId > 0 || tabIdsAfter.size() > tabIdsBefore.size();
+                boolean activeTabChanged = activeTabIdBefore > 0 && activeTabIdAfter > 0 && activeTabIdAfter != activeTabIdBefore;
+                String targetTabUrlAfter = initialTab != null && initialTab.url != null ? initialTab.url : "";
+                boolean targetTabLoadingAfter = initialTab != null && initialTab.isLoading;
+                boolean tabUrlChanged = !targetTabUrlBefore.isEmpty() && !targetTabUrlAfter.isEmpty()
+                    && !targetTabUrlBefore.equals(targetTabUrlAfter);
+                boolean navigationStarted = tabUrlChanged || (targetTabLoadingAfter && !targetTabLoadingBefore);
+                if (tabOpened || activeTabChanged || navigationStarted) {
+                    JSONObject eff = jsRes.optJSONObject("effect");
+                    if (eff == null) {
+                        eff = new JSONObject();
+                        jsRes.put("effect", eff);
+                    }
+                    eff.put("changed", true);
+                    eff.put("tab_opened", tabOpened);
+                    eff.put("active_tab_changed", activeTabChanged);
+                    eff.put("navigation_started", navigationStarted);
+                    if (tabUrlChanged) eff.put("url_changed", true);
+                    if (openedTabId > 0) {
+                        eff.put("opened_tab_id", openedTabId);
+                        jsRes.put("opened_tab_id", openedTabId);
+                    }
+                    jsRes.put("verified", !occluded);
+                }
                 mHost.emitLog("[CLICK] JS-Synthetic [" + targetRef + "] \"" + label + "\"" +
-                    (reResolved ? " (re-resolved via " + matchedBy + ")" : ""));
-                return new JSONObject(jsRaw);
+                    (reResolved ? " (re-resolved via " + matchedBy + ")" : "") +
+                    (openedTabId > 0 ? " (opened_tab_id=" + openedTabId + ")" : ""));
+                return jsRes;
             }
         } catch (Exception e) {
             Log.e(TAG, "clickTargetSync failed for " + (targetOpts != null ? targetOpts.toString() : "{}"), e);
@@ -1824,8 +1953,10 @@ public class WebAutomationDriver {
             }
             opts.put("maxChars", maxChars > 0 ? maxChars : 8000);
             opts.put("includeLinks", includeLinks);
-            String expr = "(function(){ return JSON.stringify(window.__acidBridge.readPage(" + opts.toString() + ")); })()";
-            String raw = evaluateJsSync(expr, 4000);
+            String expr = "(function(){ return (window.__acidBridge && window.__acidBridge.readPage) ? JSON.stringify(window.__acidBridge.readPage(" + opts.toString() + ")) : JSON.stringify({ok:false, error:'BRIDGE_NOT_READY'}); })()";
+            BrowserController.TabSession curPre = resolveTargetTab();
+            long readTimeout = (curPre != null && curPre.isLoading) ? 1500L : 4000L;
+            String raw = evaluateJsSync(expr, readTimeout);
             JSONObject res = new JSONObject(raw);
             BrowserController.TabSession cur = resolveTargetTab();
             if (cur != null) {

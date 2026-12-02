@@ -524,8 +524,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20012, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.11", BuildInfo.VERSION_NAME);
+    assertEquals(20013, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.12", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -939,8 +939,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void geckoAutomationBridgeAndMcpSchemaContract() throws Exception {
-    assertEquals(20012, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.11", BuildInfo.VERSION_NAME);
+    assertEquals(20013, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.12", BuildInfo.VERSION_NAME);
 
     // 1. MCP tools/list excludes bash while internal OpenAI schema keeps bash
     JSONArray openAiTools = AcidSandboxTools.buildToolsSchema();
@@ -970,10 +970,10 @@ public class VeilGeckoUnitTest {
     for (int i = 0; i < actions.length(); i++) {
       actionSet.add(actions.getString(i));
     }
-    for (String req : Arrays.asList("read", "drag", "press", "batch", "containers", "tabs", "back", "reload")) {
+    for (String req : Arrays.asList("read", "drag", "press", "batch", "containers", "container_create", "cookies", "tabs", "back", "reload")) {
       assertTrue("Missing browser action: " + req, actionSet.contains(req));
     }
-    for (String p : Arrays.asList("tab_id", "container_id", "background", "from_x", "from_y", "to_x", "to_y", "key", "steps", "max_chars", "include_links")) {
+    for (String p : Arrays.asList("tab_id", "container_id", "background", "from_x", "from_y", "to_x", "to_y", "key", "steps", "max_chars", "include_links", "name", "proxy_mode", "proxy_url", "op", "domain", "cookies")) {
       assertTrue("Missing browser property: " + p, props.has(p));
     }
 
@@ -1041,6 +1041,33 @@ public class VeilGeckoUnitTest {
     String ctrlSrc = new String(Files.readAllBytes(ctrlFile.toPath()), StandardCharsets.UTF_8);
     assertTrue(ctrlSrc.contains("goBackInTab("));
     assertTrue(ctrlSrc.contains("reloadTab("));
+    assertTrue(ctrlSrc.contains("recoverGeckoTabSession("));
+    assertTrue(ctrlSrc.contains("cancelPendingPermissionsForTab("));
+    assertTrue(ctrlSrc.contains("if (!active.geckoFirstPaintDone)"));
+
+    File promptFile = resolveGeckoAppFile("src/main/java/com/ziro/veil/gecko/VeilGeckoPromptHelper.java");
+    String promptSrc = new String(Files.readAllBytes(promptFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(promptSrc.contains("dismissPromptsForSession("));
+    assertTrue(promptSrc.contains("dismissAllPrompts("));
+
+    assertTrue(runtimeSrc.contains("exportContainerCookies("));
+    assertTrue(runtimeSrc.contains("importContainerCookies("));
+    assertTrue(runtimeSrc.contains("clearContainerCookies("));
+    assertTrue(runtimeSrc.contains("clearCookiesSync("));
+
+    // 4. Unified tabs(list) engine label resolution
+    BrowserController.TabSession homeTab = new BrowserController.TabSession(1, null, "default");
+    homeTab.url = BrowserController.HOME_URL;
+    homeTab.usingGecko = false;
+    assertEquals("internal-home", AcidSandboxTools.resolveTabEngineLabel(homeTab));
+
+    BrowserController.TabSession lazyGeckoTab = new BrowserController.TabSession(2, null, "c1");
+    lazyGeckoTab.url = "https://example.com";
+    lazyGeckoTab.usingGecko = false;
+    lazyGeckoTab.pendingLazyLoad = true;
+    assertEquals("gecko-lazy", AcidSandboxTools.resolveTabEngineLabel(lazyGeckoTab));
+
+    assertEquals("gecko", AcidSandboxTools.resolveTabEngineLabel(geckoTab));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

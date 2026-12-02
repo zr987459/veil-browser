@@ -817,7 +817,253 @@ async function runGeckoAutomationSuite() {
   assert.strictEqual(stateAfterTabClose.framesByTabId[20], undefined);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+async function testDirectStoreIdContainerResolution() {
+  const g = createHarness();
+  await g.emitPortMessage({
+    type: 'syncRoutes',
+    containerProxies: {
+      veil_default: { type: 'direct' },
+      veil_c1: { type: 'http', host: '127.0.0.1', port: 18081 },
+      veil_c3: { type: 'direct' },
+    },
+  });
+  // Before cookieStoreToContext has any mapping for veil_c3, storeId 'firefox-container-veil_c3'
+  // must resolve directly to { type: 'direct' } instead of failing closed with { cancel: true }.
+  const decision = g.emitProxyRequest({
+    url: 'https://example.org/test',
+    cookieStoreId: 'firefox-container-veil_c3',
+    tabId: 99,
+  });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(decision)), { type: 'direct' });
+  const state = g.hooks.exports.getState();
+  assert.strictEqual(state.cookieStoreToContext['firefox-container-veil_c3'], 'veil_c3');
+}
+
+function testAgentBridgeObserveAndReadEnhancements() {
+  const bridgePath = path.join(
+    __dirname,
+    '..',
+    'gecko-app/app/src/main/assets/agent_bridge.js'
+  );
+  const bridgeCode = fs.readFileSync(bridgePath, 'utf8');
+
+  function makeEl(tag, opts) {
+    const o = opts || {};
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: o.id || '',
+      className: o.className || '',
+      name: o.name || '',
+      href: o.href || '',
+      value: o.value || '',
+      textContent: o.textContent || '',
+      innerText: o.innerText || '',
+      hidden: !!o.hidden,
+      disabled: !!o.disabled,
+      children: [],
+      childNodes: [],
+      style: Object.assign({ display: 'block', visibility: 'visible', opacity: '1', zIndex: '0', cursor: 'default' }, o.style || {}),
+      attrs: Object.assign({}, o.attrs || {}),
+      rect: Object.assign({ left: 10, top: 10, right: 110, bottom: 50, width: 100, height: 40 }, o.rect || {}),
+      parentElement: null,
+      previousElementSibling: null,
+      nextElementSibling: null,
+      isConnected: true,
+      getAttribute(k) {
+        if (k === 'id') return this.id || null;
+        if (k === 'class') return this.className || null;
+        if (k === 'href') return this.href || null;
+        return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+      },
+      hasAttribute(k) {
+        return this.getAttribute(k) !== null;
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      getBoundingClientRect() {
+        return this.rect;
+      },
+      getClientRects() {
+        return [this.rect];
+      },
+      closest() {
+        return null;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+      querySelectorAll(sel) {
+        const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+        const out = [];
+        function matchSingle(node, s) {
+          if (s.startsWith('.')) {
+            const cls = s.slice(1);
+            return (' ' + (node.className || '') + ' ').includes(' ' + cls + ' ');
+          }
+          if (s === '[role="dialog"]') return node.getAttribute('role') === 'dialog';
+          if (s === '[aria-modal="true"]') return node.getAttribute('aria-modal') === 'true';
+          if (s === 'a[href]') return node.tagName === 'A' && !!node.href;
+          if (s === 'svg' || s === 'img' || s === 'i') return node.tagName.toLowerCase() === s;
+          if (s === '[class*="icon"]') return (node.className || '').includes('icon');
+          return node.tagName.toLowerCase() === s.toLowerCase();
+        }
+        function dfs(n) {
+          for (const c of n.children || []) {
+            if (parts.some((p) => matchSingle(c, p))) out.push(c);
+            dfs(c);
+          }
+        }
+        dfs(this);
+        return out;
+      },
+      appendChild(child) {
+        const prev = this.children[this.children.length - 1] || null;
+        if (prev) {
+          prev.nextElementSibling = child;
+          child.previousElementSibling = prev;
+        }
+        child.parentElement = this;
+        this.children.push(child);
+        this.childNodes.push(child);
+        return child;
+      },
+    };
+    if (o.textContent) {
+      el.childNodes.push({ nodeType: 3, nodeValue: o.textContent });
+    }
+    return el;
+  }
+
+  function runBridgeWithDom(buildDomFn) {
+    const doc = {
+      title: 'Test Page',
+      readyState: 'complete',
+      documentElement: { clientWidth: 360, clientHeight: 720, scrollHeight: 1200, scrollTop: 0 },
+      body: makeEl('body', { rect: { left: 0, top: 0, right: 360, bottom: 1200, width: 360, height: 1200 } }),
+      getElementById(id) {
+        const all = [this.body];
+        while (all.length) {
+          const cur = all.shift();
+          if (cur.id === id) return cur;
+          for (const c of cur.children || []) all.push(c);
+        }
+        return null;
+      },
+      querySelector(sel) {
+        return this.body.querySelector(sel);
+      },
+      querySelectorAll(sel) {
+        return this.body.querySelectorAll(sel);
+      },
+      elementFromPoint() {
+        return null;
+      },
+    };
+    buildDomFn(doc);
+    const win = {
+      innerWidth: 360,
+      innerHeight: 720,
+      scrollY: 0,
+      location: { href: 'https://example.org/app' },
+      document: doc,
+      getComputedStyle(el) {
+        return el.style || { display: 'block', visibility: 'visible', opacity: '1' };
+      },
+    };
+    const sandbox = {
+      window: win,
+      document: doc,
+      location: win.location,
+      Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+      URL,
+      Set,
+      Map,
+      Array,
+      Object,
+      JSON,
+      Math,
+      Number,
+      String,
+      Boolean,
+      RegExp,
+      Date,
+      Proxy,
+      MutationObserver: undefined,
+    };
+    vm.runInNewContext(bridgeCode, sandbox);
+    return win.__acidBridge;
+  }
+
+  // 14.1 Empty page (0 elements) with offset=0 must NOT emit OFFSET_OUT_OF_BOUNDS
+  const emptyBridge = runBridgeWithDom((doc) => {
+    doc.body.appendChild(makeEl('p', { textContent: 'Empty static notice' }));
+  });
+  const emptyObs = emptyBridge.observe({ offset: 0, limit: 180 });
+  assert.strictEqual(emptyObs.ok, true);
+  assert.strictEqual(emptyObs.elementCount, 0);
+  assert.ok(!emptyObs.compactText.includes('OFFSET_OUT_OF_BOUNDS'), 'offset=0 with 0 elements must not trigger OFFSET_OUT_OF_BOUNDS');
+  const oobObs = emptyBridge.observe({ offset: 5, limit: 180 });
+  assert.ok(oobObs.compactText.includes('OFFSET_OUT_OF_BOUNDS'), 'offset > 0 exceeding total must still report OFFSET_OUT_OF_BOUNDS');
+
+  // 14.2 Modal prioritization + icon-only near="..." context + Vue/Vant SPA readPage fallback
+  const modalBridge = runBridgeWithDom((doc) => {
+    const main = makeEl('main', { textContent: 'Header' });
+    doc.body.appendChild(main);
+    // Background buttons
+    for (let i = 0; i < 4; i++) {
+      doc.body.appendChild(makeEl('button', { textContent: 'BgItem ' + i, rect: { left: 10, top: 80 + i * 50, right: 200, bottom: 120 + i * 50, width: 190, height: 40 } }));
+    }
+    // Card with icon-only button without text or aria-label
+    const card = makeEl('div', { className: 'van-card', rect: { left: 10, top: 300, right: 340, bottom: 380, width: 330, height: 80 } });
+    const cardTitle = makeEl('span', { textContent: 'Task Reward Card Item Long Name', rect: { left: 15, top: 310, right: 220, bottom: 335, width: 205, height: 25 } });
+    const iconBtn = makeEl('button', { rect: { left: 260, top: 310, right: 300, bottom: 350, width: 40, height: 40 } });
+    iconBtn.appendChild(makeEl('svg'));
+    card.appendChild(cardTitle);
+    card.appendChild(iconBtn);
+    doc.body.appendChild(card);
+
+    // Modal appended at end of body with high zIndex
+    const dialog = makeEl('div', {
+      className: 'van-popup',
+      attrs: { role: 'dialog', 'aria-modal': 'true' },
+      style: { display: 'block', visibility: 'visible', opacity: '1', zIndex: '2005', position: 'fixed' },
+      rect: { left: 20, top: 150, right: 340, bottom: 450, width: 320, height: 300 },
+    });
+    const closeBtn = makeEl('i', { className: 'van-icon van-icon-cross van-popup__close-icon', rect: { left: 300, top: 160, right: 324, bottom: 184, width: 24, height: 24 } });
+    const confirmBtn = makeEl('button', { textContent: 'Confirm Modal', rect: { left: 120, top: 380, right: 240, bottom: 420, width: 120, height: 40 } });
+    dialog.appendChild(closeBtn);
+    dialog.appendChild(confirmBtn);
+    doc.body.appendChild(dialog);
+
+    doc.body.innerText = 'Task Reward 1\nTask Reward 1\nEarn 500 coins\nTask Reward 2\nEarn 800 coins\n' + 'x'.repeat(200);
+  });
+
+  const modalObs = modalBridge.observe({ offset: 0, limit: 180 });
+  assert.strictEqual(modalObs.ok, true);
+  assert.ok(modalObs.elements.length >= 6);
+  // First elements must come from the prioritized modal
+  assert.strictEqual(modalObs.elements[0].tag, 'i');
+  assert.strictEqual(modalObs.elements[1].label, 'Confirm Modal');
+  // Icon-only button has near context <= 24 chars
+  const iconMeta = modalObs.elements.find((e) => e.tag === 'button' && !e.label);
+  assert.ok(iconMeta && iconMeta.near && iconMeta.near.length <= 24, 'Expected near context <= 24 chars on icon-only button');
+  assert.ok(modalObs.compactText.includes('near="'), 'compactText must render near="..." for icon-only button');
+
+  // 14.3 readPage supports options object AND SPA innerText fallback with deduplicated lines
+  const readRes = modalBridge.readPage({ maxChars: 2000, includeLinks: false });
+  assert.strictEqual(readRes.ok, true);
+  assert.ok(readRes.content.includes('Task Reward 1'));
+  assert.ok(readRes.text === readRes.content);
+  const occurrences = readRes.content.split('Task Reward 1').length - 1;
+  assert.strictEqual(occurrences, 1, 'Expected deduplicated visible lines in readPage fallback');
+}
+
+main()
+  .then(() => testDirectStoreIdContainerResolution())
+  .then(() => testAgentBridgeObserveAndReadEnhancements())
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

@@ -175,6 +175,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public volatile boolean geckoFirstPaintDone = false;
         public volatile boolean geckoReviving = false;
         public volatile GeckoSession.SessionState geckoSessionState = null;
+        public final List<Runnable> pendingPermissionCancels = new ArrayList<Runnable>();
 
         public boolean isGoogleAuthCompatActive() {
             String m = activeGoogleAuthMode;
@@ -372,6 +373,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         mUserscriptManager = new UserscriptManager(context);
         mUserscriptManager.setHost(new UserscriptHostBridge(this, mUserscriptManager, mMainHandler, context));
         mContainerManager = new VeilContainerManager(context);
+        mContainerManager.setOnContainersMutatedListener(new VeilContainerManager.OnContainersMutatedListener() {
+            @Override
+            public void onContainersMutated() {
+                syncGeckoProxyRoutesAsync(null);
+            }
+        });
         mSubscriptionManager = new VeilProxySubscriptionManager(context);
         mMihomoEngine = new VeilMihomoEngine(context);
         mNodeProbeManager = new VeilNodeProbeManager(mSubscriptionManager, mMihomoEngine);
@@ -886,14 +893,32 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     callback.reject();
                     return;
                 }
+                final java.util.concurrent.atomic.AtomicBoolean settled = new java.util.concurrent.atomic.AtomicBoolean(false);
+                final Runnable cancelHook = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (settled.compareAndSet(false, true)) {
+                            try { callback.reject(); } catch (Throwable ignored) {}
+                        }
+                    }
+                };
+                synchronized (tab.pendingPermissionCancels) {
+                    tab.pendingPermissionCancels.add(cancelHook);
+                }
                 mListener.onRuntimePermissionsRequested(permissions, new RuntimePermissionCallback() {
                     @Override
                     public void onResult(boolean granted) {
-                        if (granted) {
-                            callback.grant();
-                        } else {
-                            callback.reject();
+                        synchronized (tab.pendingPermissionCancels) {
+                            tab.pendingPermissionCancels.remove(cancelHook);
                         }
+                        if (!settled.compareAndSet(false, true)) return;
+                        try {
+                            if (granted) {
+                                callback.grant();
+                            } else {
+                                callback.reject();
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 });
             }
@@ -906,6 +931,19 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 if (perm == null) {
                     return GeckoResult.fromValue(ContentPermission.VALUE_DENY);
                 }
+                if (perm.permission == PERMISSION_MEDIA_KEY_SYSTEM_ACCESS) {
+                    // Silently grant DRM/EME by default unless explicitly denied in site privacy settings
+                    String drmOrigin = VeilSitePrivacyManager.normalizeOrigin(perm.uri);
+                    if (drmOrigin.isEmpty()) drmOrigin = VeilSitePrivacyManager.normalizeOrigin(tab.url);
+                    if (mSitePrivacyManager != null && !drmOrigin.isEmpty()) {
+                        String pol = mSitePrivacyManager.resolveEffectivePolicy(
+                            tab.containerId, drmOrigin, VeilSitePrivacyManager.PERM_PROTECTED_MEDIA);
+                        if (VeilSitePrivacyManager.POLICY_DENY.equals(pol)) {
+                            return GeckoResult.fromValue(ContentPermission.VALUE_DENY);
+                        }
+                    }
+                    return GeckoResult.fromValue(ContentPermission.VALUE_ALLOW);
+                }
                 if (getControlMode() == AgentOverlayView.MODE_AGENT) {
                     return GeckoResult.fromValue(ContentPermission.VALUE_DENY);
                 }
@@ -914,8 +952,6 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     permType = VeilSitePrivacyManager.PERM_GEOLOCATION;
                 } else if (perm.permission == PERMISSION_DESKTOP_NOTIFICATION) {
                     permType = VeilSitePrivacyManager.PERM_NOTIFICATIONS;
-                } else if (perm.permission == PERMISSION_MEDIA_KEY_SYSTEM_ACCESS) {
-                    permType = VeilSitePrivacyManager.PERM_PROTECTED_MEDIA;
                 } else if (perm.permission == PERMISSION_AUTOPLAY_INAUDIBLE
                     || perm.permission == PERMISSION_AUTOPLAY_AUDIBLE) {
                     boolean blockAutoplay = mSitePrivacyManager != null && mSitePrivacyManager.isBlockAutoplayMedia();
@@ -939,10 +975,27 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     String policy = mSitePrivacyManager.resolveEffectivePolicy(cid, origin, permType);
                     if (VeilSitePrivacyManager.POLICY_ALLOW.equals(policy)) {
                         final GeckoResult<Integer> res = new GeckoResult<Integer>();
+                        final java.util.concurrent.atomic.AtomicBoolean settled = new java.util.concurrent.atomic.AtomicBoolean(false);
+                        final Runnable cancelHook = new Runnable() {
+                            @Override
+                            public void run() {
+                                if (settled.compareAndSet(false, true)) {
+                                    try { res.complete(ContentPermission.VALUE_DENY); } catch (Throwable ignored) {}
+                                }
+                            }
+                        };
+                        synchronized (tab.pendingPermissionCancels) {
+                            tab.pendingPermissionCancels.add(cancelHook);
+                        }
                         ensureRuntimePermissionsForTypes(Collections.singletonList(permType), null, new RuntimePermissionCallback() {
                             @Override
                             public void onResult(boolean granted) {
-                                res.complete(granted ? ContentPermission.VALUE_ALLOW : ContentPermission.VALUE_DENY);
+                                synchronized (tab.pendingPermissionCancels) {
+                                    tab.pendingPermissionCancels.remove(cancelHook);
+                                }
+                                if (settled.compareAndSet(false, true)) {
+                                    res.complete(granted ? ContentPermission.VALUE_ALLOW : ContentPermission.VALUE_DENY);
+                                }
                             }
                         });
                         return res;
@@ -957,6 +1010,22 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 }
                 final GeckoResult<Integer> result = new GeckoResult<Integer>();
                 final PendingPermissionState state = new PendingPermissionState();
+                final java.util.concurrent.atomic.AtomicBoolean settled = new java.util.concurrent.atomic.AtomicBoolean(false);
+                final Runnable cancelHook = new Runnable() {
+                    @Override
+                    public void run() {
+                        state.canceled = true;
+                        if (mListener != null) {
+                            try { mListener.onSitePermissionPromptCanceled(state.requestId); } catch (Throwable ignored) {}
+                        }
+                        if (settled.compareAndSet(false, true)) {
+                            try { result.complete(ContentPermission.VALUE_DENY); } catch (Throwable ignored) {}
+                        }
+                    }
+                };
+                synchronized (tab.pendingPermissionCancels) {
+                    tab.pendingPermissionCancels.add(cancelHook);
+                }
                 final List<String> permTypes = Collections.singletonList(permType);
                 SitePermissionPrompt prompt = new SitePermissionPrompt(
                     state.requestId,
@@ -967,13 +1036,17 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         @Override
                         public void run() {
                             if (state.canceled) {
-                                result.complete(ContentPermission.VALUE_DENY);
+                                synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
+                                if (settled.compareAndSet(false, true)) result.complete(ContentPermission.VALUE_DENY);
                                 return;
                             }
                             ensureRuntimePermissionsForTypes(permTypes, state, new RuntimePermissionCallback() {
                                 @Override
                                 public void onResult(boolean granted) {
-                                    result.complete(granted ? ContentPermission.VALUE_ALLOW : ContentPermission.VALUE_DENY);
+                                    synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
+                                    if (settled.compareAndSet(false, true)) {
+                                        result.complete(granted ? ContentPermission.VALUE_ALLOW : ContentPermission.VALUE_DENY);
+                                    }
                                 }
                             });
                         }
@@ -982,7 +1055,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         @Override
                         public void run() {
                             if (state.canceled) {
-                                result.complete(ContentPermission.VALUE_DENY);
+                                synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
+                                if (settled.compareAndSet(false, true)) result.complete(ContentPermission.VALUE_DENY);
                                 return;
                             }
                             if (mSitePrivacyManager != null && !origin.isEmpty()) {
@@ -991,7 +1065,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                             ensureRuntimePermissionsForTypes(permTypes, state, new RuntimePermissionCallback() {
                                 @Override
                                 public void onResult(boolean granted) {
-                                    result.complete(granted ? ContentPermission.VALUE_ALLOW : ContentPermission.VALUE_DENY);
+                                    synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
+                                    if (settled.compareAndSet(false, true)) {
+                                        result.complete(granted ? ContentPermission.VALUE_ALLOW : ContentPermission.VALUE_DENY);
+                                    }
                                 }
                             });
                         }
@@ -999,10 +1076,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     new Runnable() {
                         @Override
                         public void run() {
+                            synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
                             if (mSitePrivacyManager != null && !origin.isEmpty()) {
                                 mSitePrivacyManager.setSitePermission(cid, origin, permType, VeilSitePrivacyManager.POLICY_DENY);
                             }
-                            result.complete(ContentPermission.VALUE_DENY);
+                            if (settled.compareAndSet(false, true)) {
+                                result.complete(ContentPermission.VALUE_DENY);
+                            }
                         }
                     }
                 );
@@ -1052,12 +1132,28 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     callback.reject();
                     return;
                 }
+                final java.util.concurrent.atomic.AtomicBoolean settled = new java.util.concurrent.atomic.AtomicBoolean(false);
                 if (allAllow) {
+                    final Runnable cancelHook = new Runnable() {
+                        @Override
+                        public void run() {
+                            if (settled.compareAndSet(false, true)) {
+                                try { callback.reject(); } catch (Throwable ignored) {}
+                            }
+                        }
+                    };
+                    synchronized (tab.pendingPermissionCancels) {
+                        tab.pendingPermissionCancels.add(cancelHook);
+                    }
                     ensureRuntimePermissionsForTypes(permTypes, null, new RuntimePermissionCallback() {
                         @Override
                         public void onResult(boolean granted) {
-                            if (granted) callback.grant(chosenVideo, chosenAudio);
-                            else callback.reject();
+                            synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
+                            if (!settled.compareAndSet(false, true)) return;
+                            try {
+                                if (granted) callback.grant(chosenVideo, chosenAudio);
+                                else callback.reject();
+                            } catch (Throwable ignored) {}
                         }
                     });
                     return;
@@ -1067,6 +1163,21 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     return;
                 }
                 final PendingPermissionState state = new PendingPermissionState();
+                final Runnable cancelHook = new Runnable() {
+                    @Override
+                    public void run() {
+                        state.canceled = true;
+                        if (mListener != null) {
+                            try { mListener.onSitePermissionPromptCanceled(state.requestId); } catch (Throwable ignored) {}
+                        }
+                        if (settled.compareAndSet(false, true)) {
+                            try { callback.reject(); } catch (Throwable ignored) {}
+                        }
+                    }
+                };
+                synchronized (tab.pendingPermissionCancels) {
+                    tab.pendingPermissionCancels.add(cancelHook);
+                }
                 SitePermissionPrompt prompt = new SitePermissionPrompt(
                     state.requestId,
                     origin.isEmpty() ? (uri != null ? uri : tab.url) : origin,
@@ -1076,12 +1187,15 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         @Override
                         public void run() {
                             if (state.canceled) {
-                                callback.reject();
+                                synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
+                                if (settled.compareAndSet(false, true)) callback.reject();
                                 return;
                             }
                             ensureRuntimePermissionsForTypes(permTypes, state, new RuntimePermissionCallback() {
                                 @Override
                                 public void onResult(boolean granted) {
+                                    synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
+                                    if (!settled.compareAndSet(false, true)) return;
                                     if (granted) callback.grant(chosenVideo, chosenAudio);
                                     else callback.reject();
                                 }
@@ -1092,7 +1206,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         @Override
                         public void run() {
                             if (state.canceled) {
-                                callback.reject();
+                                synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
+                                if (settled.compareAndSet(false, true)) callback.reject();
                                 return;
                             }
                             if (mSitePrivacyManager != null && !origin.isEmpty()) {
@@ -1103,6 +1218,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                             ensureRuntimePermissionsForTypes(permTypes, state, new RuntimePermissionCallback() {
                                 @Override
                                 public void onResult(boolean granted) {
+                                    synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
+                                    if (!settled.compareAndSet(false, true)) return;
                                     if (granted) callback.grant(chosenVideo, chosenAudio);
                                     else callback.reject();
                                 }
@@ -1112,12 +1229,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     new Runnable() {
                         @Override
                         public void run() {
+                            synchronized (tab.pendingPermissionCancels) { tab.pendingPermissionCancels.remove(cancelHook); }
                             if (mSitePrivacyManager != null && !origin.isEmpty()) {
                                 for (int i = 0; i < permTypes.size(); i++) {
                                     mSitePrivacyManager.setSitePermission(cid, origin, permTypes.get(i), VeilSitePrivacyManager.POLICY_DENY);
                                 }
                             }
-                            callback.reject();
+                            if (settled.compareAndSet(false, true)) callback.reject();
                         }
                     }
                 );
@@ -1144,6 +1262,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 tab.isLoading = false;
                 tab.progress = 100;
                 if (success) {
+                    tab.geckoFirstPaintDone = true;
+                    tab.geckoNeedsRevive = false;
                     syncGeckoPageZoomForTab(tab);
                 }
                 if (success && isRealWebPageUrl(tab.url)) {
@@ -1435,7 +1555,11 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         if (mGeckoView != null) {
             if (active.usingGecko && active.geckoSession != null) {
-                mGeckoView.coverUntilFirstPaint(AcidTheme.bg(mDarkMode));
+                if (!active.geckoFirstPaintDone) {
+                    mGeckoView.coverUntilFirstPaint(AcidTheme.bg(mDarkMode));
+                } else {
+                    mGeckoView.setBackgroundColor(AcidTheme.bg(mDarkMode));
+                }
                 if (mGeckoView.getSession() != active.geckoSession) {
                     mGeckoView.releaseSession();
                     mGeckoView.setSession(active.geckoSession);
@@ -2786,8 +2910,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             try { toRemove.snapshot.recycle(); } catch (Throwable ignored) {}
             toRemove.snapshot = null;
         }
+        cancelPendingPermissionsForTab(toRemove);
         if (toRemove.geckoSession != null) {
-            if (wasActive && mGeckoView != null) {
+            if (mGeckoPromptHelper != null) {
+                mGeckoPromptHelper.dismissPromptsForSession(toRemove.geckoSession);
+            }
+            if (mGeckoView != null && (wasActive || mGeckoView.getSession() == toRemove.geckoSession)) {
                 try { mGeckoView.releaseSession(); } catch (Throwable ignored) {}
             }
             if (mGeckoExtManager != null) {
@@ -2831,6 +2959,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 switchToTab(mTabs.get(newActiveIndex).id);
             }
         } else {
+            syncActiveRenderSurface();
             if (mListener != null) {
                 mListener.onTabsChanged(mTabs.size(), mActiveTab != null ? mActiveTab.id : -1);
             }
@@ -3216,6 +3345,86 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return AgentLockChromeOverlay.isChromeLocked(
             getControlMode(), mAgentTargetLost, mAgentBoundTabId, activeId
         );
+    }
+
+    private void cancelPendingPermissionsForTab(TabSession tab) {
+        if (tab == null) return;
+        List<Runnable> cancels;
+        synchronized (tab.pendingPermissionCancels) {
+            if (tab.pendingPermissionCancels.isEmpty()) return;
+            cancels = new ArrayList<Runnable>(tab.pendingPermissionCancels);
+            tab.pendingPermissionCancels.clear();
+        }
+        for (Runnable r : cancels) {
+            if (r != null) {
+                try { r.run(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    @Override
+    public int getTabCount() {
+        return mTabs.size();
+    }
+
+    @Override
+    public int getNewestTabId() {
+        return mTabs.isEmpty() ? -1 : mTabs.get(mTabs.size() - 1).id;
+    }
+
+    @Override
+    public List<Integer> getTabIds() {
+        List<Integer> ids = new ArrayList<Integer>(mTabs.size());
+        for (TabSession t : mTabs) {
+            if (t != null) ids.add(t.id);
+        }
+        return ids;
+    }
+
+    @Override
+    public boolean recoverGeckoTabSession(final int tabId) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return recoverGeckoTabSessionOnMain(tabId);
+        }
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final boolean[] ok = new boolean[] { false };
+        mMainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ok[0] = recoverGeckoTabSessionOnMain(tabId);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        return ok[0];
+    }
+
+    private boolean recoverGeckoTabSessionOnMain(int tabId) {
+        TabSession tab = getTabById(tabId);
+        if (tab == null || !tab.usingGecko) return false;
+        boolean sessionDead = tab.geckoSession == null || !tab.geckoSession.isOpen() || tab.geckoNeedsRevive;
+        if (sessionDead) {
+            reviveGeckoTabSession(tab, false);
+            return true;
+        }
+        if (tab == mActiveTab) {
+            syncActiveRenderSurface();
+        } else {
+            try {
+                tab.geckoSession.setActive(false);
+            } catch (Throwable ignored) {}
+            if (mGeckoExtManager != null) {
+                mGeckoExtManager.setTabActive(tab.geckoSession, false);
+            }
+        }
+        return true;
     }
 
     @Override
@@ -5438,6 +5647,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 public void run() {
                     if (tab == mActiveTab) {
                         syncActiveRenderSurface();
+                    } else if (tab.geckoSession != null) {
+                        try { tab.geckoSession.setActive(false); } catch (Throwable ignored) {}
+                        if (mGeckoExtManager != null) mGeckoExtManager.setTabActive(tab.geckoSession, false);
                     }
                     if (tab.geckoSession != null && url.equals(tab.url)) {
                         tab.geckoSession.loadUri(url);
@@ -5633,7 +5845,11 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             mGeckoRuntime.applyPreferredColorScheme(dark);
         }
         if (mGeckoView != null) {
-            mGeckoView.coverUntilFirstPaint(AcidTheme.bg(dark));
+            if (mActiveTab != null && mActiveTab.usingGecko && !mActiveTab.geckoFirstPaintDone) {
+                mGeckoView.coverUntilFirstPaint(AcidTheme.bg(dark));
+            } else {
+                mGeckoView.setBackgroundColor(AcidTheme.bg(dark));
+            }
         }
         for (TabSession t : mTabs) {
             applyDarkModeToSettings(t.webView, dark);
@@ -5917,7 +6133,11 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                                     return;
                                 }
                                 try {
-                                    mGeckoView.coverUntilFirstPaint(AcidTheme.bg(mDarkMode));
+                                    if (!resumeTab.geckoFirstPaintDone) {
+                                        mGeckoView.coverUntilFirstPaint(AcidTheme.bg(mDarkMode));
+                                    } else {
+                                        mGeckoView.setBackgroundColor(AcidTheme.bg(mDarkMode));
+                                    }
                                     if (mGeckoView.getSession() == resumeTab.geckoSession) {
                                         mGeckoView.releaseSession();
                                     }
@@ -6560,6 +6780,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         List<TabSession> tabsCopy = new ArrayList<TabSession>(mTabs);
         mTabs.clear();
         mActiveTab = null;
+        if (mGeckoPromptHelper != null) {
+            mGeckoPromptHelper.dismissAllPrompts();
+        }
         if (mGeckoPinchZoom != null) {
             try { mGeckoPinchZoom.detach(); } catch (Exception ignored) {}
             mGeckoPinchZoom = null;
@@ -6569,6 +6792,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         for (TabSession t : tabsCopy) {
             if (t != null) {
+                cancelPendingPermissionsForTab(t);
                 if (t.geckoSession != null) {
                     try { t.geckoSession.close(); } catch (Throwable ignored) {}
                     t.geckoSession = null;

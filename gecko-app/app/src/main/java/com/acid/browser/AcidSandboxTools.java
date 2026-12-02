@@ -134,6 +134,8 @@ public class AcidSandboxTools {
                     "- 'download': Open the browser's built-in multi-threaded download confirmation sheet for a direct file URL.\n" +
                     "- 'set_mode': Switch browser identity ('mode': 'desktop'|'mobile'), or toggle 'som' (true/false).\n" +
                     "- 'containers': List configured privacy/proxy containers (id, name, proxy, tab count).\n" +
+                    "- 'container_create': Create an isolated privacy/proxy container ('name', 'proxy_mode': 'direct'|'manual', optional 'proxy_url', 'color').\n" +
+                    "- 'cookies': Manage container cookies in Gecko ('op': 'get'|'set'|'clear', optional 'container_id', 'url'|'domain', 'cookies').\n" +
                     "- 'tabs': Manage tabs ('tab_action': 'list'|'new'|'switch'|'close', optional 'tab_id', 'url', 'container_id', 'background').\n" +
                     "- 'back': Navigate back in target tab history.\n" +
                     "- 'reload': Reload target webpage.\n" +
@@ -141,10 +143,10 @@ public class AcidSandboxTools {
                     new String[]{
                         "observe", "read", "screenshot", "navigate", "click", "fill", "select",
                         "scroll", "drag", "press", "batch", "wait", "eval", "upload", "download",
-                        "set_mode", "containers", "tabs", "back", "reload", "request_takeover"
+                        "set_mode", "containers", "container_create", "cookies", "tabs", "back", "reload", "request_takeover"
                     }
                 ));
-                browserProps.put("url", prop("string", "Target URL for 'navigate', 'download', or 'tabs' (new)."));
+                browserProps.put("url", prop("string", "Target URL for 'navigate', 'download', 'tabs' (new), or 'cookies'."));
                 browserProps.put("save_path", prop("string", "Optional workspace-relative path for 'screenshot' (inside acid_workspace/, ending with .png, .jpg, or .jpeg) to save the captured image file at the exact returned resolution. Protected workspace files are rejected."));
                 browserProps.put("file_path", prop("string", "Workspace-relative file path for 'upload' (inside acid_workspace/, e.g. 'report.pdf'). Protected workspace files are rejected."));
                 browserProps.put("file_paths", propStringArray("List of workspace-relative file paths for multi-file 'upload' (inside acid_workspace/)."));
@@ -167,7 +169,14 @@ public class AcidSandboxTools {
                 browserProps.put("som", prop("boolean", "Optional for 'screenshot' (draw [e1..eN] element boxes strictly onto the screenshot image without altering the webpage DOM) or 'set_mode'."));
                 browserProps.put("tab_action", prop("string", "Sub-action for 'tabs': 'list', 'new', 'switch', 'close'."));
                 browserProps.put("tab_id", prop("integer", "Optional target tab ID for any browser action (allows driving background tabs without switching foreground), or target tab ID for 'tabs' switch/close."));
-                browserProps.put("container_id", prop("string", "Optional container ID for 'tabs' (tab_action='new'), e.g. 'veil_default' or an id from action='containers'."));
+                browserProps.put("container_id", prop("string", "Optional container ID for 'tabs' (tab_action='new') or 'cookies', e.g. 'default'/'c1' or an id from action='containers'."));
+                browserProps.put("name", prop("string", "Container display name for 'container_create'."));
+                browserProps.put("proxy_mode", propEnum("string", "Proxy mode for 'container_create': 'direct' or 'manual'.", new String[]{"direct", "manual"}));
+                browserProps.put("proxy_url", prop("string", "Upstream proxy URL for 'container_create' when proxy_mode='manual' (e.g. 'http://127.0.0.1:7890' or 'socks5://user:pass@host:port')."));
+                browserProps.put("color", prop("string", "Optional hex badge color for 'container_create' (e.g. '#3B82F6')."));
+                browserProps.put("op", propEnum("string", "Cookie operation for 'cookies': 'get', 'set', or 'clear'.", new String[]{"get", "set", "clear"}));
+                browserProps.put("domain", prop("string", "Optional domain filter or fallback domain for 'cookies' (e.g. 'example.com')."));
+                browserProps.put("cookies", prop("string", "Cookies payload for 'cookies' (op='set'): Cookie-Editor JSON array, Netscape cookies.txt, or 'k1=v1; k2=v2' string."));
                 browserProps.put("background", prop("boolean", "Optional for 'tabs' (tab_action='new'): when true, create the new tab in the background without switching foreground."));
                 browserProps.put("x", prop("number", "X coordinate for 'click'/'upload' in the selected 'coord_space' (default: screenshot pixel coordinate after screenshot, else view pixel coordinate)."));
                 browserProps.put("y", prop("number", "Y coordinate for 'click'/'upload' in the selected 'coord_space' (default: screenshot pixel coordinate after screenshot, else view pixel coordinate)."));
@@ -581,7 +590,7 @@ public class AcidSandboxTools {
         }
         final WebAutomationDriver driver = mController != null ? mController.getAutomationDriver() : null;
         final BrowserController.TabSession explicitTab;
-        if (args.has("tab_id") && !"tabs".equals(action) && !"containers".equals(action) && mController != null) {
+        if (args.has("tab_id") && !"tabs".equals(action) && !"containers".equals(action) && !"container_create".equals(action) && mController != null) {
             int reqTabId = args.optInt("tab_id", -1);
             if (reqTabId <= 0) {
                 return new ToolExecResult("Error: INVALID_TAB_ID: tab_id must be a positive integer.", false, null);
@@ -649,16 +658,20 @@ public class AcidSandboxTools {
             }
             StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: READ] ===\n");
             if (readRes.has("tabId")) {
+                BrowserController.TabSession readTab = mController.getTabById(readRes.optInt("tabId", -1));
+                String readEngine = readTab != null ? resolveTabEngineLabel(readTab) : readRes.optString("engine", "");
                 sb.append("Tab: #").append(readRes.optInt("tabId"))
-                  .append(" | Engine: ").append(readRes.optString("engine", ""))
+                  .append(" | Engine: ").append(readEngine)
                   .append(" | Container: ").append(readRes.optString("containerId", "")).append("\n");
             }
             sb.append("Title: ").append(readRes.optString("title", "")).append("\n");
             sb.append("URL: ").append(readRes.optString("url", "")).append("\n");
+            int totalLength = readRes.optInt("totalLength", readRes.optInt("totalChars", 0));
             if (readRes.optBoolean("truncated", false)) {
-                sb.append("Truncated: true (totalLength=").append(readRes.optInt("totalLength", 0)).append(")\n");
+                sb.append("Truncated: true (totalLength=").append(totalLength).append(")\n");
             }
-            sb.append("\n").append(readRes.optString("text", "")).append("\n");
+            String readText = readRes.optString("text", readRes.optString("content", ""));
+            sb.append("\n").append(readText).append("\n");
             JSONArray links = readRes.optJSONArray("links");
             if (links != null && links.length() > 0) {
                 sb.append("\nLinks (").append(links.length()).append("):\n");
@@ -669,6 +682,149 @@ public class AcidSandboxTools {
                 }
             }
             return new ToolExecResult(sb.toString(), false, null);
+        }
+
+        if ("container_create".equals(action)) {
+            if (mController == null || mController.getContainerManager() == null) {
+                return new ToolExecResult("Error: Browser controller or container manager unavailable", false, null);
+            }
+            String name = args.optString("name", "").trim();
+            if (name.isEmpty()) {
+                return new ToolExecResult("Error: MISSING_NAME: browser(action='container_create') requires 'name'.", false, null);
+            }
+            String proxyMode = args.optString("proxy_mode", "direct").trim().toLowerCase(Locale.US);
+            if (!"direct".equals(proxyMode) && !"manual".equals(proxyMode)) {
+                return new ToolExecResult("Error: INVALID_PROXY_MODE: proxy_mode must be 'direct' or 'manual'.", false, null);
+            }
+            String proxyUrl = args.optString("proxy_url", "").trim();
+            if ("manual".equals(proxyMode)) {
+                if (proxyUrl.isEmpty() || "direct".equalsIgnoreCase(proxyUrl)) {
+                    return new ToolExecResult("Error: MISSING_PROXY_URL: proxy_url is required when proxy_mode='manual'.", false, null);
+                }
+                if (!VeilProxySubscriptionManager.isVeilNodeUri(proxyUrl)
+                    && VeilProxyTunnel.ProxyEndpoint.parse(proxyUrl) == null) {
+                    return new ToolExecResult("Error: INVALID_PROXY_URL: Invalid proxy_url format '" + proxyUrl + "'. Expected http://, https://, socks://, or socks5://.", false, null);
+                }
+            } else {
+                proxyUrl = "";
+            }
+            String color = args.optString("color", "").trim();
+            VeilContainerManager cm = mController.getContainerManager();
+            VeilContainerEnv.Profile profile = VeilContainerEnv.createAuto();
+            final String finalProxyUrl = proxyUrl;
+            final VeilContainerManager.Container created = cm.createContainerWithProfileAndColor(
+                name,
+                color.isEmpty() ? null : color,
+                profile,
+                finalProxyUrl,
+                true
+            );
+            final CountDownLatch syncLatch = new CountDownLatch(1);
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        mController.syncGeckoProxyRoutesAsync(new Runnable() {
+                            @Override
+                            public void run() {
+                                syncLatch.countDown();
+                            }
+                        });
+                    } catch (Throwable t) {
+                        syncLatch.countDown();
+                    }
+                }
+            });
+            syncLatch.await(3000, TimeUnit.MILLISECONDS);
+            JSONObject receipt = new JSONObject();
+            receipt.put("ok", true);
+            receipt.put("container_id", created.id);
+            receipt.put("name", created.label);
+            receipt.put("color", created.color);
+            receipt.put("proxy_mode", created.hasProxy() ? "manual" : "direct");
+            receipt.put("proxy", created.hasProxy() ? created.maskedProxyDisplay() : "direct");
+            StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: CONTAINER_CREATE] ===\n");
+            sb.append("Created: [container_id=").append(created.id).append("] ")
+              .append(created.label)
+              .append(" | color=").append(created.color)
+              .append(" | proxy=").append(created.hasProxy() ? created.maskedProxyDisplay() : "direct")
+              .append("\nResult: ").append(receipt.toString());
+            return new ToolExecResult(sb.toString(), false, null);
+        }
+
+        if ("cookies".equals(action)) {
+            if (mController == null) {
+                return new ToolExecResult("Error: Browser controller unavailable", false, null);
+            }
+            com.ziro.veil.gecko.VeilGeckoRuntime rt = mController.getGeckoRuntime();
+            if (rt == null) {
+                return new ToolExecResult("Error: GeckoRuntime unavailable", false, null);
+            }
+            String op = args.optString("op", "get").trim().toLowerCase(Locale.US);
+            if (!"get".equals(op) && !"set".equals(op) && !"clear".equals(op)) {
+                return new ToolExecResult("Error: INVALID_OP: cookies 'op' must be 'get', 'set', or 'clear'.", false, null);
+            }
+            VeilContainerManager cm = mController.getContainerManager();
+            String containerId;
+            if (args.has("container_id") && !args.optString("container_id", "").trim().isEmpty()) {
+                containerId = VeilContainerManager.normalizeContainerId(args.optString("container_id"));
+                if (cm != null && !cm.hasContainer(containerId)) {
+                    return new ToolExecResult("Error: CONTAINER_NOT_FOUND: container_id='" + containerId + "' does not exist.", false, null);
+                }
+            } else if (explicitTab != null) {
+                containerId = explicitTab.containerId;
+            } else {
+                BrowserController.TabSession cur = mController.getTargetTab();
+                containerId = cur != null ? cur.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+            }
+            String rawUrl = args.optString("url", "").trim();
+            String rawDomain = args.optString("domain", "").trim().toLowerCase(Locale.US);
+            if (rawDomain.isEmpty() && !rawUrl.isEmpty()) {
+                rawDomain = VeilCookieManager.extractRawHost(rawUrl);
+            }
+            if (rawUrl.isEmpty() && !rawDomain.isEmpty()) {
+                rawUrl = "https://" + rawDomain + "/";
+            }
+
+            if ("get".equals(op)) {
+                List<VeilCookieManager.CookieEntry> entries = rt.exportContainerCookies(containerId, rawDomain, 8000L);
+                String jsonStr = VeilCookieManager.formatCookieEditorJson(entries, rawDomain, true);
+                StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: COOKIES (GET)] ===\n");
+                sb.append("container_id=").append(containerId)
+                  .append(" | domain=").append(rawDomain.isEmpty() ? "*" : rawDomain)
+                  .append(" | count=").append(entries.size()).append("\n")
+                  .append(jsonStr);
+                return new ToolExecResult(sb.toString(), false, null);
+            }
+            if ("set".equals(op)) {
+                Object rawCookiesObj = args.opt("cookies");
+                String rawCookies = rawCookiesObj instanceof JSONArray
+                    ? rawCookiesObj.toString()
+                    : args.optString("cookies", "").trim();
+                if (rawCookies.isEmpty()) {
+                    return new ToolExecResult("Error: MISSING_COOKIES: cookies(op='set') requires 'cookies'.", false, null);
+                }
+                List<VeilCookieManager.CookieEntry> parsed = VeilCookieManager.parseImportedCookies(rawCookies, rawDomain);
+                if (parsed.isEmpty()) {
+                    return new ToolExecResult("Error: NO_VALID_COOKIES: Unable to parse any valid cookies from payload.", false, null);
+                }
+                boolean ok = rt.importContainerCookies(containerId, rawUrl, rawDomain, parsed, 8000L);
+                JSONObject receipt = new JSONObject();
+                receipt.put("ok", ok);
+                receipt.put("op", "set");
+                receipt.put("container_id", containerId);
+                receipt.put("domain", rawDomain.isEmpty() ? "*" : rawDomain);
+                receipt.put("imported_count", parsed.size());
+                return new ToolExecResult("=== [BROWSER ACTION: COOKIES (SET)] ===\n" + receipt.toString(), false, null);
+            }
+            int removed = rt.clearContainerCookies(containerId, rawDomain, 8000L);
+            JSONObject receipt = new JSONObject();
+            receipt.put("ok", removed >= 0);
+            receipt.put("op", "clear");
+            receipt.put("container_id", containerId);
+            receipt.put("domain", rawDomain.isEmpty() ? "*" : rawDomain);
+            receipt.put("removed_count", Math.max(0, removed));
+            return new ToolExecResult("=== [BROWSER ACTION: COOKIES (CLEAR)] ===\n" + receipt.toString(), false, null);
         }
 
         if ("screenshot".equals(action)) {
@@ -1155,7 +1311,7 @@ public class AcidSandboxTools {
                 if (createdTab != null) {
                     sb.append("Created: tab_id=").append(createdTab.id)
                       .append(" | container_id=").append(createdTab.containerId)
-                      .append(" | engine=").append(createdTab.usingGecko ? "gecko" : "webview")
+                      .append(" | engine=").append(resolveTabEngineLabel(createdTab))
                       .append(" | background=").append(mController.getActiveTab() == null || mController.getActiveTab().id != createdTab.id)
                       .append("\n");
                 }
@@ -1169,7 +1325,7 @@ public class AcidSandboxTools {
                 sb.append(active != null && active.id == t.id ? "* " : "  ")
                   .append("[tab_id=").append(t.id).append("] ")
                   .append("[container=").append(t.containerId).append(" (").append(cName).append(")] ")
-                  .append("[engine=").append(t.usingGecko ? "gecko" : "webview").append("]")
+                  .append("[engine=").append(resolveTabEngineLabel(t)).append("]")
                   .append(boundId == t.id ? " [bound]" : "")
                   .append(t.isLoading ? " [loading]" : "")
                   .append(" ")
@@ -1511,6 +1667,19 @@ public class AcidSandboxTools {
         } finally {
             uploadManager.disarm(slot);
         }
+    }
+
+    static String resolveTabEngineLabel(BrowserController.TabSession tab) {
+        if (tab == null) return "unknown";
+        if (tab.usingGecko) return "gecko";
+        String u = tab.url != null ? tab.url.trim() : "";
+        if (u.isEmpty() || "about:blank".equalsIgnoreCase(u) || BrowserController.isHomeUrl(u)) {
+            return "internal-home";
+        }
+        if (tab.pendingLazyLoad && (u.startsWith("http://") || u.startsWith("https://"))) {
+            return "gecko-lazy";
+        }
+        return "webview";
     }
 
     private JSONObject cleanReceipt(JSONObject r) {

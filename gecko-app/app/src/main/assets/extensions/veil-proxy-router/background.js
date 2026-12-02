@@ -330,6 +330,17 @@ function resolveRawSpec(details) {
       const hit = getRawSpecForContext(mapped);
       if (hit) return hit;
     }
+
+    if (storeId.startsWith("firefox-container-")) {
+      const suffix = storeId.slice("firefox-container-".length);
+      if (suffix) {
+        const suffixHit = getRawSpecForContext(suffix);
+        if (suffixHit) {
+          bindContextCookieStoreInMemory(suffix, storeId);
+          return suffixHit;
+        }
+      }
+    }
   }
 
   if (tabId >= 0 && tabIdToContext[tabId]) {
@@ -2014,7 +2025,7 @@ function connectNativePort() {
     port.onMessage.addListener(handleMessage);
     port.onDisconnect.addListener(() => {
       port = null;
-      reconnectTimer = setTimeout(connectNativePort, 1500);
+      reconnectTimer = setTimeout(connectNativePort, 250);
     });
     port.postMessage({
       type: "ready",

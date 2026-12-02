@@ -660,6 +660,8 @@ public final class VeilGeckoRuntime {
                         try {
                             p.postMessage(cached);
                         } catch (Throwable ignored) {}
+                    } else if (mLastContainerManager != null) {
+                        reSyncRoutesIfAvailable();
                     } else {
                         flushReadyCallbacks();
                     }
@@ -1453,6 +1455,62 @@ public final class VeilGeckoRuntime {
             Thread.currentThread().interrupt();
         }
         return okRef.get();
+    }
+
+    /**
+     * Synchronously clears cookies for {@code containerId} (optionally filtered by {@code domain}).
+     * @return removed cookie count ({@code >= 0}) on success, or {@code -1} on timeout/failure.
+     */
+    public int clearCookiesSync(
+        @Nullable String containerId,
+        @Nullable String domain,
+        long timeoutMs
+    ) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Log.w(TAG, "clearCookiesSync called on MainLooper; returning -1 to avoid deadlock");
+            return -1;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        final int[] countRef = new int[] { -1 };
+        clearCookiesAsync(containerId, domain, (ok, count, error) -> {
+            if (ok) {
+                countRef[0] = Math.max(0, count);
+            }
+            latch.countDown();
+        });
+        try {
+            latch.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return countRef[0];
+    }
+
+    @NonNull
+    public List<VeilCookieManager.CookieEntry> exportContainerCookies(
+        @Nullable String containerId,
+        @Nullable String domain,
+        long timeoutMs
+    ) {
+        return exportCookiesSync(containerId, domain, timeoutMs);
+    }
+
+    public boolean importContainerCookies(
+        @Nullable String containerId,
+        @Nullable String fallbackUrl,
+        @Nullable String fallbackDomain,
+        @NonNull List<VeilCookieManager.CookieEntry> entries,
+        long timeoutMs
+    ) {
+        return importCookiesSync(containerId, fallbackUrl, fallbackDomain, entries, timeoutMs);
+    }
+
+    public int clearContainerCookies(
+        @Nullable String containerId,
+        @Nullable String domain,
+        long timeoutMs
+    ) {
+        return clearCookiesSync(containerId, domain, timeoutMs);
     }
 
     // ------------------------------------------------------------------ Gecko Automation RPC
