@@ -6,11 +6,15 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.acid.browser.AcidIcons;
+import com.acid.browser.AcidLocale;
 import com.acid.browser.AcidOverlay;
 import com.acid.browser.AcidSandboxTools;
+import com.acid.browser.AcidSettings;
 import com.acid.browser.AgentOverlayView;
 import com.acid.browser.BrowserController;
 import com.acid.browser.BrowserDataStore;
+import com.acid.browser.BrowserMenuSheet;
 import com.acid.browser.BuildInfo;
 import com.acid.browser.NetscapeBookmarkCodec;
 import com.acid.browser.OverlayStackManager;
@@ -529,8 +533,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20017, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.16", BuildInfo.VERSION_NAME);
+    assertEquals(20018, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.17", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -944,8 +948,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void geckoAutomationBridgeAndMcpSchemaContract() throws Exception {
-    assertEquals(20017, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.16", BuildInfo.VERSION_NAME);
+    assertEquals(20018, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.17", BuildInfo.VERSION_NAME);
 
     // 1. MCP tools/list excludes bash while internal OpenAI schema keeps bash
     JSONArray openAiTools = AcidSandboxTools.buildToolsSchema();
@@ -1334,8 +1338,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta15AutoplayBackgroundParallelSpeedAndAccuracyContracts() throws Exception {
-    assertEquals(20017, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.16", BuildInfo.VERSION_NAME);
+    assertEquals(20018, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.17", BuildInfo.VERSION_NAME);
 
     // A. Autoplay permissions must be checked BEFORE MODE_AGENT deny gate
     File ctrlFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
@@ -1419,8 +1423,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta16McpKeepAliveAndAmbientGlowContracts() throws Exception {
-    assertEquals(20017, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.16", BuildInfo.VERSION_NAME);
+    assertEquals(20018, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.17", BuildInfo.VERSION_NAME);
 
     // 1. VeilKeepAliveService combined state machine & notification strings
     VeilKeepAliveService.resetStateForTests();
@@ -1561,6 +1565,121 @@ public class VeilGeckoUnitTest {
     String activitySrc = new String(Files.readAllBytes(activityFile.toPath()), StandardCharsets.UTF_8);
     assertTrue("BrowserActivity must request POST_NOTIFICATIONS for MCP", activitySrc.contains("POST_NOTIFICATIONS"));
     assertTrue("BrowserActivity must listen for ACTION_BROADCAST_STOP_MCP", activitySrc.contains("ACTION_BROADCAST_STOP_MCP"));
+  }
+
+  @Test
+  public void beta17DualBottomMenuAndToolboxSplitContracts() throws Exception {
+    assertEquals(20018, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.17", BuildInfo.VERSION_NAME);
+
+    // 1. Verify 11 + 11 golden split, page counts (2 pages each), exact order & zero duplicates
+    List<String> generalTitles = BrowserMenuSheet.getGeneralTileTitles();
+    List<String> toolboxTitles = BrowserMenuSheet.getToolboxTileTitles();
+    assertEquals(11, generalTitles.size());
+    assertEquals(11, toolboxTitles.size());
+    assertEquals(2, BrowserMenuSheet.computePageCount(generalTitles.size()));
+    assertEquals(2, BrowserMenuSheet.computePageCount(toolboxTitles.size()));
+
+    assertEquals(
+        Arrays.asList(
+            "日间模式", "无痕模式", "书签收藏", "历史浏览",
+            "电脑模式", "下载管理", "全屏模式", "设置",
+            "Acid Agent", "添加到桌面", "关于"
+        ),
+        generalTitles
+    );
+    assertEquals(
+        Arrays.asList(
+            "容器隔离", "代理订阅", "MCP", "防指纹",
+            "广告拦截", "Cookie 与保活", "隐私与权限", "脚本管理",
+            "扩展应用", "模型配置", "技能管理"
+        ),
+        toolboxTitles
+    );
+
+    Set<String> merged = new HashSet<>();
+    merged.addAll(generalTitles);
+    merged.addAll(toolboxTitles);
+    assertEquals("Combined menu + toolbox tiles must have 22 unique items", 22, merged.size());
+
+    // 2. Verify all 22 TileSpecs wire through to MenuActionListener cleanly
+    final Set<String> invoked = new HashSet<>();
+    BrowserMenuSheet.MenuActionListener spy = new BrowserMenuSheet.MenuActionListener() {
+      @Override public void onToggleDarkMode() { invoked.add("dark"); }
+      @Override public void onToggleIncognitoMode() { invoked.add("incognito"); }
+      @Override public void onOpenBookmarks() { invoked.add("bookmarks"); }
+      @Override public void onOpenHistory() { invoked.add("history"); }
+      @Override public void onToggleDesktopMode() { invoked.add("desktop"); }
+      @Override public void onOpenDownloads() { invoked.add("downloads"); }
+      @Override public void onOpenAgentFloatingWindow() { invoked.add("agent"); }
+      @Override public void onOpenModelProviderConfig() { invoked.add("model"); }
+      @Override public void onOpenAbout() { invoked.add("about"); }
+      @Override public void onOpenMcp() { invoked.add("mcp"); }
+      @Override public void onOpenExtensionsHub() { invoked.add("extensions"); }
+      @Override public void onOpenUserscripts() { invoked.add("userscripts"); }
+      @Override public void onOpenSkills() { invoked.add("skills"); }
+      @Override public void onOpenAdBlock() { invoked.add("adblock"); }
+      @Override public void onOpenStealth() { invoked.add("stealth"); }
+      @Override public void onOpenContainers() { invoked.add("containers"); }
+      @Override public void onOpenProxySubscriptions() { invoked.add("proxy"); }
+      @Override public void onOpenCookieKeepAlive() { invoked.add("cookie"); }
+      @Override public void onOpenPrivacyCenter() { invoked.add("privacy"); }
+      @Override public void onOpenSettings() { invoked.add("settings"); }
+      @Override public void onToggleFullscreenMode() { invoked.add("fullscreen"); }
+      @Override public void onAddToHomeScreen() { invoked.add("addhome"); }
+    };
+
+    List<BrowserMenuSheet.TileSpec> generalSpecs = BrowserMenuSheet.buildGeneralTiles(spy);
+    List<BrowserMenuSheet.TileSpec> toolboxSpecs = BrowserMenuSheet.buildToolboxTiles(spy);
+    assertEquals(11, generalSpecs.size());
+    assertEquals(11, toolboxSpecs.size());
+    for (BrowserMenuSheet.TileSpec spec : generalSpecs) {
+      assertNotNull(spec.onTap);
+      spec.onTap.run();
+    }
+    for (BrowserMenuSheet.TileSpec spec : toolboxSpecs) {
+      assertNotNull(spec.onTap);
+      spec.onTap.run();
+    }
+    assertEquals("All 22 menu actions must be wired", 22, invoked.size());
+
+    // 3. Group headers, switch capsule labels & English localization
+    assertEquals("菜单", BrowserMenuSheet.getGroupTitle(BrowserMenuSheet.GROUP_GENERAL));
+    assertEquals("工具箱", BrowserMenuSheet.getGroupTitle(BrowserMenuSheet.GROUP_TOOLBOX));
+    assertEquals("工具箱 ⇄", BrowserMenuSheet.getSwitchCapsuleText(BrowserMenuSheet.GROUP_GENERAL));
+    assertEquals("菜单 ⇄", BrowserMenuSheet.getSwitchCapsuleText(BrowserMenuSheet.GROUP_TOOLBOX));
+
+    int prevLang = AcidLocale.getLanguageIndex();
+    try {
+      AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_EN);
+      assertEquals("Menu", AcidLocale.tr("菜单"));
+      assertEquals("Toolbox", AcidLocale.tr("工具箱"));
+      assertEquals("Menu ⇄", AcidLocale.tr("菜单 ⇄"));
+      assertEquals("Toolbox ⇄", AcidLocale.tr("工具箱 ⇄"));
+      AcidLocale.applyLanguageIndex(null, AcidSettings.LANG_ZH);
+      assertEquals("菜单", AcidLocale.tr("菜单"));
+      assertEquals("工具箱", AcidLocale.tr("工具箱"));
+    } finally {
+      AcidLocale.applyLanguageIndex(null, prevLang);
+    }
+
+    // 4. Icon & BrowserActivity 6-button bottom bar + MCP dot source contracts
+    assertTrue(AcidIcons.ICON_TOOLBOX > 0);
+    File iconsFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AcidIcons.java");
+    String iconsSrc = new String(Files.readAllBytes(iconsFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("AcidIcons must define ICON_TOOLBOX", iconsSrc.contains("ICON_TOOLBOX = 64"));
+    assertTrue("AcidIcons must draw ICON_TOOLBOX path", iconsSrc.contains("case ICON_TOOLBOX:"));
+
+    File activityFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserActivity.java");
+    String activitySrc = new String(Files.readAllBytes(activityFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("BrowserActivity must declare mBtnToolbox", activitySrc.contains("private LinearLayout mBtnToolbox;"));
+    assertTrue("BrowserActivity must use AcidIcons.ICON_TOOLBOX", activitySrc.contains("AcidIcons.ICON_TOOLBOX"));
+    assertTrue("BrowserActivity must render mToolboxMcpDot indicator", activitySrc.contains("updateToolboxMcpDot()"));
+    assertTrue("BrowserActivity must wire GROUP_TOOLBOX", activitySrc.contains("BrowserMenuSheet.GROUP_TOOLBOX"));
+    assertTrue("BrowserActivity must wire GROUP_GENERAL", activitySrc.contains("BrowserMenuSheet.GROUP_GENERAL"));
+    assertTrue("BrowserActivity must set accessibility descriptions",
+        activitySrc.contains("mBtnToolbox.setContentDescription(")
+            && activitySrc.contains("mBtnMenu.setContentDescription("));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

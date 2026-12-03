@@ -94,6 +94,7 @@ public class AcidIcons {
     public static final int ICON_CHROME_STORE = 61;   // Chrome Web Store vector ring
     public static final int ICON_EDGE_STORE = 62;     // Edge Add-ons Store wave orb
     public static final int ICON_STORE = 63;          // storefront / market bag
+    public static final int ICON_TOOLBOX = 64;        // 2x2 rounded bento toolbox grid
 
     /**
      * Parses a subset of SVG path data ("M x y L x y H x V y C x1 y1 x2 y2 x y Z")
@@ -719,6 +720,14 @@ public class AcidIcons {
                 p.addRoundRect(new RectF(4.5f, 8.5f, 19.5f, 20.5f), 2.5f, 2.5f, Path.Direction.CW);
                 p.addPath(parseSvgPath("M 8.5 8.5 V 7.0 C 8.5 4.8 10.1 3.5 12.0 3.5 C 13.9 3.5 15.5 4.8 15.5 7.0 V 8.5"));
                 p.addPath(parseSvgPath("M 9.2 14.2 L 11.2 16.2 L 15.2 12.2"));
+                break;
+
+            case ICON_TOOLBOX:
+                // Crisp 2x2 rounded toolbox module grid (matching 24x24 linear stroke weight)
+                p.addRoundRect(new RectF(3.5f, 3.5f, 10.2f, 10.2f), 1.8f, 1.8f, Path.Direction.CW);
+                p.addRoundRect(new RectF(13.8f, 3.5f, 20.5f, 10.2f), 1.8f, 1.8f, Path.Direction.CW);
+                p.addRoundRect(new RectF(3.5f, 13.8f, 10.2f, 20.5f), 1.8f, 1.8f, Path.Direction.CW);
+                p.addRoundRect(new RectF(13.8f, 13.8f, 20.5f, 20.5f), 1.8f, 1.8f, Path.Direction.CW);
                 break;
 
 

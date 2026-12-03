@@ -12,6 +12,7 @@
 
     <!-- Main Menu Tiles -->
     <string name="menu_title">Menu</string>
+    <string name="menu_toolbox_title">Toolbox</string>
     <string name="menu_day_mode">Light Mode</string>
     <string name="menu_night_mode">Dark Mode</string>
     <string name="menu_incognito">Incognito</string>

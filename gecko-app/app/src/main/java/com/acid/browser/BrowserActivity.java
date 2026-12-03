@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Thin Browser Activity Orchestrator:
- * - Manages Android lifecycle, top address bar, takeover banner, and 5-button bottom toolbar
+ * - Manages Android lifecycle, top address bar, takeover banner, and 6-button bottom toolbar
  * - Coordinates all Tier-0 viewport overlays and Tier-1/2 modal sheets via {@link OverlayStackManager}
  * - Delegates all modal UI rendering, storage persistence, and script/OTA I/O to dedicated components
  */
@@ -101,7 +101,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private HorizontalScrollView mAccountStripScroll;
     private LinearLayout mAccountStripRow;
 
-    // Bottom 5-Button Toolbar
+    // Bottom 6-Button Toolbar
     private View mBottomDivider;
     private LinearLayout mBottomBar;
     private LinearLayout mBtnBack;
@@ -112,6 +112,9 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private AcidIcons.SvgIconView mIconHome;
     private LinearLayout mBtnTabs;
     private AcidIcons.TabBoxView mIconTabs;
+    private LinearLayout mBtnToolbox;
+    private AcidIcons.SvgIconView mIconToolbox;
+    private View mToolboxMcpDot;
     private LinearLayout mBtnMenu;
     private AcidIcons.SvgIconView mIconMenu;
 
@@ -304,6 +307,9 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             mBtnHome, mIconHome, locked, true, mIsDarkMode, icon, AcidTheme.RADIUS_CONTROL
         );
         AgentLockChromeOverlay.applyIconButtonLockStyle(
+            mBtnToolbox, mIconToolbox, locked, true, mIsDarkMode, icon, AcidTheme.RADIUS_CONTROL
+        );
+        AgentLockChromeOverlay.applyIconButtonLockStyle(
             mBtnMenu, mIconMenu, locked, true, mIsDarkMode, icon, AcidTheme.RADIUS_CONTROL
         );
     }
@@ -450,7 +456,17 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
         if (mDataStore.isMcpServerEnabled()) {
             maybeRequestPostNotificationsForMcp();
-            mHttpServer.start();
+            mHttpServer.start(new HttpControlServer.StartCallback() {
+                @Override
+                public void onStartResult(boolean success, String errorMessage) {
+                    if (!isFinishing() && !isDestroyed()) {
+                        updateMenuSheetCards();
+                        if (mSettingsSheet != null) {
+                            mSettingsSheet.setMcpRunning(success);
+                        }
+                    }
+                }
+            });
         }
 
         mDownloadReceiver = new BroadcastReceiver() {
@@ -2187,7 +2203,39 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         });
         bar.addView(mBtnTabs, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
+        mBtnToolbox = createBottomTabItem();
+        mBtnToolbox.setContentDescription(AcidLocale.tr("工具箱"));
+        FrameLayout toolboxIconFrame = new FrameLayout(this);
+        mIconToolbox = new AcidIcons.SvgIconView(this, AcidIcons.ICON_TOOLBOX, AcidTheme.LIGHT_ICON, 20);
+        toolboxIconFrame.addView(mIconToolbox, new FrameLayout.LayoutParams(
+            dp(20), dp(20), Gravity.CENTER
+        ));
+        mToolboxMcpDot = new View(this);
+        mToolboxMcpDot.setVisibility(View.GONE);
+        toolboxIconFrame.addView(mToolboxMcpDot, new FrameLayout.LayoutParams(
+            dp(7), dp(7), Gravity.TOP | Gravity.END
+        ));
+        mBtnToolbox.addView(toolboxIconFrame, new LinearLayout.LayoutParams(dp(26), dp(24)));
+        mBtnToolbox.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (blockIfChromeLocked()) return;
+                if (mMenuSheet != null) {
+                    if (mMenuSheet.isShowing()
+                        && mMenuSheet.getActiveGroup() == BrowserMenuSheet.GROUP_TOOLBOX) {
+                        mMenuSheet.dismiss();
+                    } else {
+                        mMenuSheet.setActiveGroup(BrowserMenuSheet.GROUP_TOOLBOX);
+                        updateMenuSheetCards();
+                        mOverlayStack.openRootModal(mMenuSheet);
+                    }
+                }
+            }
+        });
+        bar.addView(mBtnToolbox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
         mBtnMenu = createBottomTabItem();
+        mBtnMenu.setContentDescription(AcidLocale.tr("菜单"));
         mIconMenu = new AcidIcons.SvgIconView(this, AcidIcons.ICON_MENU, AcidTheme.LIGHT_ICON, 20);
         mBtnMenu.addView(mIconMenu);
         mBtnMenu.setOnClickListener(new View.OnClickListener() {
@@ -2195,9 +2243,11 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             public void onClick(View v) {
                 if (blockIfChromeLocked()) return;
                 if (mMenuSheet != null) {
-                    if (mMenuSheet.isShowing()) {
+                    if (mMenuSheet.isShowing()
+                        && mMenuSheet.getActiveGroup() == BrowserMenuSheet.GROUP_GENERAL) {
                         mMenuSheet.dismiss();
                     } else {
+                        mMenuSheet.setActiveGroup(BrowserMenuSheet.GROUP_GENERAL);
                         updateMenuSheetCards();
                         mOverlayStack.openRootModal(mMenuSheet);
                     }
@@ -2205,6 +2255,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
         });
         bar.addView(mBtnMenu, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        updateToolboxMcpDot();
 
         return bar;
     }
@@ -2283,6 +2334,12 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         if (mMenuSheet != null) {
             mMenuSheet.refreshLanguage();
             updateMenuSheetCards();
+        }
+        if (mBtnToolbox != null) {
+            mBtnToolbox.setContentDescription(AcidLocale.tr("工具箱"));
+        }
+        if (mBtnMenu != null) {
+            mBtnMenu.setContentDescription(AcidLocale.tr("菜单"));
         }
         if (mAgentFloatingView != null) {
             mAgentFloatingView.refreshLanguage();
@@ -2743,7 +2800,23 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
     }
 
+    private void updateToolboxMcpDot() {
+        if (mToolboxMcpDot == null) return;
+        boolean mcpRunning = mHttpServer != null && mHttpServer.isRunning();
+        if (!mcpRunning) {
+            mToolboxMcpDot.setVisibility(View.GONE);
+            return;
+        }
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(AcidTheme.accent(mIsDarkMode));
+        dotBg.setStroke(Math.max(1, dp(1.2f)), AcidTheme.bar(mIsDarkMode));
+        mToolboxMcpDot.setBackground(dotBg);
+        mToolboxMcpDot.setVisibility(View.VISIBLE);
+    }
+
     private void updateMenuSheetCards() {
+        updateToolboxMcpDot();
         if (mMenuSheet == null) return;
         int providerCount = (mAgentLoop != null && mAgentLoop.getModelStore() != null)
             ? mAgentLoop.getModelStore().getProviders().size() : 1;
@@ -2870,6 +2943,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             mIconTabs.setColor(icon);
         }
         syncChromeLockUi();
+        updateToolboxMcpDot();
 
         updateTopAgentButton(
             mAgentLoop != null && mAgentLoop.isRunning(),

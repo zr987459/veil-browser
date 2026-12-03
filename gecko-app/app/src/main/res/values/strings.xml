@@ -11,7 +11,8 @@
     <string name="toast_language_switched">界面语言已切换为: %1$s</string>
 
     <!-- Main Menu Tiles -->
-    <string name="menu_title">功能</string>
+    <string name="menu_title">菜单</string>
+    <string name="menu_toolbox_title">工具箱</string>
     <string name="menu_day_mode">日间模式</string>
     <string name="menu_night_mode">夜间模式</string>
     <string name="menu_incognito">无痕模式</string>

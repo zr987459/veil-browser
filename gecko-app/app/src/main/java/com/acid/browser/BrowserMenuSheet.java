@@ -19,13 +19,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Data-Driven Bottom Pop-up Menu Panel ("功能") built on {@link AcidBottomSheetView}.
+ * Data-Driven Bottom Pop-up Menu Panel ("菜单" & "工具箱") built on {@link AcidBottomSheetView}.
  *
- * <p>Driven by a declarative {@link List} of {@link TileSpec} descriptors:
+ * <p>Driven by declarative {@link List}s of {@link TileSpec} descriptors split cleanly into
+ * two balanced 11-item groups (each {@code 8 + 3}, 2 pages of {@code 4 x 2}):
  * <ul>
- *   <li>Automatically chunks tiles into {@code 4 x 2} pages and generates matching indicator dots.</li>
- *   <li>Adding or reordering a menu tile is a single {@link TileSpec} entry in the list.</li>
- *   <li>Subscribes to {@link StateSource.BoolState} bindings for reactive highlight updates.</li>
+ *   <li>{@link #GROUP_GENERAL} ("菜单"): everyday browsing controls, settings &amp; Agent.</li>
+ *   <li>{@link #GROUP_TOOLBOX} ("工具箱"): Veil container isolation, proxy, MCP, stealth, adblock, privacy &amp; AI tools.</li>
  * </ul>
  */
 public class BrowserMenuSheet extends AcidBottomSheetView {
@@ -33,6 +33,9 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
     public static final int COLS_PER_ROW = 4;
     public static final int ROWS_PER_PAGE = 2;
     public static final int TILES_PER_PAGE = COLS_PER_ROW * ROWS_PER_PAGE;
+
+    public static final int GROUP_GENERAL = 0;
+    public static final int GROUP_TOOLBOX = 1;
 
     public interface MenuActionListener {
         void onToggleDarkMode();
@@ -360,13 +363,17 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
     private final List<MenuCardItem> mTileViews = new ArrayList<MenuCardItem>();
     private final List<LinearLayout> mPageContainers = new ArrayList<LinearLayout>();
     private final List<View> mDots = new ArrayList<View>();
+    private final List<StateSource.BoolState> mObservedStates = new ArrayList<StateSource.BoolState>();
+    private final List<StateSource.Observer> mObservedListeners = new ArrayList<StateSource.Observer>();
 
     private final PagingHorizontalScrollView mHorizontalPager;
     private final LinearLayout mPagesRow;
     private final LinearLayout mIndicatorBar;
     private int mCurrentPage = 0;
+    private int mActiveGroup = GROUP_GENERAL;
 
     // Fallback states when constructed via legacy MenuActionListener
+    private final MenuActionListener mListener;
     private final StateSource.MutableBoolState mDarkState;
     private final StateSource.MutableBoolState mIncognitoState;
     private final StateSource.MutableBoolState mDesktopState;
@@ -386,7 +393,8 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         BrowserDataStore dataStore
     ) {
         super(context);
-        setTitle("功能");
+        mListener = listener;
+        setTitle(getGroupTitle(GROUP_GENERAL));
         getScrollView().setVisibility(View.GONE);
 
         mDarkState = new StateSource.MutableBoolState(false);
@@ -443,21 +451,47 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
             }
         });
 
-        setTiles(buildDefaultTiles(listener));
+        setActiveGroup(GROUP_GENERAL);
     }
 
-    private List<TileSpec> buildDefaultTiles(final MenuActionListener listener) {
+    public static String getGroupTitle(int group) {
+        return group == GROUP_TOOLBOX ? "工具箱" : "菜单";
+    }
+
+    public static String getSwitchCapsuleText(int currentGroup) {
+        return currentGroup == GROUP_TOOLBOX ? "菜单 ⇄" : "工具箱 ⇄";
+    }
+
+    public static int computePageCount(int tileCount) {
+        return Math.max(1, (tileCount + TILES_PER_PAGE - 1) / TILES_PER_PAGE);
+    }
+
+    public static List<TileSpec> buildGeneralTiles(MenuActionListener listener) {
+        return buildGeneralTiles(listener, null, null, null, null);
+    }
+
+    public static List<TileSpec> buildToolboxTiles(MenuActionListener listener) {
+        return buildToolboxTiles(listener, null, null, null, null);
+    }
+
+    public static List<TileSpec> buildGeneralTiles(
+        final MenuActionListener listener,
+        StateSource.BoolState darkState,
+        StateSource.BoolState incognitoState,
+        StateSource.BoolState desktopState,
+        StateSource.BoolState fullscreenState
+    ) {
         List<TileSpec> list = new ArrayList<TileSpec>();
 
-        // Page 1 (8 items)
+        // Page 1 (8 items: high-frequency daily browsing)
         list.add(new TileSpec(
-            AcidIcons.ICON_MOON, AcidIcons.ICON_SUN, "日间模式", "夜间模式", false, mDarkState,
+            AcidIcons.ICON_MOON, AcidIcons.ICON_SUN, "日间模式", "夜间模式", false, darkState,
             new Runnable() {
                 @Override public void run() { if (listener != null) listener.onToggleDarkMode(); }
             }
         ));
         list.add(new TileSpec(
-            AcidIcons.ICON_INCOGNITO, AcidIcons.ICON_INCOGNITO_OFF, "无痕模式", "无痕模式", false, mIncognitoState,
+            AcidIcons.ICON_INCOGNITO, AcidIcons.ICON_INCOGNITO_OFF, "无痕模式", "无痕模式", false, incognitoState,
             new Runnable() {
                 @Override public void run() { if (listener != null) listener.onToggleIncognitoMode(); }
             }
@@ -469,7 +503,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
             @Override public void run() { if (listener != null) listener.onOpenHistory(); }
         }));
         list.add(new TileSpec(
-            AcidIcons.ICON_DESKTOP, AcidIcons.ICON_MOBILE, "电脑模式", "手机模式", false, mDesktopState,
+            AcidIcons.ICON_DESKTOP, AcidIcons.ICON_MOBILE, "电脑模式", "手机模式", false, desktopState,
             new Runnable() {
                 @Override public void run() { if (listener != null) listener.onToggleDesktopMode(); }
             }
@@ -477,56 +511,20 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         list.add(TileSpec.route(AcidIcons.ICON_DOWNLOAD, "下载管理", new Runnable() {
             @Override public void run() { if (listener != null) listener.onOpenDownloads(); }
         }));
-        list.add(TileSpec.route(AcidIcons.ICON_AGENT, "Acid Agent", new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenAgentFloatingWindow(); }
-        }));
-        list.add(TileSpec.route(AcidIcons.ICON_SETTINGS, "设置", new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenSettings(); }
-        }));
-
-        // Page 2
-        list.add(TileSpec.route(AcidIcons.ICON_EXTENSION, "扩展应用", new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenExtensionsHub(); }
-        }));
-        list.add(TileSpec.route(AcidIcons.ICON_MODEL, "模型配置", new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenModelProviderConfig(); }
-        }));
-        list.add(TileSpec.routeWithStatus(AcidIcons.ICON_ADBLOCK, "广告拦截", mAdBlockState, new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenAdBlock(); }
-        }));
-        list.add(TileSpec.routeWithStatus(AcidIcons.ICON_STEALTH, "防指纹", mStealthState, new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenStealth(); }
-        }));
-        list.add(TileSpec.routeWithStatus(AcidIcons.ICON_CONTAINER, "容器隔离", mContainerState, new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenContainers(); }
-        }));
-        list.add(TileSpec.route(AcidIcons.ICON_PROXY_SUB, "代理订阅", new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenProxySubscriptions(); }
-        }));
-        list.add(TileSpec.route(AcidIcons.ICON_COOKIE, "Cookie 与保活", new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenCookieKeepAlive(); }
-        }));
-        list.add(TileSpec.route(AcidIcons.ICON_PRIVACY, "隐私与权限", new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenPrivacyCenter(); }
-        }));
-        list.add(TileSpec.route(AcidIcons.ICON_FILE, "脚本管理", new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenUserscripts(); }
-        }));
-        list.add(TileSpec.route(AcidIcons.ICON_AGENT, "技能管理", new Runnable() {
-            @Override public void run() { if (listener != null) listener.onOpenSkills(); }
-        }));
-        list.add(TileSpec.routeWithStatus(
-            AcidIcons.ICON_TERMINAL, "MCP", mMcpState,
-            new Runnable() {
-                @Override public void run() { if (listener != null) listener.onOpenMcp(); }
-            }
-        ));
         list.add(new TileSpec(
-            AcidIcons.ICON_FULLSCREEN, AcidIcons.ICON_FULLSCREEN, "全屏模式", "全屏模式", false, mFullscreenState,
+            AcidIcons.ICON_FULLSCREEN, AcidIcons.ICON_FULLSCREEN, "全屏模式", "全屏模式", false, fullscreenState,
             new Runnable() {
                 @Override public void run() { if (listener != null) listener.onToggleFullscreenMode(); }
             }
         ));
+        list.add(TileSpec.route(AcidIcons.ICON_SETTINGS, "设置", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenSettings(); }
+        }));
+
+        // Page 2 (3 items: common utilities & system)
+        list.add(TileSpec.route(AcidIcons.ICON_AGENT, "Acid Agent", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenAgentFloatingWindow(); }
+        }));
         list.add(TileSpec.route(AcidIcons.ICON_ADD_TO_HOME, "添加到桌面", new Runnable() {
             @Override public void run() { if (listener != null) listener.onAddToHomeScreen(); }
         }));
@@ -537,11 +535,135 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         return list;
     }
 
+    public static List<TileSpec> buildToolboxTiles(
+        final MenuActionListener listener,
+        StateSource.BoolState containerState,
+        StateSource.BoolState mcpState,
+        StateSource.BoolState stealthState,
+        StateSource.BoolState adBlockState
+    ) {
+        List<TileSpec> list = new ArrayList<TileSpec>();
+
+        // Page 1 (8 items: Veil core isolation, proxy, MCP & privacy capabilities)
+        list.add(TileSpec.routeWithStatus(AcidIcons.ICON_CONTAINER, "容器隔离", containerState, new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenContainers(); }
+        }));
+        list.add(TileSpec.route(AcidIcons.ICON_PROXY_SUB, "代理订阅", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenProxySubscriptions(); }
+        }));
+        list.add(TileSpec.routeWithStatus(AcidIcons.ICON_TERMINAL, "MCP", mcpState, new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenMcp(); }
+        }));
+        list.add(TileSpec.routeWithStatus(AcidIcons.ICON_STEALTH, "防指纹", stealthState, new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenStealth(); }
+        }));
+        list.add(TileSpec.routeWithStatus(AcidIcons.ICON_ADBLOCK, "广告拦截", adBlockState, new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenAdBlock(); }
+        }));
+        list.add(TileSpec.route(AcidIcons.ICON_COOKIE, "Cookie 与保活", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenCookieKeepAlive(); }
+        }));
+        list.add(TileSpec.route(AcidIcons.ICON_PRIVACY, "隐私与权限", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenPrivacyCenter(); }
+        }));
+        list.add(TileSpec.route(AcidIcons.ICON_FILE, "脚本管理", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenUserscripts(); }
+        }));
+
+        // Page 2 (3 items: AI & extension ecosystem)
+        list.add(TileSpec.route(AcidIcons.ICON_EXTENSION, "扩展应用", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenExtensionsHub(); }
+        }));
+        list.add(TileSpec.route(AcidIcons.ICON_MODEL, "模型配置", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenModelProviderConfig(); }
+        }));
+        list.add(TileSpec.route(AcidIcons.ICON_AGENT, "技能管理", new Runnable() {
+            @Override public void run() { if (listener != null) listener.onOpenSkills(); }
+        }));
+
+        return list;
+    }
+
+    public static List<String> getGeneralTileTitles() {
+        List<TileSpec> specs = buildGeneralTiles(null);
+        List<String> titles = new ArrayList<String>(specs.size());
+        for (int i = 0; i < specs.size(); i++) {
+            titles.add(specs.get(i).activeTitle);
+        }
+        return titles;
+    }
+
+    public static List<String> getToolboxTileTitles() {
+        List<TileSpec> specs = buildToolboxTiles(null);
+        List<String> titles = new ArrayList<String>(specs.size());
+        for (int i = 0; i < specs.size(); i++) {
+            titles.add(specs.get(i).activeTitle);
+        }
+        return titles;
+    }
+
+    private List<TileSpec> buildTilesForGroup(int group) {
+        if (group == GROUP_TOOLBOX) {
+            return buildToolboxTiles(mListener, mContainerState, mMcpState, mStealthState, mAdBlockState);
+        }
+        return buildGeneralTiles(mListener, mDarkState, mIncognitoState, mDesktopState, mFullscreenState);
+    }
+
+    public int getActiveGroup() {
+        return mActiveGroup;
+    }
+
+    public void setActiveGroup(int group) {
+        int normalized = (group == GROUP_TOOLBOX) ? GROUP_TOOLBOX : GROUP_GENERAL;
+        boolean groupChanged = (mActiveGroup != normalized) || mSpecs.isEmpty();
+        mActiveGroup = normalized;
+        mCurrentPage = 0;
+        if (groupChanged) {
+            setTiles(buildTilesForGroup(normalized));
+        } else {
+            refreshTileVisuals();
+            mHorizontalPager.goToPageImmediate(0);
+            updateIndicator(0);
+        }
+        refreshGroupHeader();
+    }
+
+    public void switchGroup(int group) {
+        setActiveGroup(group);
+    }
+
+    private void refreshGroupHeader() {
+        setTitle(getGroupTitle(mActiveGroup));
+        final int targetGroup = (mActiveGroup == GROUP_GENERAL) ? GROUP_TOOLBOX : GROUP_GENERAL;
+        int switchIcon = (targetGroup == GROUP_TOOLBOX) ? AcidIcons.ICON_TOOLBOX : AcidIcons.ICON_MENU;
+        setAction(
+            switchIcon,
+            getSwitchCapsuleText(mActiveGroup),
+            AcidTheme.accent(mIsDarkMode),
+            new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    switchGroup(targetGroup);
+                }
+            }
+        );
+    }
+
     /**
      * Replaces the menu grid with a declarative list of {@link TileSpec} descriptors and
      * automatically builds the required {@code 4x2} pages and indicator dots.
      */
     public void setTiles(List<TileSpec> specs) {
+        for (int i = 0; i < mObservedStates.size() && i < mObservedListeners.size(); i++) {
+            StateSource.BoolState st = mObservedStates.get(i);
+            StateSource.Observer obs = mObservedListeners.get(i);
+            if (st != null && obs != null) {
+                st.unobserve(obs);
+            }
+        }
+        mObservedStates.clear();
+        mObservedListeners.clear();
+
         mSpecs.clear();
         mTileViews.clear();
         mPageContainers.clear();
@@ -554,7 +676,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         }
 
         final Context ctx = getContext();
-        int totalPages = Math.max(1, (mSpecs.size() + TILES_PER_PAGE - 1) / TILES_PER_PAGE);
+        int totalPages = computePageCount(mSpecs.size());
 
         for (int p = 0; p < totalPages; p++) {
             LinearLayout pageLayout = new LinearLayout(ctx);
@@ -575,12 +697,15 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
                         cols[c] = tile;
 
                         if (spec.stateSource != null) {
-                            spec.stateSource.observe(new StateSource.Observer() {
+                            StateSource.Observer obs = new StateSource.Observer() {
                                 @Override
                                 public void onChanged(boolean value) {
                                     refreshSingleTile(spec, tile);
                                 }
-                            });
+                            };
+                            spec.stateSource.observe(obs);
+                            mObservedStates.add(spec.stateSource);
+                            mObservedListeners.add(obs);
                         }
                     } else {
                         cols[c] = new Space(ctx);
@@ -615,8 +740,10 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         }
         mIndicatorBar.setVisibility(totalPages > 1 ? View.VISIBLE : View.GONE);
 
+        mCurrentPage = 0;
         refreshTileVisuals();
         updateIndicator(0);
+        mHorizontalPager.goToPageImmediate(0);
     }
 
     private MenuCardItem createTileView(Context ctx, final TileSpec spec) {
@@ -692,8 +819,13 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
     }
 
     @Override
+    protected void onResetToRootPage() {
+        mCurrentPage = 0;
+    }
+
+    @Override
     public void show() {
-        setTitle("功能");
+        refreshGroupHeader();
         refreshTileVisuals();
         mHorizontalPager.goToPageImmediate(mCurrentPage);
         updateIndicator(mCurrentPage);
@@ -701,7 +833,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
     }
 
     public void refreshLanguage() {
-        setTitle("功能");
+        refreshGroupHeader();
         refreshTileVisuals();
     }
 
@@ -796,6 +928,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
 
     @Override
     protected void onThemeChanged(boolean isDark) {
+        refreshGroupHeader();
         refreshTileVisuals();
     }
 }

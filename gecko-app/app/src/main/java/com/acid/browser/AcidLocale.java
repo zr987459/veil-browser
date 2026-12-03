@@ -887,6 +887,10 @@ public final class AcidLocale {
         EN_MAP.put("English", "English");
         EN_MAP.put("设置", "Settings");
         EN_MAP.put("功能", "Menu");
+        EN_MAP.put("菜单", "Menu");
+        EN_MAP.put("工具箱", "Toolbox");
+        EN_MAP.put("菜单 ⇄", "Menu ⇄");
+        EN_MAP.put("工具箱 ⇄", "Toolbox ⇄");
         EN_MAP.put("浏览与智能体", "Browsing & AI Agent");
         EN_MAP.put("通用与搜索", "General & Search");
         EN_MAP.put("AI 与自动化", "AI & Automation");
