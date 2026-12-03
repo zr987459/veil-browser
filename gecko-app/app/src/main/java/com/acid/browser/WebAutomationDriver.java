@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.webkit.ValueCallback;
@@ -101,6 +102,10 @@ public class WebAutomationDriver {
         default int getNewestTabId() { return -1; }
         default List<Integer> getTabIds() { return java.util.Collections.emptyList(); }
         default boolean recoverGeckoTabSession(int tabId) { return false; }
+        default boolean isGeckoSessionOpen(BrowserController.TabSession tab) {
+            return tab != null && tab.geckoSessionOpen;
+        }
+        default void notifyAiSyntheticClick() {}
     }
 
     /** Outcome of {@link #resolveNavigationTarget}. */
@@ -362,7 +367,9 @@ public class WebAutomationDriver {
             } else if (res != null && res.contains("GECKO_EVAL_TIMEOUT")) {
                 Integer prev = mGeckoConsecutiveTimeouts.get(preTab.id);
                 int nextCount = (prev != null ? prev : 0) + 1;
-                boolean sessionBroken = preTab.geckoSession == null || !preTab.geckoSession.isOpen() || preTab.geckoNeedsRevive;
+                boolean sessionBroken = preTab.geckoSession == null
+                    || !(mHost != null ? mHost.isGeckoSessionOpen(preTab) : preTab.geckoSessionOpen)
+                    || preTab.geckoNeedsRevive;
                 if (sessionBroken || nextCount >= 2) {
                     mGeckoConsecutiveTimeouts.put(preTab.id, 0);
                     if (mHost != null) {
@@ -1390,6 +1397,26 @@ public class WebAutomationDriver {
 
     private static final long ASYNC_CLICK_POLL_MAX_MS = 1400L;
     private static final long ASYNC_CLICK_POLL_INTERVAL_MS = 100L;
+    public static final long HARDWARE_TAP_DURATION_MS = 28L;
+
+    public static boolean isEditableTargetForSelection(JSONObject prep) {
+        if (prep == null) return false;
+        String tag = prep.optString("tag", "").toLowerCase(java.util.Locale.US).trim();
+        if ("textarea".equals(tag)) return true;
+        if ("input".equals(tag)) {
+            String inputType = prep.optString("inputType", "text").toLowerCase(java.util.Locale.US).trim();
+            return !"radio".equals(inputType)
+                && !"checkbox".equals(inputType)
+                && !"button".equals(inputType)
+                && !"submit".equals(inputType)
+                && !"reset".equals(inputType)
+                && !"file".equals(inputType)
+                && !"image".equals(inputType)
+                && !"range".equals(inputType)
+                && !"color".equals(inputType);
+        }
+        return false;
+    }
 
     public static boolean isButtonLinkOrCardForAsyncPoll(JSONObject prep, JSONObject hit) {
         String tag = prep != null ? prep.optString("tag", "") : "";
@@ -1478,6 +1505,7 @@ public class WebAutomationDriver {
             boolean isForeground = isEffectiveTargetTabActive();
             final boolean[] outOfViewBoundsRef = new boolean[] { false };
             if (useNativeMotionEvent && isForeground) {
+                if (mHost != null) mHost.notifyAiSyntheticClick();
                 final AtomicReference<Float> viewXRef = new AtomicReference<Float>(0f);
                 final AtomicReference<Float> viewYRef = new AtomicReference<Float>(0f);
                 final boolean[] dispatchedRef = new boolean[] { false };
@@ -1586,7 +1614,10 @@ public class WebAutomationDriver {
                     String activeAfter = activeBefore;
                     if (!tabOpened && !activeTabChanged) {
                         long stateTimeout = (initialTab != null && initialTab.isLoading) ? 900L : 2000L;
-                        String stateRaw = evaluateJsSync("(function(){ return window.__acidBridge && window.__acidBridge.getState ? JSON.stringify(window.__acidBridge.getState()) : '{}'; })()", stateTimeout);
+                        String clearPrefix = !isEditableTargetForSelection(prep)
+                            ? "if(window.__acidBridge&&window.__acidBridge.clearAccidentalSelection){window.__acidBridge.clearAccidentalSelection({ref:" + JSONObject.quote(targetRef) + "});} "
+                            : "";
+                        String stateRaw = evaluateJsSync("(function(){ " + clearPrefix + "return window.__acidBridge && window.__acidBridge.getState ? JSON.stringify(window.__acidBridge.getState()) : '{}'; })()", stateTimeout);
                         JSONObject stateAfter = (stateRaw != null && stateRaw.startsWith("{"))
                             ? new JSONObject(stateRaw)
                             : new JSONObject();
@@ -1651,6 +1682,7 @@ public class WebAutomationDriver {
                     // Self-healing fallback: if hardware touch yielded effect.changed == false (e.g. wide desktop viewport offset),
                     // automatically fall back once to JS human-like event sequence click.
                     if (!effectChanged && !occluded) {
+                        if (mHost != null) mHost.notifyAiSyntheticClick();
                         String fallbackRaw = evaluateBridgeCallWithRetry(
                             "(function(){ return JSON.stringify(window.__acidBridge.jsClick(" +
                             (targetOpts != null ? targetOpts.toString() : "{}") + ")); })()",
@@ -1733,6 +1765,7 @@ public class WebAutomationDriver {
                 }
             }
             {
+                if (mHost != null) mHost.notifyAiSyntheticClick();
                 String jsRaw = evaluateBridgeCallWithRetry(
                     "(function(){ return JSON.stringify(window.__acidBridge.jsClick(" +
                     (targetOpts != null ? targetOpts.toString() : "{}") + ")); })()",
@@ -1867,6 +1900,7 @@ public class WebAutomationDriver {
     }
 
     public JSONObject clickCoordinateSync(final float viewX, final float viewY) {
+        if (mHost != null) mHost.notifyAiSyntheticClick();
         final boolean isForeground = isEffectiveTargetTabActive();
         final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
         final float[] scaleRef = new float[] { getSafeWebViewScale(null) };
@@ -2001,6 +2035,12 @@ public class WebAutomationDriver {
                 } catch (Exception ignored) {}
                 return res;
             }
+            if (geckoTappedRef[0] && !isMainLooper()) {
+                evaluateJsSync(
+                    "(function(){ if(window.__acidBridge&&window.__acidBridge.clearAccidentalSelection){window.__acidBridge.clearAccidentalSelection();} return '{}'; })()",
+                    450L
+                );
+            }
             mHost.emitLog("[CLICK] GeckoView Coordinate (" + Math.round(viewX) + ", " + Math.round(viewY) + ")");
             JSONObject res = new JSONObject();
             try {
@@ -2030,6 +2070,12 @@ public class WebAutomationDriver {
                 2000
             );
         }
+        if (isForeground && !isMainLooper()) {
+            evaluateJsSync(
+                "(function(){ if(window.__acidBridge&&window.__acidBridge.clearAccidentalSelection){window.__acidBridge.clearAccidentalSelection();} return '{}'; })()",
+                450L
+            );
+        }
         mHost.emitLog("[CLICK] Coordinate (" + Math.round(viewX) + ", " + Math.round(viewY) + ")" + (!isForeground ? " [bg-elementFromPoint]" : ""));
         ensureDesktopOverviewIfZoomedSync();
         JSONObject res = new JSONObject();
@@ -2045,20 +2091,37 @@ public class WebAutomationDriver {
     }
 
     private void dispatchHardwareMotionTap(final View targetView, final float x, final float y) {
-        final long downTime = nowMs();
-        MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
+        if (mHost != null) {
+            mHost.notifyAiSyntheticClick();
+        }
+        final long upTime = nowMs();
+        final long downTime = Math.max(0L, upTime - HARDWARE_TAP_DURATION_MS);
+        final MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[] {
+            new MotionEvent.PointerProperties()
+        };
+        props[0].id = 0;
+        props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
+        final MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[] {
+            new MotionEvent.PointerCoords()
+        };
+        coords[0].x = x;
+        coords[0].y = y;
+        coords[0].pressure = 1.0f;
+        coords[0].size = 0.1f;
+
+        MotionEvent down = MotionEvent.obtain(
+            downTime, downTime, MotionEvent.ACTION_DOWN,
+            1, props, coords, 0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0
+        );
         targetView.dispatchTouchEvent(down);
         down.recycle();
 
-        mMainHandler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                long upTime = nowMs();
-                MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0);
-                targetView.dispatchTouchEvent(up);
-                up.recycle();
-            }
-        }, 40);
+        MotionEvent up = MotionEvent.obtain(
+            downTime, upTime, MotionEvent.ACTION_UP,
+            1, props, coords, 0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0
+        );
+        targetView.dispatchTouchEvent(up);
+        up.recycle();
     }
 
     public JSONObject dragCoordinateSync(
@@ -2068,6 +2131,7 @@ public class WebAutomationDriver {
         final float toViewY,
         long durationMs
     ) {
+        if (mHost != null) mHost.notifyAiSyntheticClick();
         final long effDuration = Math.max(120L, Math.min(3000L, durationMs));
         final boolean isForeground = isEffectiveTargetTabActive();
         final BrowserController.TabSession tabOverride = mTargetTabOverride.get();

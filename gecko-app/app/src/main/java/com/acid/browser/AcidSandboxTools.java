@@ -137,7 +137,7 @@ public class AcidSandboxTools {
                     "- 'container_create': Create an isolated privacy/proxy container ('name', optional 'proxy_mode': 'direct'|'manual', optional 'proxy_url', 'color').\n" +
                     "- 'container_update': Update an existing container's 'name', 'proxy_mode', and/or 'proxy_url' ('container_id', optional 'name', 'proxy_mode', 'proxy_url') and immediately sync Gecko proxy routes.\n" +
                     "- 'cookies': Manage container cookies in Gecko ('op': 'get'|'set'|'clear', optional 'container_id', 'url'|'domain', 'cookies').\n" +
-                    "- 'tabs': Manage tabs ('tab_action': 'list'|'new'|'switch'|'close', optional 'tab_id', 'url', 'container_id', 'background').\n" +
+                    "- 'tabs': Manage tabs ('tab_action': 'list'|'new'|'switch'|'close'|'cleanup_blanks', optional 'tab_id', 'url', 'container_id', 'background', 'reuse_existing'). Prefer 'reuse_existing'=true on 'new' to reuse an existing tab in the target container without spawning extra tabs.\n" +
                     "- 'back': Navigate back in target tab history.\n" +
                     "- 'reload': Reload target webpage.\n" +
                     "- 'request_takeover': Pause automation loop and ask human user to manually handle login/CAPTCHA ('reason').",
@@ -172,9 +172,10 @@ public class AcidSandboxTools {
                 browserProps.put("skip_observe", prop("boolean", "Optional for 'click', 'fill', 'select', 'scroll', 'press', 'drag', 'batch', 'navigate', 'tabs': when true, skip the trailing full-page observe snapshot and return only the compact receipt (default false)."));
                 browserProps.put("mode", prop("string", "Browser identity mode for 'set_mode': 'desktop' (1280px PC) or 'mobile'."));
                 browserProps.put("som", prop("boolean", "Optional for 'screenshot' (draw [e1..eN] element boxes strictly onto the screenshot image without altering the webpage DOM) or 'set_mode'."));
-                browserProps.put("tab_action", prop("string", "Sub-action for 'tabs': 'list', 'new', 'switch', 'close'."));
+                browserProps.put("tab_action", prop("string", "Sub-action for 'tabs': 'list', 'new', 'switch', 'close', 'cleanup_blanks'."));
                 browserProps.put("tab_id", prop("integer", "Optional target tab ID for any browser action (allows driving background tabs without switching foreground), or target tab ID for 'tabs' switch/close."));
                 browserProps.put("container_id", prop("string", "Target container ID for 'container_update', 'tabs' (tab_action='new'), or 'cookies', e.g. 'default'/'c1' or an id from action='containers'."));
+                browserProps.put("reuse_existing", prop("boolean", "Optional for 'tabs' (tab_action='new'): when true and the target container already has a tab, reuse and navigate that tab instead of opening a new one."));
                 browserProps.put("name", prop("string", "Container display name for 'container_create' or 'container_update'."));
                 browserProps.put("proxy_mode", propEnum("string", "Proxy mode for 'container_create'/'container_update': 'direct' or 'manual' (auto-inferred as 'manual' if omitted and 'proxy_url' is provided).", new String[]{"direct", "manual"}));
                 browserProps.put("proxy_url", prop("string", "Upstream proxy URL for 'container_create'/'container_update' when proxy_mode='manual' (e.g. 'http://127.0.0.1:7890' or 'socks5://user:pass@host:port')."));
@@ -1379,7 +1380,9 @@ public class AcidSandboxTools {
         }
 
         if ("tabs".equals(action)) {
-            final String sub = args.optString("tab_action", "list").toLowerCase(Locale.US);
+            final String sub = args.optString("tab_action", "list").toLowerCase(Locale.US).trim();
+            final boolean hasExplicitUrl = args.has("url") && args.optString("url", "").trim().length() > 0;
+            final boolean reuseExisting = args.optBoolean("reuse_existing", false);
             final String validatedNewTabUrl;
             if ("new".equals(sub)) {
                 String rawNewUrl = args.optString("url", BrowserController.HOME_URL);
@@ -1421,11 +1424,15 @@ public class AcidSandboxTools {
             final boolean requestedBackground = args.optBoolean("background", false);
             final boolean isAgentUi = (source == ToolSource.AGENT_UI);
             if (!isAgentUi
-                && ("new".equals(sub) || "switch".equals(sub) || "close".equals(sub))
+                && ("new".equals(sub) || "switch".equals(sub) || "close".equals(sub) || "cleanup_blanks".equals(sub))
                 && mController.getAgentBoundTabId() > 0) {
                 return new ToolExecResult("Error: modifying tabs via MCP is blocked while an in-app Agent session owns a bound tab.", false, null);
             }
             final int[] createdTabIdRef = new int[] { -1 };
+            final int[] reusedTabIdRef = new int[] { -1 };
+            final java.util.concurrent.atomic.AtomicReference<List<Integer>> cleanedTabIdsRef =
+                new java.util.concurrent.atomic.AtomicReference<List<Integer>>(Collections.<Integer>emptyList());
+            final Throwable[] mainErrorRef = new Throwable[] { null };
             final CountDownLatch latch = new CountDownLatch(1);
             runOnMain(new Runnable() {
                 @Override
@@ -1439,9 +1446,27 @@ public class AcidSandboxTools {
                             boolean switchToIt = hasBackgroundArg
                                 ? !requestedBackground
                                 : (!isAgentUi || isWatching);
-                            BrowserController.TabSession created = !requestedContainerId.isEmpty()
-                                ? mController.openNewTabInContainerEager(validatedNewTabUrl, requestedContainerId, switchToIt)
-                                : mController.openNewTabInContainerEager(validatedNewTabUrl, VeilContainerManager.DEFAULT_CONTAINER_ID, switchToIt);
+                            String targetContainerId = !requestedContainerId.isEmpty()
+                                ? requestedContainerId
+                                : VeilContainerManager.DEFAULT_CONTAINER_ID;
+                            if (reuseExisting) {
+                                BrowserController.TabSession reusable = mController.findReusableTabInContainer(targetContainerId);
+                                if (reusable != null) {
+                                    reusedTabIdRef[0] = reusable.id;
+                                    if (switchToIt) {
+                                        mController.switchToTab(reusable.id);
+                                    }
+                                    if (hasExplicitUrl) {
+                                        mController.loadUrlWithTab(reusable, validatedNewTabUrl, true);
+                                    }
+                                    if (isAgentUi) {
+                                        mController.setAgentBoundTabId(reusable.id);
+                                    }
+                                    return;
+                                }
+                            }
+                            BrowserController.TabSession created =
+                                mController.openNewTabInContainerEager(validatedNewTabUrl, targetContainerId, switchToIt);
                             if (created != null) {
                                 createdTabIdRef[0] = created.id;
                                 if (isAgentUi) {
@@ -1458,31 +1483,45 @@ public class AcidSandboxTools {
                             }
                         } else if ("close".equals(sub)) {
                             mController.closeTab(explicitTabId);
+                        } else if ("cleanup_blanks".equals(sub)) {
+                            cleanedTabIdsRef.set(mController.cleanupBlankZombieTabs());
                         }
+                    } catch (Throwable t) {
+                        mainErrorRef[0] = t;
                     } finally {
                         latch.countDown();
                     }
                 }
             });
-            latch.await(2000, TimeUnit.MILLISECONDS);
+            boolean finished = latch.await(2500, TimeUnit.MILLISECONDS);
+            if (!finished) {
+                return new ToolExecResult("Error: tabs(" + sub + ") timed out waiting for UI thread.", false, null);
+            }
+            if (mainErrorRef[0] != null) {
+                String msg = mainErrorRef[0].getMessage();
+                return new ToolExecResult("Error: tabs(" + sub + ") failed: " + (msg != null ? msg : mainErrorRef[0].getClass().getSimpleName()), false, null);
+            }
             final boolean skipObserve = args.optBoolean("skip_observe", false);
+            final int effectiveNewOrReusedId = createdTabIdRef[0] > 0 ? createdTabIdRef[0] : reusedTabIdRef[0];
             if ("new".equals(sub)) {
-                BrowserController.TabSession createdTab = createdTabIdRef[0] > 0 ? mController.getTabById(createdTabIdRef[0]) : null;
+                BrowserController.TabSession targetOpTab = effectiveNewOrReusedId > 0
+                    ? mController.getTabById(effectiveNewOrReusedId)
+                    : null;
                 boolean isExternalNewTab = !BrowserController.HOME_URL.equals(validatedNewTabUrl)
                     && !"about:blank".equalsIgnoreCase(validatedNewTabUrl);
-                if (createdTab != null && isExternalNewTab) {
+                if (targetOpTab != null && isExternalNewTab && (createdTabIdRef[0] > 0 || hasExplicitUrl)) {
                     long sessionDeadline = System.currentTimeMillis() + 1000L;
-                    while (createdTab.usingGecko
-                        && (createdTab.geckoSession == null || !createdTab.geckoSession.isOpen())
+                    while (targetOpTab.usingGecko
+                        && !mController.isGeckoSessionOpenSync(targetOpTab)
                         && System.currentTimeMillis() < sessionDeadline) {
                         Thread.sleep(50);
                     }
                     if (!skipObserve) {
                         long loadDeadline = System.currentTimeMillis() + 1800L;
-                        while (createdTab.isLoading && System.currentTimeMillis() < loadDeadline) {
+                        while (targetOpTab.isLoading && System.currentTimeMillis() < loadDeadline) {
                             Thread.sleep(80);
                         }
-                        if (createdTab.usingGecko && BrowserController.HOME_URL.equals(createdTab.url)) {
+                        if (targetOpTab.usingGecko && BrowserController.HOME_URL.equals(targetOpTab.url)) {
                             Thread.sleep(150);
                         }
                     }
@@ -1494,15 +1533,22 @@ public class AcidSandboxTools {
             }
 
             StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: TABS (" + sub.toUpperCase() + ")] ===\n");
-            if ("new".equals(sub) && createdTabIdRef[0] > 0) {
-                BrowserController.TabSession createdTab = mController.getTabById(createdTabIdRef[0]);
-                if (createdTab != null) {
-                    sb.append("Created: tab_id=").append(createdTab.id)
-                      .append(" | container_id=").append(createdTab.containerId)
-                      .append(" | engine=").append(resolveTabEngineLabel(createdTab))
-                      .append(" | background=").append(mController.getActiveTab() == null || mController.getActiveTab().id != createdTab.id)
+            if ("new".equals(sub) && effectiveNewOrReusedId > 0) {
+                BrowserController.TabSession opTab = mController.getTabById(effectiveNewOrReusedId);
+                if (opTab != null) {
+                    sb.append(reusedTabIdRef[0] > 0 ? "Reused: tab_id=" : "Created: tab_id=").append(opTab.id)
+                      .append(" | container_id=").append(opTab.containerId)
+                      .append(" | engine=").append(resolveTabEngineLabel(opTab))
+                      .append(" | background=").append(mController.getActiveTab() == null || mController.getActiveTab().id != opTab.id)
                       .append("\n");
                 }
+            } else if ("cleanup_blanks".equals(sub)) {
+                List<Integer> cleaned = cleanedTabIdsRef.get();
+                sb.append("Cleaned blank zombie tabs: count=").append(cleaned != null ? cleaned.size() : 0);
+                if (cleaned != null && !cleaned.isEmpty()) {
+                    sb.append(" | tab_ids=").append(cleaned.toString());
+                }
+                sb.append("\n");
             }
             List<BrowserController.TabSession> tabs = mController.getTabs();
             BrowserController.TabSession active = mController.getActiveTab();
@@ -1519,22 +1565,27 @@ public class AcidSandboxTools {
                   .append(" ")
                   .append(t.title).append(" (").append(t.url).append(")\n");
             }
-            if (skipObserve && ("new".equals(sub) || "switch".equals(sub))) {
+            if (skipObserve && ("new".equals(sub) || "switch".equals(sub) || "cleanup_blanks".equals(sub))) {
                 JSONObject tabReceipt = new JSONObject();
                 tabReceipt.put("ok", true);
                 tabReceipt.put("tab_action", sub);
-                if (createdTabIdRef[0] > 0) {
-                    tabReceipt.put("tab_id", createdTabIdRef[0]);
+                if (effectiveNewOrReusedId > 0) {
+                    tabReceipt.put("tab_id", effectiveNewOrReusedId);
+                    tabReceipt.put("reused", reusedTabIdRef[0] > 0);
                 } else if (explicitTabId > 0) {
                     tabReceipt.put("tab_id", explicitTabId);
+                }
+                if ("cleanup_blanks".equals(sub)) {
+                    List<Integer> cleaned = cleanedTabIdsRef.get();
+                    tabReceipt.put("cleaned_count", cleaned != null ? cleaned.size() : 0);
                 }
                 sb.append("Receipt: ").append(tabReceipt.toString()).append("\n");
             } else if ("list".equals(sub) && driver.isTargetTabCongested()) {
                 sb.append("\n[Target tab renderer is currently busy; skipped inline DOM snapshot]");
-            } else if ("new".equals(sub) && createdTabIdRef[0] > 0) {
-                BrowserController.TabSession createdTab = mController.getTabById(createdTabIdRef[0]);
-                if (createdTab != null) {
-                    driver.setTargetTabOverride(createdTab);
+            } else if ("new".equals(sub) && effectiveNewOrReusedId > 0) {
+                BrowserController.TabSession opTab = mController.getTabById(effectiveNewOrReusedId);
+                if (opTab != null) {
+                    driver.setTargetTabOverride(opTab);
                     try {
                         JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
                         sb.append("\n").append(obs.optString("compactText", ""));

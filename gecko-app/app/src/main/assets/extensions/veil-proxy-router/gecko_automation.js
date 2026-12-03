@@ -418,6 +418,18 @@
       try { el.dispatchEvent(new PointerEvent("pointerup", evOpts)); } catch (e) {}
       try { el.dispatchEvent(new MouseEvent("mouseup", evOpts)); } catch (e) {}
       try { el.click(); } catch (e) { el.dispatchEvent(new MouseEvent("click", evOpts)); }
+      try {
+        const isEditable =
+          tag === "textarea" ||
+          (tag === "input" && !["radio", "checkbox", "button", "submit", "reset", "file", "image", "range", "color"].includes(String(el.type || "text").toLowerCase())) ||
+          !!el.isContentEditable;
+        if (!isEditable && typeof window.getSelection === "function") {
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed && String(sel).length > 0) {
+            sel.removeAllRanges();
+          }
+        }
+      } catch (e) {}
       return {
         ok: true,
         frameId,

@@ -1643,6 +1643,73 @@
         };
     }
 
+    function isEditableTextElement(el) {
+        if (!el || !el.tagName) return false;
+        const tag = (el.tagName || '').toLowerCase();
+        if (tag === 'textarea') return true;
+        if (tag === 'input') {
+            const inputType = (el.type || 'text').toLowerCase();
+            return inputType !== 'radio'
+                && inputType !== 'checkbox'
+                && inputType !== 'button'
+                && inputType !== 'submit'
+                && inputType !== 'reset'
+                && inputType !== 'file'
+                && inputType !== 'image'
+                && inputType !== 'range'
+                && inputType !== 'color';
+        }
+        if (el.isContentEditable) return true;
+        try {
+            const attr = el.getAttribute ? el.getAttribute('contenteditable') : null;
+            if (attr !== null && attr.toLowerCase() !== 'false') {
+                return true;
+            }
+            if (el.closest && el.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]')) {
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function clearAccidentalSelection(targetOrOpts) {
+        let targetEl = null;
+        if (targetOrOpts && targetOrOpts.nodeType === 1) {
+            targetEl = targetOrOpts;
+        } else if (targetOrOpts && typeof targetOrOpts === 'object' && targetOrOpts.ref) {
+            try {
+                const resolved = resolveTargetElement({ ref: targetOrOpts.ref });
+                if (resolved && resolved.ok && resolved.el) {
+                    targetEl = resolved.el;
+                }
+            } catch (e) {}
+        }
+        const activeEl = getDeepActiveElement();
+        if (isEditableTextElement(targetEl) || (!targetEl && isEditableTextElement(activeEl))) {
+            return { ok: true, cleared: false, reason: 'EDITABLE_TARGET' };
+        }
+        let cleared = false;
+        try {
+            const doc = (targetEl && targetEl.ownerDocument) || document;
+            const win = (doc && doc.defaultView) || window;
+            const sel = win && typeof win.getSelection === 'function'
+                ? win.getSelection()
+                : (typeof window.getSelection === 'function' ? window.getSelection() : null);
+            if (sel && !sel.isCollapsed && String(sel).length > 0) {
+                sel.removeAllRanges();
+                cleared = true;
+            }
+            if (win !== window && typeof window.getSelection === 'function') {
+                const topSel = window.getSelection();
+                if (topSel && !topSel.isCollapsed && String(topSel).length > 0) {
+                    topSel.removeAllRanges();
+                    cleared = true;
+                }
+            }
+        } catch (e) {}
+        return { ok: true, cleared: cleared };
+    }
+
     function dispatchHumanClickSequence(el, cx, cy) {
         const elDoc = el.ownerDocument || document;
         const elWin = elDoc.defaultView || window;
@@ -1657,6 +1724,7 @@
         try { el.click(); } catch (e) {
             el.dispatchEvent(new MouseEvent('click', opts));
         }
+        clearAccidentalSelection(el);
     }
 
     // 10. JS Synthetic Click Fallback
@@ -2592,6 +2660,8 @@
         setSomEnabled: setSomHighlight,
         enforceDesktopViewport: enforceDesktopViewport,
         clearSomOverlay: clearSomOverlay,
+        clearAccidentalSelection: clearAccidentalSelection,
+        isEditableTextElement: isEditableTextElement,
         getState: getState,
         checkCondition: checkCondition
     };

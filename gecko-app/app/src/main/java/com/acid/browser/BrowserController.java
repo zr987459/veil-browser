@@ -47,6 +47,7 @@ import com.ziro.veil.gecko.VeilGeckoUrlUtils;
 
 import org.json.JSONObject;
 import org.mozilla.geckoview.AllowOrDeny;
+import org.mozilla.geckoview.BasicSelectionActionDelegate;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoSession;
 import org.mozilla.geckoview.GeckoSessionSettings;
@@ -173,6 +174,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         public Bitmap snapshot = null;
         public volatile GeckoSession geckoSession = null;
         public volatile boolean usingGecko = false;
+        public volatile boolean geckoSessionOpen = false;
         public volatile boolean geckoCanGoBack = false;
         public volatile boolean geckoCanGoForward = false;
         public volatile boolean geckoIsSecure = false;
@@ -232,6 +234,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private boolean mOverviewShowing = false;
     private final AtomicInteger mExternalAiActiveCount = new AtomicInteger(0);
     private final ConcurrentHashMap<Integer, AtomicInteger> mExternalAiTabCounts = new ConcurrentHashMap<Integer, AtomicInteger>();
+    public static final long AI_CLICK_SELECTION_SUPPRESS_WINDOW_MS = 1200L;
+    private volatile long mLastAiClickTimestampMs = 0L;
+    private GeckoSession.SelectionActionDelegate mGeckoSelectionActionDelegate = null;
 
     private boolean mIsDesktopMode = false;
     private boolean mIncognitoMode = false;
@@ -850,6 +855,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         GeckoSession session = new GeckoSession(sb.build());
         tab.geckoSession = session;
+        tab.geckoSessionOpen = false;
         attachGeckoSessionDelegates(tab, session);
         return session;
     }
@@ -859,15 +865,26 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             if (onReady != null) onReady.run();
             return;
         }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mMainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    openGeckoTabSession(tab, onReady);
+                }
+            });
+            return;
+        }
         if (tab.geckoSession == null) {
             buildGeckoSessionForTab(tab);
         }
         final GeckoSession session = tab.geckoSession;
         if (session == null) {
+            tab.geckoSessionOpen = false;
             if (onReady != null) onReady.run();
             return;
         }
         if (session.isOpen()) {
+            tab.geckoSessionOpen = true;
             if (mGeckoRuntime.isContainerRouteSynced(tab.containerId)) {
                 if (onReady != null) onReady.run();
                 return;
@@ -879,7 +896,19 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         mGeckoRuntime.syncProxyRoutesAsync(mContainerManager, mSubscriptionManager, mMihomoEngine, new Runnable() {
             @Override
             public void run() {
-                mGeckoRuntime.openSessionForContext(session, ctxId, onReady);
+                if (tab.geckoSession != session) {
+                    if (onReady != null) onReady.run();
+                    return;
+                }
+                mGeckoRuntime.openSessionForContext(session, ctxId, new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            tab.geckoSessionOpen = (tab.geckoSession == session && session.isOpen());
+                        } catch (Throwable ignored) {}
+                        if (onReady != null) onReady.run();
+                    }
+                });
             }
         });
     }
@@ -888,10 +917,154 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         openGeckoTabSession(tab, null);
     }
 
+    /**
+     * Pure decision helper for whether to suppress GeckoView's text selection floating toolbar
+     * (`[复制 | 全选 | 翻译 | 朗读 | 问AI]`) and selection handles.
+     */
+    public static boolean shouldSuppressSelectionActionBar(
+        boolean aiActiveOrRecentlyClicked,
+        boolean isEditableTarget
+    ) {
+        return aiActiveOrRecentlyClicked && !isEditableTarget;
+    }
+
+    public boolean isExternalAiActive() {
+        return mExternalAiActiveCount.get() > 0;
+    }
+
+    public boolean isAiActiveOrRecentlyClicked(long nowMs) {
+        if (isExternalAiActive() || getControlMode() == AgentOverlayView.MODE_AGENT) {
+            return true;
+        }
+        long lastClick = mLastAiClickTimestampMs;
+        return lastClick > 0L && nowMs >= lastClick && (nowMs - lastClick) < AI_CLICK_SELECTION_SUPPRESS_WINDOW_MS;
+    }
+
+    @Override
+    public void notifyAiSyntheticClick() {
+        mLastAiClickTimestampMs = System.currentTimeMillis();
+    }
+
+    @Override
+    public boolean isGeckoSessionOpen(TabSession tab) {
+        return isGeckoSessionOpenSync(tab);
+    }
+
+    public boolean isGeckoSessionOpenSync(final TabSession tab) {
+        if (tab == null || !tab.usingGecko || tab.geckoSession == null) {
+            return false;
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            boolean open = false;
+            try {
+                open = tab.geckoSession.isOpen();
+            } catch (Throwable ignored) {}
+            tab.geckoSessionOpen = open;
+            return open;
+        }
+        if (tab.geckoSessionOpen && !tab.geckoNeedsRevive) {
+            return true;
+        }
+        final boolean[] openRef = new boolean[] { tab.geckoSessionOpen };
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        mMainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    GeckoSession s = tab.geckoSession;
+                    boolean open = s != null && s.isOpen();
+                    tab.geckoSessionOpen = open;
+                    openRef[0] = open;
+                } catch (Throwable ignored) {
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(1000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        return openRef[0];
+    }
+
+    private GeckoSession.SelectionActionDelegate getOrCreateGeckoSelectionActionDelegate() {
+        if (mGeckoSelectionActionDelegate != null) {
+            return mGeckoSelectionActionDelegate;
+        }
+        if (mContext instanceof Activity) {
+            mGeckoSelectionActionDelegate = new BasicSelectionActionDelegate((Activity) mContext) {
+                @Override
+                public void onShowActionRequest(GeckoSession session, Selection selection) {
+                    boolean editable = selection != null
+                        && (selection.flags & GeckoSession.SelectionActionDelegate.FLAG_IS_EDITABLE) != 0;
+                    if (shouldSuppressSelectionActionBar(
+                        isAiActiveOrRecentlyClicked(System.currentTimeMillis()),
+                        editable
+                    )) {
+                        suppressSelectionActionPopup(selection);
+                        return;
+                    }
+                    super.onShowActionRequest(session, selection);
+                }
+
+                private void suppressSelectionActionPopup(Selection selection) {
+                    if (mActionMode != null) {
+                        try { mActionMode.finish(); } catch (Throwable ignored) {}
+                        mActionMode = null;
+                    }
+                    if (selection != null) {
+                        try {
+                            if (selection.isActionAvailable(ACTION_UNSELECT)) {
+                                selection.unselect();
+                            } else if (selection.isActionAvailable(ACTION_COLLAPSE_TO_END)) {
+                                selection.collapseToEnd();
+                            }
+                        } catch (Throwable ignored) {}
+                        try {
+                            if (selection.isActionAvailable(ACTION_HIDE)) {
+                                selection.hide();
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    mSelection = null;
+                }
+            };
+        } else {
+            mGeckoSelectionActionDelegate = new GeckoSession.SelectionActionDelegate() {
+                @Override
+                public void onShowActionRequest(GeckoSession session, Selection selection) {
+                    boolean editable = selection != null
+                        && (selection.flags & GeckoSession.SelectionActionDelegate.FLAG_IS_EDITABLE) != 0;
+                    if (shouldSuppressSelectionActionBar(
+                        isAiActiveOrRecentlyClicked(System.currentTimeMillis()),
+                        editable
+                    ) && selection != null) {
+                        try {
+                            if (selection.isActionAvailable(ACTION_UNSELECT)) {
+                                selection.unselect();
+                            } else if (selection.isActionAvailable(ACTION_COLLAPSE_TO_END)) {
+                                selection.collapseToEnd();
+                            }
+                        } catch (Throwable ignored) {}
+                        try {
+                            if (selection.isActionAvailable(ACTION_HIDE)) {
+                                selection.hide();
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            };
+        }
+        return mGeckoSelectionActionDelegate;
+    }
+
     private void attachGeckoSessionDelegates(final TabSession tab, final GeckoSession session) {
         if (mGeckoPromptHelper != null) {
             session.setPromptDelegate(mGeckoPromptHelper);
         }
+        session.setSelectionActionDelegate(getOrCreateGeckoSelectionActionDelegate());
         session.setPermissionDelegate(new GeckoSession.PermissionDelegate() {
             @Override
             public void onAndroidPermissionsRequest(
@@ -1406,10 +1579,17 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 if (mTabs.size() >= MAX_TABS || mGeckoRuntime == null) {
                     return null;
                 }
+                final TabSession prevActive = mActiveTab;
                 final TabSession popupTab = createEmptyGeckoPopupTab(tab.containerId, true);
                 if (popupTab == null) return null;
+                if (uri != null && !uri.trim().isEmpty()) {
+                    popupTab.url = uri.trim();
+                }
                 final GeckoSession popupSession = buildGeckoSessionForTab(popupTab);
-                if (popupSession == null) return null;
+                if (popupSession == null) {
+                    rollbackFailedTabCreation(popupTab, prevActive);
+                    return null;
+                }
                 syncActiveRenderSurface();
                 final GeckoResult<GeckoSession> res = new GeckoResult<GeckoSession>();
                 final String ctxId = VeilGeckoRuntime.contextIdForContainer(popupTab.containerId);
@@ -1420,6 +1600,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                             @Override
                             public void run() {
                                 mGeckoRuntime.expectNextSessionContext(ctxId);
+                                popupTab.geckoSessionOpen = true;
                                 res.complete(popupSession);
                             }
                         });
@@ -2702,7 +2883,39 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return openNewTabInContainerEager(initialUrl, containerId, switchToIt);
     }
 
-    public TabSession openNewTabInContainerEager(String initialUrl, String containerId, boolean switchToIt) {
+    public TabSession openNewTabInContainerEager(final String initialUrl, final String containerId, final boolean switchToIt) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            final TabSession[] resultRef = new TabSession[1];
+            final RuntimeException[] errRef = new RuntimeException[1];
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            mMainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        resultRef[0] = openNewTabInContainerEagerOnMain(initialUrl, containerId, switchToIt);
+                    } catch (RuntimeException re) {
+                        errRef[0] = re;
+                    } catch (Throwable t) {
+                        errRef[0] = new RuntimeException(t);
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            });
+            try {
+                latch.await(2500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            if (errRef[0] != null) {
+                throw errRef[0];
+            }
+            return resultRef[0];
+        }
+        return openNewTabInContainerEagerOnMain(initialUrl, containerId, switchToIt);
+    }
+
+    private TabSession openNewTabInContainerEagerOnMain(String initialUrl, String containerId, boolean switchToIt) {
         VeilContainerManager.Container container = mContainerManager != null
             ? mContainerManager.resolveContainer(containerId)
             : null;
@@ -2776,6 +2989,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         boolean initialDesktopMode,
         String containerId
     ) {
+        final TabSession prevActive = mActiveTab;
         final TabSession tab = allocateTab(
             !loadInitialPage ? "about:blank" : null,
             null,
@@ -2786,32 +3000,194 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         final int tabId = tab.id;
         final WebView wv = tab.webView;
 
-        final Runnable loadAction = new Runnable() {
-            @Override
-            public void run() {
-                if (!loadInitialPage) return;
-                String targetUrl = (initialUrl != null && !initialUrl.isEmpty()) ? initialUrl : getHomeUrl();
-                tab.url = targetUrl;
-                if (initialUrl != null && !initialUrl.isEmpty()) {
-                    loadUrlWithTab(tab, targetUrl, true);
-                } else {
-                    loadWebViewUrlWithVeilHeaders(tab, wv, targetUrl);
+        try {
+            final Runnable loadAction = new Runnable() {
+                @Override
+                public void run() {
+                    if (!loadInitialPage) return;
+                    String targetUrl = (initialUrl != null && !initialUrl.isEmpty()) ? initialUrl : getHomeUrl();
+                    tab.url = targetUrl;
+                    if (initialUrl != null && !initialUrl.isEmpty()) {
+                        loadUrlWithTab(tab, targetUrl, true);
+                    } else {
+                        loadWebViewUrlWithVeilHeaders(tab, wv, targetUrl);
+                    }
+                }
+            };
+
+            if (switchToIt || mActiveTab == null) {
+                switchToTabInternal(tabId, loadAction);
+            } else {
+                syncAllTabWebViewPolicies();
+                loadAction.run();
+            }
+
+            if (mListener != null) {
+                mListener.onTabsChanged(mTabs.size(), mActiveTab != null ? mActiveTab.id : -1);
+            }
+            schedulePersistTabSession();
+            return tab;
+        } catch (Throwable t) {
+            rollbackFailedTabCreation(tab, prevActive);
+            if (t instanceof RuntimeException) {
+                throw (RuntimeException) t;
+            }
+            throw new RuntimeException("Failed to create tab", t);
+        }
+    }
+
+    private void rollbackFailedTabCreation(TabSession failedTab, TabSession prevActive) {
+        if (failedTab == null) return;
+        try {
+            if (mAgentBoundTabId == failedTab.id) {
+                mAgentBoundTabId = -1;
+            }
+            if (failedTab.pinchZoom != null) {
+                failedTab.pinchZoom.detach();
+                failedTab.pinchZoom = null;
+            }
+            removeVeilScriptHandler(failedTab);
+            if (mUserscriptManager != null && failedTab.webView != null) {
+                mUserscriptManager.detachFromWebView(failedTab.webView);
+            }
+            if (mExtensionRuntime != null && failedTab.webView != null) {
+                mExtensionRuntime.detachFromWebView(failedTab.webView);
+            }
+            cancelPendingPermissionsForTab(failedTab);
+            if (failedTab.geckoSession != null) {
+                if (mGeckoPromptHelper != null) {
+                    mGeckoPromptHelper.dismissPromptsForSession(failedTab.geckoSession);
+                }
+                if (mGeckoView != null && mGeckoView.getSession() == failedTab.geckoSession) {
+                    try { mGeckoView.releaseSession(); } catch (Throwable ignored) {}
+                }
+                if (mGeckoExtManager != null) {
+                    mGeckoExtManager.setTabActive(failedTab.geckoSession, false);
+                }
+                try { failedTab.geckoSession.close(); } catch (Throwable ignored) {}
+                failedTab.geckoSession = null;
+            }
+            failedTab.geckoSessionOpen = false;
+            if (failedTab.webView != null) {
+                if (mWebViewContainer != null) {
+                    mWebViewContainer.removeView(failedTab.webView);
+                }
+                failedTab.webView.stopLoading();
+                failedTab.webView.destroy();
+            }
+            mTabs.remove(failedTab);
+            mTabHistory.remove(Integer.valueOf(failedTab.id));
+            removePinnedTabById(mContainerPinnedTabIds, failedTab.id);
+            if (mActiveTab == failedTab) {
+                TabSession fallback = (prevActive != null && mTabs.contains(prevActive))
+                    ? prevActive
+                    : (!mTabs.isEmpty() ? mTabs.get(0) : null);
+                mActiveTab = fallback;
+                syncActiveRenderSurface();
+            }
+            if (mListener != null) {
+                mListener.onTabsChanged(mTabs.size(), mActiveTab != null ? mActiveTab.id : -1);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static boolean isBlankTabUrl(String url) {
+        if (url == null) return true;
+        String trimmed = url.trim();
+        return trimmed.isEmpty() || "about:blank".equalsIgnoreCase(trimmed);
+    }
+
+    public static boolean isBlankZombieTabCandidate(
+        TabSession tab,
+        int activeTabId,
+        int agentBoundTabId,
+        int totalTabCount
+    ) {
+        if (tab == null || totalTabCount <= 1) return false;
+        if (tab.id == activeTabId || tab.id == agentBoundTabId) return false;
+        if (tab.isLoading) return false;
+        return isBlankTabUrl(tab.url);
+    }
+
+    public List<Integer> cleanupBlankZombieTabs() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            final List<Integer>[] resRef = new List[1];
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            mMainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        resRef[0] = cleanupBlankZombieTabsOnMain();
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            });
+            try {
+                latch.await(2000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            return resRef[0] != null ? resRef[0] : Collections.<Integer>emptyList();
+        }
+        return cleanupBlankZombieTabsOnMain();
+    }
+
+    private List<Integer> cleanupBlankZombieTabsOnMain() {
+        List<Integer> closedIds = new ArrayList<Integer>();
+        List<TabSession> snapshot = new ArrayList<TabSession>(mTabs);
+        int activeId = mActiveTab != null ? mActiveTab.id : -1;
+        for (TabSession t : snapshot) {
+            if (isBlankZombieTabCandidate(t, activeId, mAgentBoundTabId, mTabs.size())) {
+                if (closeTab(t.id)) {
+                    closedIds.add(t.id);
                 }
             }
-        };
-
-        if (switchToIt || mActiveTab == null) {
-            switchToTabInternal(tabId, loadAction);
-        } else {
-            syncAllTabWebViewPolicies();
-            loadAction.run();
         }
+        return closedIds;
+    }
 
-        if (mListener != null) {
-            mListener.onTabsChanged(mTabs.size(), mActiveTab != null ? mActiveTab.id : -1);
+    public static TabSession findReusableTabInContainer(
+        List<TabSession> tabs,
+        TabSession activeTab,
+        String containerId,
+        int agentBoundTabId,
+        Map<String, Integer> pinnedTabIds
+    ) {
+        if (tabs == null || tabs.isEmpty()) return null;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        if (activeTab != null && cid.equals(VeilContainerManager.normalizeContainerId(activeTab.containerId))) {
+            return activeTab;
         }
-        schedulePersistTabSession();
-        return tab;
+        if (agentBoundTabId > 0) {
+            for (TabSession t : tabs) {
+                if (t != null && t.id == agentBoundTabId
+                    && cid.equals(VeilContainerManager.normalizeContainerId(t.containerId))) {
+                    return t;
+                }
+            }
+        }
+        TabSession pinned = resolveValidPinnedTab(tabs, cid, pinnedTabIds);
+        if (pinned != null) {
+            return pinned;
+        }
+        TabSession bestNonBlank = null;
+        TabSession bestFallback = null;
+        for (TabSession t : tabs) {
+            if (t == null || !cid.equals(VeilContainerManager.normalizeContainerId(t.containerId))) continue;
+            if (!isBlankTabUrl(t.url)) {
+                if (bestNonBlank == null || t.lastActiveAt >= bestNonBlank.lastActiveAt) {
+                    bestNonBlank = t;
+                }
+            } else if (bestFallback == null || t.lastActiveAt >= bestFallback.lastActiveAt) {
+                bestFallback = t;
+            }
+        }
+        return bestNonBlank != null ? bestNonBlank : bestFallback;
+    }
+
+    public TabSession findReusableTabInContainer(String containerId) {
+        return findReusableTabInContainer(mTabs, mActiveTab, containerId, mAgentBoundTabId, mContainerPinnedTabIds);
     }
 
     private void ensureTabLoaded(final TabSession tab) {
@@ -2955,7 +3331,27 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
     }
 
-    public boolean switchToTab(int tabId) {
+    public boolean switchToTab(final int tabId) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            final boolean[] okRef = new boolean[] { false };
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            mMainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        okRef[0] = switchToTabInternal(tabId, null);
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            });
+            try {
+                latch.await(2000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            return okRef[0];
+        }
         return switchToTabInternal(tabId, null);
     }
 
@@ -3319,7 +3715,31 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return switchToTab(targetTabId);
     }
 
-    public boolean closeTab(int tabId) {
+    public boolean closeTab(final int tabId) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            final boolean[] okRef = new boolean[] { false };
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            mMainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        okRef[0] = closeTabOnMain(tabId);
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            });
+            try {
+                latch.await(2000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            return okRef[0];
+        }
+        return closeTabOnMain(tabId);
+    }
+
+    private boolean closeTabOnMain(int tabId) {
         TabSession toRemove = null;
         int removeIndex = -1;
         for (int i = 0; i < mTabs.size(); i++) {
@@ -3381,6 +3801,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             }
             try { toRemove.geckoSession.close(); } catch (Throwable ignored) {}
             toRemove.geckoSession = null;
+            toRemove.geckoSessionOpen = false;
         }
         mWebViewContainer.removeView(toRemove.webView);
         toRemove.webView.stopLoading();
@@ -3885,6 +4306,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         TabSession tab = getTabById(tabId);
         if (tab == null || !tab.usingGecko) return false;
         boolean sessionDead = tab.geckoSession == null || !tab.geckoSession.isOpen() || tab.geckoNeedsRevive;
+        tab.geckoSessionOpen = !sessionDead;
         if (sessionDead) {
             reviveGeckoTabSession(tab, false);
             return true;
@@ -6314,6 +6736,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     }
 
     public void onExternalAiActionStart(int targetTabId, String actionName) {
+        if ("click".equals(actionName) || "batch".equals(actionName)
+            || "drag".equals(actionName) || "select".equals(actionName)) {
+            mLastAiClickTimestampMs = System.currentTimeMillis();
+        }
         int key = targetTabId == 0 ? -1 : targetTabId;
         AtomicInteger tabCounter = mExternalAiTabCounts.get(key);
         if (tabCounter == null) {
@@ -6583,6 +7009,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         tab.geckoNeedsRevive = true;
         tab.geckoFirstPaintDone = false;
+        tab.geckoSessionOpen = false;
         Log.w(TAG, "Gecko content process terminated (crash=" + isCrash + ") for tab=" + tab.id);
         if (tab == mActiveTab && !mInBackground && !tab.pendingLazyLoad) {
             reviveGeckoTabSession(tab, true);
@@ -6613,6 +7040,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 oldSession.close();
             } catch (Throwable ignored) {}
             tab.geckoSession = null;
+            tab.geckoSessionOpen = false;
         }
 
         if (mGeckoView != null && tab == mActiveTab) {
@@ -7363,6 +7791,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 if (t.geckoSession != null) {
                     try { t.geckoSession.close(); } catch (Throwable ignored) {}
                     t.geckoSession = null;
+                    t.geckoSessionOpen = false;
                 }
                 if (t.pinchZoom != null) {
                     try {

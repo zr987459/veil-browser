@@ -1925,8 +1925,7 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta19PersistentPinnedTabAndCleanToolboxIconContracts() throws Exception {
-    assertEquals(20020, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.19", BuildInfo.VERSION_NAME);
+    assertTrue(BuildInfo.VERSION_CODE >= 20020);
 
     // 1. BrowserDataStore persistence for PREF_CONTAINER_PINNED_TARGETS
     final Map<String, Object> memStore = new LinkedHashMap<>();
@@ -2109,6 +2108,128 @@ public class VeilGeckoUnitTest {
         activitySrc.contains("case OPEN_PINNED_URL_NEW_TAB:"));
     assertTrue("BrowserActivity must display persisted pinned target in long-press dialog",
         activitySrc.contains("getPinnedTargetForContainer(target.id)"));
+  }
+
+  @Test
+  public void beta20AntiSelectionPopupAndMainThreadTabCreationContracts() throws Exception {
+    assertEquals(20021, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.20", BuildInfo.VERSION_NAME);
+
+    // 1. AI/MCP selection floating toolbar suppression matrix
+    assertTrue("AI active + non-editable target must suppress selection popup",
+        BrowserController.shouldSuppressSelectionActionBar(true, false));
+    assertFalse("AI active + editable target must allow selection popup",
+        BrowserController.shouldSuppressSelectionActionBar(true, true));
+    assertFalse("Human manual long-press on non-editable text must be allowed",
+        BrowserController.shouldSuppressSelectionActionBar(false, false));
+    assertFalse("Human manual long-press on editable text must be allowed",
+        BrowserController.shouldSuppressSelectionActionBar(false, true));
+    assertEquals(1200L, BrowserController.AI_CLICK_SELECTION_SUPPRESS_WINDOW_MS);
+
+    // 2. Crisp hardware tap duration & editable target classification
+    assertTrue("Hardware tap duration must be crisp (1..50ms), well below Android longPressTimeout",
+        WebAutomationDriver.HARDWARE_TAP_DURATION_MS >= 1L
+            && WebAutomationDriver.HARDWARE_TAP_DURATION_MS <= 50L);
+
+    assertTrue(WebAutomationDriver.isEditableTargetForSelection(
+        new JSONObject().put("tag", "textarea")));
+    assertTrue(WebAutomationDriver.isEditableTargetForSelection(
+        new JSONObject().put("tag", "input").put("inputType", "text")));
+    assertFalse(WebAutomationDriver.isEditableTargetForSelection(
+        new JSONObject().put("tag", "input").put("inputType", "radio")));
+    assertFalse(WebAutomationDriver.isEditableTargetForSelection(
+        new JSONObject().put("tag", "input").put("inputType", "checkbox")));
+    assertFalse(WebAutomationDriver.isEditableTargetForSelection(
+        new JSONObject().put("tag", "label")));
+    assertFalse(WebAutomationDriver.isEditableTargetForSelection(
+        new JSONObject().put("tag", "div")));
+
+    // 3. Blank zombie tab predicate & container tab reuse priority
+    assertTrue(BrowserController.isBlankTabUrl(null));
+    assertTrue(BrowserController.isBlankTabUrl(""));
+    assertTrue(BrowserController.isBlankTabUrl("  "));
+    assertTrue(BrowserController.isBlankTabUrl("about:blank"));
+    assertTrue(BrowserController.isBlankTabUrl("ABOUT:BLANK"));
+    assertFalse(BrowserController.isBlankTabUrl("https://powercx.com/survey/123"));
+
+    BrowserController.TabSession tActive = new BrowserController.TabSession(1, null, "default");
+    tActive.url = "about:blank";
+    BrowserController.TabSession tZombie = new BrowserController.TabSession(2, null, "c3");
+    tZombie.url = "about:blank";
+    tZombie.lastActiveAt = 100L;
+    BrowserController.TabSession tLoadingBlank = new BrowserController.TabSession(3, null, "c3");
+    tLoadingBlank.url = "";
+    tLoadingBlank.isLoading = true;
+    BrowserController.TabSession tRealWork = new BrowserController.TabSession(4, null, "c3");
+    tRealWork.url = "https://survey.example.com/q/1";
+    tRealWork.lastActiveAt = 200L;
+
+    assertFalse("Sole tab must never be marked zombie",
+        BrowserController.isBlankZombieTabCandidate(tZombie, 99, -1, 1));
+    assertFalse("Active tab must be protected",
+        BrowserController.isBlankZombieTabCandidate(tActive, 1, -1, 4));
+    assertFalse("Agent-bound tab must be protected",
+        BrowserController.isBlankZombieTabCandidate(tZombie, 1, 2, 4));
+    assertFalse("Currently loading tab must be protected",
+        BrowserController.isBlankZombieTabCandidate(tLoadingBlank, 1, -1, 4));
+    assertFalse("Real URL tab is not a blank zombie",
+        BrowserController.isBlankZombieTabCandidate(tRealWork, 1, -1, 4));
+    assertTrue("Background non-loading blank tab must be flagged as zombie",
+        BrowserController.isBlankZombieTabCandidate(tZombie, 1, -1, 4));
+
+    List<BrowserController.TabSession> reusePool = Arrays.asList(tActive, tZombie, tRealWork);
+    Map<String, Integer> pinned = new LinkedHashMap<>();
+    assertEquals(4, BrowserController.findReusableTabInContainer(
+        reusePool, tActive, "c3", -1, pinned).id);
+    assertEquals(1, BrowserController.findReusableTabInContainer(
+        reusePool, tActive, "default", -1, pinned).id);
+    pinned.put("c3", 2);
+    assertEquals(2, BrowserController.findReusableTabInContainer(
+        reusePool, tActive, "c3", -1, pinned).id);
+    assertNull(BrowserController.findReusableTabInContainer(
+        reusePool, tActive, "c99", -1, pinned));
+
+    // 4. Source safety contracts: zero off-main-thread geckoSession.isOpen(), SelectionActionDelegate, & JS cleanup
+    File sandboxToolsFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AcidSandboxTools.java");
+    String sandboxToolsSrc = new String(Files.readAllBytes(sandboxToolsFile.toPath()), StandardCharsets.UTF_8);
+    assertFalse("AcidSandboxTools must never call geckoSession.isOpen() on background thread",
+        sandboxToolsSrc.contains("geckoSession.isOpen()"));
+    assertTrue("AcidSandboxTools must use main-thread-safe isGeckoSessionOpenSync",
+        sandboxToolsSrc.contains("isGeckoSessionOpenSync("));
+    assertTrue("AcidSandboxTools must support cleanup_blanks tab_action",
+        sandboxToolsSrc.contains("cleanup_blanks"));
+    assertTrue("AcidSandboxTools must support reuse_existing on tabs(new)",
+        sandboxToolsSrc.contains("reuse_existing"));
+
+    File driverFile = resolveGeckoAppFile("src/main/java/com/acid/browser/WebAutomationDriver.java");
+    String driverSrc = new String(Files.readAllBytes(driverFile.toPath()), StandardCharsets.UTF_8);
+    assertFalse("WebAutomationDriver must never call geckoSession.isOpen() on background thread",
+        driverSrc.contains("geckoSession.isOpen()"));
+    assertTrue("WebAutomationDriver must use ToolType finger for crisp hardware tap",
+        driverSrc.contains("MotionEvent.TOOL_TYPE_FINGER"));
+    assertTrue("WebAutomationDriver must notify AI click timestamp for selection suppression",
+        driverSrc.contains("notifyAiSyntheticClick()"));
+
+    File controllerFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
+    String controllerSrc = new String(Files.readAllBytes(controllerFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("BrowserController must attach SelectionActionDelegate to GeckoSession",
+        controllerSrc.contains("session.setSelectionActionDelegate(getOrCreateGeckoSelectionActionDelegate())"));
+    assertTrue("BrowserController must marshal openNewTabInContainerEager to main thread",
+        controllerSrc.contains("openNewTabInContainerEagerOnMain("));
+    assertTrue("BrowserController must rollback failed tab creation",
+        controllerSrc.contains("rollbackFailedTabCreation("));
+
+    File bridgeFile = resolveGeckoAppFile("src/main/assets/agent_bridge.js");
+    String bridgeSrc = new String(Files.readAllBytes(bridgeFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("agent_bridge.js must implement clearAccidentalSelection",
+        bridgeSrc.contains("clearAccidentalSelection"));
+    assertTrue("agent_bridge.js must invoke sel.removeAllRanges()",
+        bridgeSrc.contains("sel.removeAllRanges()"));
+
+    File geckoAutoFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/gecko_automation.js");
+    String geckoAutoSrc = new String(Files.readAllBytes(geckoAutoFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("gecko_automation.js must also clear accidental selection on click",
+        geckoAutoSrc.contains("sel.removeAllRanges()"));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {
