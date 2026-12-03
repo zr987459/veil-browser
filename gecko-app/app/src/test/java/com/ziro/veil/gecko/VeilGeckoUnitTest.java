@@ -1670,7 +1670,8 @@ public class VeilGeckoUnitTest {
     String activitySrc = new String(Files.readAllBytes(activityFile.toPath()), StandardCharsets.UTF_8);
     assertTrue("BrowserActivity must declare mBtnToolbox", activitySrc.contains("private LinearLayout mBtnToolbox;"));
     assertTrue("BrowserActivity must use AcidIcons.ICON_TOOLBOX", activitySrc.contains("AcidIcons.ICON_TOOLBOX"));
-    assertTrue("BrowserActivity must render mToolboxMcpDot indicator", activitySrc.contains("updateToolboxMcpDot()"));
+    assertFalse("BrowserActivity must NOT declare mToolboxMcpDot", activitySrc.contains("mToolboxMcpDot"));
+    assertFalse("BrowserActivity must NOT render updateToolboxMcpDot", activitySrc.contains("updateToolboxMcpDot"));
     assertTrue("BrowserActivity must wire GROUP_TOOLBOX", activitySrc.contains("BrowserMenuSheet.GROUP_TOOLBOX"));
     assertTrue("BrowserActivity must wire GROUP_GENERAL", activitySrc.contains("BrowserMenuSheet.GROUP_GENERAL"));
     assertTrue("BrowserActivity must set accessibility descriptions",
@@ -1680,8 +1681,7 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta18PromptSafetyPwaBallAndPinnedTabContracts() throws Exception {
-    assertEquals(20019, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.18", BuildInfo.VERSION_NAME);
+    assertTrue(BuildInfo.VERSION_CODE >= 20019);
 
     // 1. VeilGeckoPromptHelper: PromptLatch prevents double confirm/dismiss on OnDismissListener
     VeilGeckoPromptHelper.PromptLatch<String> confirmLatch = new VeilGeckoPromptHelper.PromptLatch<>();
@@ -1921,6 +1921,194 @@ public class VeilGeckoUnitTest {
         activitySrc.contains("mPwaPillTemporarilyHidden"));
     assertTrue("BrowserActivity must show pinned tab picker dialog on capsule long press",
         activitySrc.contains("showContainerPinnedTabDialog("));
+  }
+
+  @Test
+  public void beta19PersistentPinnedTabAndCleanToolboxIconContracts() throws Exception {
+    assertEquals(20020, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.19", BuildInfo.VERSION_NAME);
+
+    // 1. BrowserDataStore persistence for PREF_CONTAINER_PINNED_TARGETS
+    final Map<String, Object> memStore = new LinkedHashMap<>();
+    android.content.SharedPreferences memPrefs = new android.content.SharedPreferences() {
+      @Override public Map<String, ?> getAll() { return new LinkedHashMap<>(memStore); }
+      @Override public String getString(String key, String defValue) {
+        Object v = memStore.get(key);
+        return v instanceof String ? (String) v : defValue;
+      }
+      @SuppressWarnings("unchecked")
+      @Override public Set<String> getStringSet(String key, Set<String> defValues) {
+        Object v = memStore.get(key);
+        return v instanceof Set ? (Set<String>) v : defValues;
+      }
+      @Override public int getInt(String key, int defValue) {
+        Object v = memStore.get(key);
+        return v instanceof Integer ? (Integer) v : defValue;
+      }
+      @Override public long getLong(String key, long defValue) {
+        Object v = memStore.get(key);
+        return v instanceof Long ? (Long) v : defValue;
+      }
+      @Override public float getFloat(String key, float defValue) {
+        Object v = memStore.get(key);
+        return v instanceof Float ? (Float) v : defValue;
+      }
+      @Override public boolean getBoolean(String key, boolean defValue) {
+        Object v = memStore.get(key);
+        return v instanceof Boolean ? (Boolean) v : defValue;
+      }
+      @Override public boolean contains(String key) { return memStore.containsKey(key); }
+      @Override public Editor edit() {
+        return new Editor() {
+          private final Map<String, Object> pending = new LinkedHashMap<>();
+          private final Set<String> removals = new HashSet<>();
+          private boolean clearAll = false;
+          @Override public Editor putString(String key, String value) { pending.put(key, value); return this; }
+          @Override public Editor putStringSet(String key, Set<String> values) { pending.put(key, values); return this; }
+          @Override public Editor putInt(String key, int value) { pending.put(key, value); return this; }
+          @Override public Editor putLong(String key, long value) { pending.put(key, value); return this; }
+          @Override public Editor putFloat(String key, float value) { pending.put(key, value); return this; }
+          @Override public Editor putBoolean(String key, boolean value) { pending.put(key, value); return this; }
+          @Override public Editor remove(String key) { removals.add(key); return this; }
+          @Override public Editor clear() { clearAll = true; return this; }
+          @Override public boolean commit() { apply(); return true; }
+          @Override public void apply() {
+            if (clearAll) memStore.clear();
+            for (String r : removals) memStore.remove(r);
+            memStore.putAll(pending);
+          }
+        };
+      }
+      @Override public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) {}
+      @Override public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) {}
+    };
+
+    BrowserDataStore store = BrowserDataStore.createInMemoryForTest(memPrefs);
+    assertEquals("", store.getContainerPinnedTargetsJson());
+
+    Map<String, BrowserController.PinnedTabTarget> originalTargets = new LinkedHashMap<>();
+    originalTargets.put("work", new BrowserController.PinnedTabTarget("https://mail.google.com/mail/u/0/", "Work Mail"));
+    originalTargets.put("shop", new BrowserController.PinnedTabTarget("https://www.amazon.com/gp/cart", "Cart"));
+    originalTargets.put("invalid_blank", new BrowserController.PinnedTabTarget("about:blank", "Blank"));
+    originalTargets.put("invalid_js", new BrowserController.PinnedTabTarget("javascript:alert(1)", "XSS"));
+
+    String serialized = BrowserController.serializePinnedTargetsJson(originalTargets);
+    store.saveContainerPinnedTargetsJson(serialized);
+    assertTrue(memStore.containsKey(BrowserDataStore.PREF_CONTAINER_PINNED_TARGETS));
+
+    // Simulate process restart reading from persisted storage
+    BrowserDataStore reopenedStore = BrowserDataStore.createInMemoryForTest(memPrefs);
+    Map<String, BrowserController.PinnedTabTarget> restoredTargets =
+        BrowserController.parsePinnedTargetsJson(reopenedStore.getContainerPinnedTargetsJson());
+    assertEquals(2, restoredTargets.size());
+    assertEquals("https://mail.google.com/mail/u/0/", restoredTargets.get("work").url);
+    assertEquals("Work Mail", restoredTargets.get("work").title);
+    assertEquals("https://www.amazon.com/gp/cart", restoredTargets.get("shop").url);
+    assertNull(restoredTargets.get("invalid_blank"));
+    assertNull(restoredTargets.get("invalid_js"));
+
+    // Corrupt entry tolerance: one invalid entry must not break valid entries
+    Map<String, BrowserController.PinnedTabTarget> recovered = BrowserController.parsePinnedTargetsJson(
+        "{\"work\":{\"url\":\"https://mail.google.com\",\"title\":\"Mail\"},\"bad\":\"not-an-object\",\"empty\":{\"url\":\"\"}}"
+    );
+    assertEquals(1, recovered.size());
+    assertEquals("https://mail.google.com", recovered.get("work").url);
+
+    // 2. Startup rebind from persisted targets (exact URL, normalized URL, same host)
+    BrowserController.TabSession tDefault = new BrowserController.TabSession(10, null, "default");
+    tDefault.url = "file:///data/user/0/com.ziro.veil.gecko/files/homepage/index.html";
+    BrowserController.TabSession tWorkNormalized = new BrowserController.TabSession(11, null, "work");
+    tWorkNormalized.url = "https://mail.google.com/mail/u/0#inbox"; // trailing slash & fragment difference
+    BrowserController.TabSession tSocialHost = new BrowserController.TabSession(12, null, "social");
+    tSocialHost.url = "https://x.com/notifications";
+
+    Map<String, BrowserController.PinnedTabTarget> targetsForRebind = new LinkedHashMap<>();
+    targetsForRebind.put("work", new BrowserController.PinnedTabTarget("https://mail.google.com/mail/u/0/", "Work Mail"));
+    targetsForRebind.put("social", new BrowserController.PinnedTabTarget("https://x.com/home", "X Home"));
+    targetsForRebind.put("shop", new BrowserController.PinnedTabTarget("https://www.amazon.com/gp/cart", "Cart"));
+
+    Map<String, Integer> livePinnedIds = new LinkedHashMap<>();
+    BrowserController.rebindPinnedTabsFromPersistedTargets(
+        Arrays.asList(tDefault, tWorkNormalized, tSocialHost),
+        targetsForRebind,
+        livePinnedIds
+    );
+    assertEquals(Integer.valueOf(11), livePinnedIds.get("work"));
+    assertEquals(Integer.valueOf(12), livePinnedIds.get("social"));
+    assertNull(livePinnedIds.get("shop"));
+    // Persisted target for "shop" MUST remain intact even when no matching tab is open!
+    assertTrue(targetsForRebind.containsKey("shop"));
+    assertEquals("https://www.amazon.com/gp/cart", targetsForRebind.get("shop").url);
+
+    // 3. Capsule click plan prioritizes live tab -> persisted URL match -> OPEN_PINNED_URL_NEW_TAB -> fallback
+    List<BrowserController.TabSession> startupTabs = Arrays.asList(tDefault, tWorkNormalized);
+    // Priority 1: live bound pinned tab
+    BrowserController.ContainerCapsuleClickPlan livePlan =
+        BrowserController.resolveContainerCapsuleClickPlan(
+            startupTabs, tDefault, "work", "", "file:///home", livePinnedIds, targetsForRebind
+        );
+    assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.SWITCH_PINNED_TAB, livePlan.action);
+    assertEquals(11, livePlan.targetTabId);
+
+    // Priority 2a: live ID missing (e.g. tab closed or unbound), persisted target matches an open tab
+    Map<String, Integer> emptyLiveIds = new LinkedHashMap<>();
+    BrowserController.ContainerCapsuleClickPlan urlMatchPlan =
+        BrowserController.resolveContainerCapsuleClickPlan(
+            startupTabs, tDefault, "work", "", "file:///home", emptyLiveIds, targetsForRebind
+        );
+    assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.SWITCH_PINNED_TAB, urlMatchPlan.action);
+    assertEquals(11, urlMatchPlan.targetTabId);
+
+    // Priority 2b: live ID missing AND no open tab in "shop" container -> OPEN_PINNED_URL_NEW_TAB
+    BrowserController.ContainerCapsuleClickPlan openNewPinnedPlan =
+        BrowserController.resolveContainerCapsuleClickPlan(
+            startupTabs, tDefault, "shop", "news.ycombinator.com", "file:///home", emptyLiveIds, targetsForRebind
+        );
+    assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.OPEN_PINNED_URL_NEW_TAB,
+        openNewPinnedPlan.action);
+    assertEquals(-1, openNewPinnedPlan.targetTabId);
+    assertEquals("https://www.amazon.com/gp/cart", openNewPinnedPlan.targetUrl);
+
+    // Priority 3: after unpin (removed from both maps), falls back to standard smart switch
+    targetsForRebind.remove("shop");
+    BrowserController.ContainerCapsuleClickPlan afterUnpinPlan =
+        BrowserController.resolveContainerCapsuleClickPlan(
+            startupTabs, tDefault, "shop", "", "file:///home", emptyLiveIds, targetsForRebind
+        );
+    assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.OPEN_CONTAINER_HOME,
+        afterUnpinPlan.action);
+
+    // 4. Source contracts: destroy/closeTab preserve persisted targets; toolbox green dot completely removed
+    File controllerFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
+    String controllerSrc = new String(Files.readAllBytes(controllerFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("BrowserController must load persisted pinned targets",
+        controllerSrc.contains("loadPersistedPinnedTargets()"));
+    assertTrue("BrowserController must rebind pinned tabs after initInitialTabs",
+        controllerSrc.contains("rebindPinnedTabsFromPersistedTargets()"));
+    assertTrue("BrowserController must sync pinned target on location/title changes",
+        controllerSrc.contains("syncPinnedTargetIfTabBound(tab)"));
+    assertTrue("BrowserController must persist pinned target on pinTabForContainer",
+        controllerSrc.contains("savePersistedPinnedTargets()"));
+
+    int destroyIdx = controllerSrc.indexOf("public void destroy()");
+    assertTrue(destroyIdx > 0);
+    String destroyBody = controllerSrc.substring(destroyIdx);
+    assertTrue(destroyBody.contains("mContainerPinnedTabIds.clear()"));
+    assertFalse("destroy() must NEVER clear persisted mContainerPinnedTargets",
+        destroyBody.contains("mContainerPinnedTargets.clear()"));
+
+    File activityFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserActivity.java");
+    String activitySrc = new String(Files.readAllBytes(activityFile.toPath()), StandardCharsets.UTF_8);
+    assertFalse("BrowserActivity must completely remove mToolboxMcpDot",
+        activitySrc.contains("mToolboxMcpDot"));
+    assertFalse("BrowserActivity must completely remove updateToolboxMcpDot",
+        activitySrc.contains("updateToolboxMcpDot"));
+    assertTrue("BrowserActivity must still highlight MCP card inside toolbox sheet",
+        activitySrc.contains("mHttpServer != null && mHttpServer.isRunning()"));
+    assertTrue("BrowserActivity must open persisted pinned target URL on capsule tap",
+        activitySrc.contains("case OPEN_PINNED_URL_NEW_TAB:"));
+    assertTrue("BrowserActivity must display persisted pinned target in long-press dialog",
+        activitySrc.contains("getPinnedTargetForContainer(target.id)"));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

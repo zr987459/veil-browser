@@ -1562,8 +1562,11 @@ public final class AcidLocale {
         EN_MAP.put("已重新显示悬浮球", "Floating button restored");
         EN_MAP.put("已切换回 Veil 浏览器模式", "Switched to Veil Browser");
         EN_MAP.put("📌 已指定", "📌 Pinned");
+        EN_MAP.put("📌 当前已指定：", "📌 Pinned: ");
         EN_MAP.put("📌 指定当前标签页", "📌 Pin Current Tab");
         EN_MAP.put("取消指定标签页", "Unpin Tab");
+        EN_MAP.put("已打开「", "Opened 「");
+        EN_MAP.put("」指定标签页", "」 Pinned Tab");
         EN_MAP.put("＋ 在此容器新建标签页", "+ New Tab in Container");
         EN_MAP.put("容器管理与 Cookie / 代理设置…", "Container, Cookie & Proxy Settings…");
         EN_MAP.put("该容器暂无已打开标签页", "No open tabs in this container");

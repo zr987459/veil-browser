@@ -119,7 +119,6 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private AcidIcons.TabBoxView mIconTabs;
     private LinearLayout mBtnToolbox;
     private AcidIcons.SvgIconView mIconToolbox;
-    private View mToolboxMcpDot;
     private LinearLayout mBtnMenu;
     private AcidIcons.SvgIconView mIconMenu;
 
@@ -2390,17 +2389,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
         mBtnToolbox = createBottomTabItem();
         mBtnToolbox.setContentDescription(AcidLocale.tr("工具箱"));
-        FrameLayout toolboxIconFrame = new FrameLayout(this);
         mIconToolbox = new AcidIcons.SvgIconView(this, AcidIcons.ICON_TOOLBOX, AcidTheme.LIGHT_ICON, 20);
-        toolboxIconFrame.addView(mIconToolbox, new FrameLayout.LayoutParams(
-            dp(20), dp(20), Gravity.CENTER
-        ));
-        mToolboxMcpDot = new View(this);
-        mToolboxMcpDot.setVisibility(View.GONE);
-        toolboxIconFrame.addView(mToolboxMcpDot, new FrameLayout.LayoutParams(
-            dp(7), dp(7), Gravity.TOP | Gravity.END
-        ));
-        mBtnToolbox.addView(toolboxIconFrame, new LinearLayout.LayoutParams(dp(26), dp(24)));
+        mBtnToolbox.addView(mIconToolbox);
         mBtnToolbox.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2440,7 +2430,6 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
         });
         bar.addView(mBtnMenu, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        updateToolboxMcpDot();
 
         return bar;
     }
@@ -3203,23 +3192,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
     }
 
-    private void updateToolboxMcpDot() {
-        if (mToolboxMcpDot == null) return;
-        boolean mcpRunning = mHttpServer != null && mHttpServer.isRunning();
-        if (!mcpRunning) {
-            mToolboxMcpDot.setVisibility(View.GONE);
-            return;
-        }
-        GradientDrawable dotBg = new GradientDrawable();
-        dotBg.setShape(GradientDrawable.OVAL);
-        dotBg.setColor(AcidTheme.accent(mIsDarkMode));
-        dotBg.setStroke(Math.max(1, dp(1.2f)), AcidTheme.bar(mIsDarkMode));
-        mToolboxMcpDot.setBackground(dotBg);
-        mToolboxMcpDot.setVisibility(View.VISIBLE);
-    }
-
     private void updateMenuSheetCards() {
-        updateToolboxMcpDot();
         if (mMenuSheet == null) return;
         int providerCount = (mAgentLoop != null && mAgentLoop.getModelStore() != null)
             ? mAgentLoop.getModelStore().getProviders().size() : 1;
@@ -3346,7 +3319,6 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             mIconTabs.setColor(icon);
         }
         syncChromeLockUi();
-        updateToolboxMcpDot();
 
         updateTopAgentButton(
             mAgentLoop != null && mAgentLoop.isRunning(),
@@ -4000,11 +3972,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         final String currentHost = mController.getCurrentRegistrableHost();
         final boolean hasSite = currentHost != null && !currentHost.isEmpty();
         final java.util.Map<String, Integer> pinnedMap = mController.getValidPinnedTabIdSnapshot();
+        final java.util.Map<String, BrowserController.PinnedTabTarget> pinnedTargetMap =
+            mController.getPinnedTargetSnapshot();
 
         for (final VeilContainerManager.Container c : ordered) {
             final boolean isActive = c.id.equals(activeId);
             final boolean hasSameSiteTab = hasSite && mController.hasTabInContainerForHost(c.id, currentHost);
-            final boolean hasPinnedTab = pinnedMap.containsKey(VeilContainerManager.normalizeContainerId(c.id));
+            final String normCid = VeilContainerManager.normalizeContainerId(c.id);
+            final boolean hasPinnedTab = pinnedMap.containsKey(normCid) || pinnedTargetMap.containsKey(normCid);
             int cColor;
             try {
                 cColor = Color.parseColor(c.color);
@@ -4015,7 +3990,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             LinearLayout capsule = new LinearLayout(this);
             capsule.setOrientation(LinearLayout.HORIZONTAL);
             capsule.setGravity(Gravity.CENTER_VERTICAL);
-            capsule.setPadding(dp(7), dp(1), dp(7), dp(1));
+            capsule.setPadding(dp(8), dp(2), dp(8), dp(2));
 
             int fill;
             int stroke;
@@ -4050,7 +4025,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             ));
             tv.setSingleLine(true);
             tv.setEllipsize(TextUtils.TruncateAt.END);
-            tv.setMaxWidth(dp(118));
+            tv.setMaxWidth(hasPinnedTab ? dp(164) : dp(124));
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             tv.setTypeface(isActive ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             tv.setTextColor(isActive ? cColor : (hasSameSiteTab ? AcidTheme.text(dark) : AcidTheme.muted(dark)));
@@ -4073,13 +4048,13 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             });
 
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(23)
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(24)
             );
             cLp.rightMargin = dp(5);
             mAccountStripRow.addView(capsule, cLp);
         }
 
-        // Rightmost "+" quick-create container capsule (compact 24dp x 23dp)
+        // Rightmost "+" quick-create container capsule (compact 24dp x 24dp)
         LinearLayout addBtn = new LinearLayout(this);
         addBtn.setGravity(Gravity.CENTER);
         addBtn.setBackground(AcidTheme.interactiveBg(
@@ -4097,7 +4072,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 handleAccountStripPlusClick();
             }
         });
-        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(dp(24), dp(23));
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(dp(24), dp(24));
         mAccountStripRow.addView(addBtn, addLp);
     }
 
@@ -4241,16 +4216,23 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 target.id,
                 currentHost,
                 mController.getHomeUrl(),
-                mController.getValidPinnedTabIdSnapshot()
+                mController.getValidPinnedTabIdSnapshot(),
+                mController.getPinnedTargetSnapshot()
             );
         switch (plan.action) {
             case ALREADY_ACTIVE:
                 AcidFeedback.info(this, AcidLocale.tr("当前已处于「") + AcidLocale.tr(target.label) + AcidLocale.tr("」"));
                 break;
             case SWITCH_PINNED_TAB:
+                mController.ensureLivePinnedTabBound(target.id, plan.targetTabId);
                 mController.switchToTab(plan.targetTabId);
                 updateAccountStrip();
                 AcidFeedback.info(this, AcidLocale.tr("已切换到 ") + AcidLocale.tr(target.label));
+                break;
+            case OPEN_PINNED_URL_NEW_TAB:
+                mController.openPinnedUrlInContainer(target.id, plan.targetUrl);
+                updateAccountStrip();
+                AcidFeedback.info(this, AcidLocale.tr("已打开「") + AcidLocale.tr(target.label) + AcidLocale.tr("」指定标签页"));
                 break;
             case SWITCH_SAME_SITE_TAB:
             case SWITCH_EXISTING_TAB:
@@ -4288,6 +4270,9 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         final List<BrowserController.TabSession> containerTabs = mController.getTabsInContainer(target.id);
         final Integer pinnedIdObj = mController.getPinnedTabIdForContainer(target.id);
         final int pinnedTabId = pinnedIdObj != null ? pinnedIdObj.intValue() : -1;
+        final BrowserController.PinnedTabTarget pinnedTarget = mController.getPinnedTargetForContainer(target.id);
+        final boolean hasPersistedTarget = pinnedTarget != null && pinnedTarget.hasValidUrl();
+        final boolean hasAnyPin = (pinnedIdObj != null) || hasPersistedTarget;
         final BrowserController.TabSession activeTab = mController.getActiveTab();
         final int activeTabId = activeTab != null ? activeTab.id : -1;
 
@@ -4295,14 +4280,89 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         content.setOrientation(LinearLayout.VERTICAL);
         final android.app.Dialog[] holder = new android.app.Dialog[1];
 
-        if (containerTabs.isEmpty()) {
+        if (pinnedIdObj == null && hasPersistedTarget) {
+            LinearLayout pinnedCard = new LinearLayout(this);
+            pinnedCard.setOrientation(LinearLayout.HORIZONTAL);
+            pinnedCard.setGravity(Gravity.CENTER_VERTICAL);
+            pinnedCard.setPadding(dp(12), dp(9), dp(12), dp(9));
+            pinnedCard.setBackground(AcidTheme.interactiveBg(
+                this,
+                AcidTheme.softTint(containerColor, dark ? 38 : 22),
+                AcidTheme.rowPressed(dark),
+                containerColor,
+                AcidTheme.RADIUS_CONTROL
+            ));
+            pinnedCard.setClickable(true);
+            pinnedCard.setFocusable(true);
+
+            LinearLayout cardTextCol = new LinearLayout(this);
+            cardTextCol.setOrientation(LinearLayout.VERTICAL);
+
+            TextView cardTitleTv = new TextView(this);
+            String targetDisplay = !TextUtils.isEmpty(pinnedTarget.title)
+                ? pinnedTarget.title
+                : pinnedTarget.url;
+            cardTitleTv.setText(AcidLocale.tr("📌 当前已指定：") + targetDisplay);
+            cardTitleTv.setTextColor(AcidTheme.text(dark));
+            cardTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+            cardTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            cardTitleTv.setSingleLine(true);
+            cardTitleTv.setEllipsize(TextUtils.TruncateAt.END);
+            cardTextCol.addView(cardTitleTv);
+
+            TextView cardSubTv = new TextView(this);
+            cardSubTv.setText(pinnedTarget.url);
+            cardSubTv.setTextColor(AcidTheme.muted(dark));
+            cardSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+            cardSubTv.setSingleLine(true);
+            cardSubTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            csLp.topMargin = dp(2);
+            cardTextCol.addView(cardSubTv, csLp);
+
+            pinnedCard.addView(cardTextCol, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ));
+
+            TextView openBadge = AcidWidgets.statusTag(
+                this, dark, AcidLocale.tr("打开"), containerColor
+            );
+            LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            obLp.leftMargin = dp(8);
+            pinnedCard.addView(openBadge, obLp);
+
+            pinnedCard.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (holder[0] != null) holder[0].dismiss();
+                    mController.openPinnedUrlInContainer(target.id, pinnedTarget.url);
+                    updateAccountStrip();
+                    AcidFeedback.ok(
+                        BrowserActivity.this,
+                        AcidLocale.tr("已打开「") + AcidLocale.tr(target.label) + AcidLocale.tr("」指定标签页")
+                    );
+                }
+            });
+
+            LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            pcLp.bottomMargin = dp(8);
+            content.addView(pinnedCard, pcLp);
+        }
+
+        if (containerTabs.isEmpty() && !hasPersistedTarget) {
             TextView emptyTv = new TextView(this);
             emptyTv.setText(AcidLocale.tr("该容器暂无已打开标签页"));
             emptyTv.setTextColor(AcidTheme.muted(dark));
             emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
             emptyTv.setPadding(dp(4), dp(4), dp(4), dp(10));
             content.addView(emptyTv);
-        } else {
+        } else if (!containerTabs.isEmpty()) {
             for (final BrowserController.TabSession tab : containerTabs) {
                 final boolean isPinned = tab.id == pinnedTabId;
                 final boolean isTabActive = tab.id == activeTabId;
@@ -4423,7 +4483,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             ));
         }
 
-        if (pinnedIdObj != null) {
+        if (hasAnyPin) {
             content.addView(buildContainerQuickOptionRow(
                 dark,
                 AcidLocale.tr("取消指定标签页"),

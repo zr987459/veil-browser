@@ -38,6 +38,7 @@ public class BrowserDataStore {
     public static final String PREF_DOWNLOADS = "downloads";
     public static final String PREF_SAVED_TABS = TabSessionRepository.PREF_SAVED_TABS;
     public static final String PREF_PAGE_ZOOM_HOSTS = "page_zoom_hosts";
+    public static final String PREF_CONTAINER_PINNED_TARGETS = "container_pinned_targets";
     private static final String PREF_SETTINGS_PENDING_SYNC = "settings_pending_json_sync";
     private static final String LEGACY_PREF_ACTIVITY = "acid_browser_prefs";
 
@@ -138,6 +139,7 @@ public class BrowserDataStore {
     private final Object mSettingsFileLock = new Object();
     private final Object mSettingsStateLock = new Object();
     private final Object mDownloadsLock = new Object();
+    private final Object mPinnedTargetsLock = new Object();
 
     public BrowserDataStore(Context context) {
         mContext = context.getApplicationContext();
@@ -166,6 +168,10 @@ public class BrowserDataStore {
         mBookmarkRepo = new BookmarkRepository(null, primary, bookmarksJsonFile);
         mHistoryRepo = new HistoryRepository(null, primary, historyJsonFile);
         mTabSessionRepo = new TabSessionRepository(null, primary);
+    }
+
+    public static BrowserDataStore createInMemoryForTest(SharedPreferences primary) {
+        return new BrowserDataStore(primary, primary, null);
     }
 
     SharedPreferences prefs() {
@@ -830,6 +836,34 @@ public class BrowserDataStore {
             } catch (Exception ignored) {}
         }
         return result;
+    }
+
+    public String getContainerPinnedTargetsJson() {
+        synchronized (mPinnedTargetsLock) {
+            try {
+                String raw = prefs().getString(PREF_CONTAINER_PINNED_TARGETS, "");
+                return raw != null ? raw : "";
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to read container pinned targets", e);
+                return "";
+            }
+        }
+    }
+
+    public void saveContainerPinnedTargetsJson(String json) {
+        String normalized = (json != null && !json.trim().isEmpty()) ? json.trim() : "{}";
+        synchronized (mPinnedTargetsLock) {
+            try {
+                SharedPreferences p = prefs();
+                String existing = p.getString(PREF_CONTAINER_PINNED_TARGETS, null);
+                if (normalized.equals(existing)) {
+                    return;
+                }
+                p.edit().putString(PREF_CONTAINER_PINNED_TARGETS, normalized).apply();
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to persist container pinned targets", e);
+            }
+        }
     }
 
     public String getCustomHomeUrl() { return get(AcidSettings.HOME_CUSTOM_URL); }

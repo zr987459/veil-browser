@@ -45,6 +45,7 @@ import com.ziro.veil.gecko.VeilGeckoPromptHelper;
 import com.ziro.veil.gecko.VeilGeckoRuntime;
 import com.ziro.veil.gecko.VeilGeckoUrlUtils;
 
+import org.json.JSONObject;
 import org.mozilla.geckoview.AllowOrDeny;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoSession;
@@ -57,6 +58,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -212,6 +215,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private final List<TabSession> mTabs = new CopyOnWriteArrayList<TabSession>();
     private final List<Integer> mTabHistory = new CopyOnWriteArrayList<Integer>();
     private final Map<String, Integer> mContainerPinnedTabIds = new ConcurrentHashMap<String, Integer>();
+    private final Map<String, PinnedTabTarget> mContainerPinnedTargets =
+        new ConcurrentHashMap<String, PinnedTabTarget>();
     private int mNextTabId = 1;
     private volatile TabSession mActiveTab = null;
     private volatile int mAgentBoundTabId = -1;
@@ -339,6 +344,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 Log.w(TAG, "Failed to set web contents debugging", e);
             }
         }
+        loadPersistedPinnedTargets();
+        rebindPinnedTabsFromPersistedTargets();
     }
 
     public BrowserController(
@@ -468,6 +475,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
         initGeckoEngine();
         initInitialTabs();
+        rebindPinnedTabsFromPersistedTargets();
     }
 
     private void initGeckoEngine() {
@@ -1303,6 +1311,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     mListener.onProgressChanged(100, false);
                     mListener.onUrlChanged(tab.url, tab.title);
                 }
+                syncPinnedTargetIfTabBound(tab);
                 schedulePersistTabSession();
             }
 
@@ -1339,6 +1348,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     tab.url = url;
                 }
                 syncGeckoPageZoomForTab(tab);
+                syncPinnedTargetIfTabBound(tab);
                 if (tab == mActiveTab && mListener != null) {
                     mListener.onUrlChanged(tab.url, tab.title);
                 }
@@ -1424,6 +1434,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             public void onTitleChange(GeckoSession s, String title) {
                 if (title != null && !title.trim().isEmpty()) {
                     tab.title = title.trim();
+                    syncPinnedTargetIfTabBound(tab);
                     if (tab == mActiveTab && mListener != null) {
                         mListener.onUrlChanged(tab.url, tab.title);
                     }
@@ -1687,10 +1698,38 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return selectBestTabForContainer(mTabs, containerId, getHomeUrl());
     }
 
+    public static final class PinnedTabTarget {
+        public final String url;
+        public final String title;
+
+        public PinnedTabTarget(String url, String title) {
+            this.url = url != null ? url.trim() : "";
+            this.title = title != null ? title.trim() : "";
+        }
+
+        public boolean hasValidUrl() {
+            return isValidPinnedTargetUrl(this.url);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof PinnedTabTarget)) return false;
+            PinnedTabTarget that = (PinnedTabTarget) o;
+            return url.equals(that.url) && title.equals(that.title);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * url.hashCode() + title.hashCode();
+        }
+    }
+
     public static final class ContainerCapsuleClickPlan {
         public enum Action {
             ALREADY_ACTIVE,
             SWITCH_PINNED_TAB,
+            OPEN_PINNED_URL_NEW_TAB,
             SWITCH_SAME_SITE_TAB,
             OPEN_CURRENT_PAGE_IN_CONTAINER,
             SWITCH_EXISTING_TAB,
@@ -1698,10 +1737,143 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         public final Action action;
         public final int targetTabId;
+        public final String targetUrl;
 
         public ContainerCapsuleClickPlan(Action action, int targetTabId) {
+            this(action, targetTabId, null);
+        }
+
+        public ContainerCapsuleClickPlan(Action action, int targetTabId, String targetUrl) {
             this.action = action;
             this.targetTabId = targetTabId;
+            this.targetUrl = targetUrl;
+        }
+    }
+
+    public static boolean isValidPinnedTargetUrl(String url) {
+        if (url == null) return false;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty() || trimmed.indexOf('\0') >= 0) return false;
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if ("about:blank".equals(lower)
+            || lower.startsWith("javascript:")
+            || lower.startsWith("data:")
+            || lower.startsWith("blob:")
+            || lower.startsWith("vbscript:")
+            || lower.startsWith("intent:")
+            || lower.startsWith("content:")) {
+            return false;
+        }
+        return lower.startsWith("http://")
+            || lower.startsWith("https://")
+            || lower.startsWith("file://")
+            || lower.startsWith("acid://");
+    }
+
+    public static String serializePinnedTargetsJson(Map<String, PinnedTabTarget> targets) {
+        JSONObject root = new JSONObject();
+        if (targets != null && !targets.isEmpty()) {
+            for (Map.Entry<String, PinnedTabTarget> entry : targets.entrySet()) {
+                if (entry == null || entry.getValue() == null) continue;
+                PinnedTabTarget target = entry.getValue();
+                if (!target.hasValidUrl()) continue;
+                String cid = VeilContainerManager.normalizeContainerId(entry.getKey());
+                try {
+                    JSONObject item = new JSONObject();
+                    item.put("url", target.url);
+                    item.put("title", target.title);
+                    root.put(cid, item);
+                } catch (Exception ignored) {}
+            }
+        }
+        return root.toString();
+    }
+
+    public static Map<String, PinnedTabTarget> parsePinnedTargetsJson(String json) {
+        Map<String, PinnedTabTarget> result = new LinkedHashMap<String, PinnedTabTarget>();
+        if (json == null || json.trim().isEmpty()) {
+            return result;
+        }
+        try {
+            JSONObject root = new JSONObject(json);
+            Iterator<String> keys = root.keys();
+            while (keys != null && keys.hasNext()) {
+                String rawCid = keys.next();
+                if (rawCid == null || rawCid.trim().isEmpty()) continue;
+                try {
+                    JSONObject obj = root.optJSONObject(rawCid);
+                    if (obj == null) continue;
+                    PinnedTabTarget target = new PinnedTabTarget(
+                        obj.optString("url", ""),
+                        obj.optString("title", "")
+                    );
+                    if (target.hasValidUrl()) {
+                        result.put(VeilContainerManager.normalizeContainerId(rawCid), target);
+                    }
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to parse persisted pinned targets JSON", e);
+        }
+        return result;
+    }
+
+    public static TabSession findMatchingTabForPinnedTarget(
+        List<TabSession> tabs,
+        String containerId,
+        PinnedTabTarget target
+    ) {
+        if (tabs == null || tabs.isEmpty() || target == null || !target.hasValidUrl()) return null;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        String targetUrl = target.url.trim();
+        String targetHost = VeilCookieManager.extractRawHost(targetUrl);
+
+        TabSession exactMatch = null;
+        TabSession normalizedMatch = null;
+        TabSession sameHostMatch = null;
+
+        for (int i = 0; i < tabs.size(); i++) {
+            TabSession t = tabs.get(i);
+            if (t == null || !cid.equals(t.containerId)) continue;
+            String tabUrl = t.url != null ? t.url.trim() : "";
+            if (tabUrl.isEmpty()) continue;
+
+            if (targetUrl.equals(tabUrl)) {
+                if (exactMatch == null || t.lastActiveAt >= exactMatch.lastActiveAt) {
+                    exactMatch = t;
+                }
+            } else if (urlsMatchForBookmark(tabUrl, targetUrl)) {
+                if (normalizedMatch == null || t.lastActiveAt >= normalizedMatch.lastActiveAt) {
+                    normalizedMatch = t;
+                }
+            } else if (!targetHost.isEmpty() && targetHost.equals(VeilCookieManager.extractRawHost(tabUrl))) {
+                if (sameHostMatch == null || t.lastActiveAt >= sameHostMatch.lastActiveAt) {
+                    sameHostMatch = t;
+                }
+            }
+        }
+
+        if (exactMatch != null) return exactMatch;
+        if (normalizedMatch != null) return normalizedMatch;
+        return sameHostMatch;
+    }
+
+    public static void rebindPinnedTabsFromPersistedTargets(
+        List<TabSession> tabs,
+        Map<String, PinnedTabTarget> pinnedTargets,
+        Map<String, Integer> pinnedTabIds
+    ) {
+        if (pinnedTargets == null || pinnedTargets.isEmpty() || pinnedTabIds == null) return;
+        for (Map.Entry<String, PinnedTabTarget> entry : pinnedTargets.entrySet()) {
+            if (entry == null) continue;
+            String cid = VeilContainerManager.normalizeContainerId(entry.getKey());
+            if (resolveValidPinnedTab(tabs, cid, pinnedTabIds) != null) {
+                continue;
+            }
+            TabSession matched = findMatchingTabForPinnedTarget(tabs, cid, entry.getValue());
+            if (matched != null) {
+                pinnedTabIds.put(cid, Integer.valueOf(matched.id));
+            }
         }
     }
 
@@ -1756,6 +1928,24 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return filterTabsInContainer(mTabs, containerId);
     }
 
+    private void loadPersistedPinnedTargets() {
+        if (mDataStore == null) return;
+        Map<String, PinnedTabTarget> loaded = parsePinnedTargetsJson(
+            mDataStore.getContainerPinnedTargetsJson()
+        );
+        mContainerPinnedTargets.clear();
+        mContainerPinnedTargets.putAll(loaded);
+    }
+
+    private void savePersistedPinnedTargets() {
+        if (mDataStore == null) return;
+        mDataStore.saveContainerPinnedTargetsJson(serializePinnedTargetsJson(mContainerPinnedTargets));
+    }
+
+    public void rebindPinnedTabsFromPersistedTargets() {
+        rebindPinnedTabsFromPersistedTargets(mTabs, mContainerPinnedTargets, mContainerPinnedTabIds);
+    }
+
     public Integer getPinnedTabIdForContainer(String containerId) {
         String cid = VeilContainerManager.normalizeContainerId(containerId);
         Integer pinnedId = mContainerPinnedTabIds.get(cid);
@@ -1772,6 +1962,16 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return getPinnedTabIdForContainer(containerId) != null;
     }
 
+    public PinnedTabTarget getPinnedTargetForContainer(String containerId) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        PinnedTabTarget t = mContainerPinnedTargets.get(cid);
+        return (t != null && t.hasValidUrl()) ? t : null;
+    }
+
+    public boolean hasPinnedTargetForContainer(String containerId) {
+        return getPinnedTargetForContainer(containerId) != null;
+    }
+
     public Map<String, Integer> getValidPinnedTabIdSnapshot() {
         Map<String, Integer> out = new java.util.HashMap<String, Integer>();
         for (String cid : new ArrayList<String>(mContainerPinnedTabIds.keySet())) {
@@ -1783,7 +1983,17 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return out;
     }
 
-    public boolean pinTabForContainer(String containerId, int tabId) {
+    public Map<String, PinnedTabTarget> getPinnedTargetSnapshot() {
+        Map<String, PinnedTabTarget> out = new LinkedHashMap<String, PinnedTabTarget>();
+        for (Map.Entry<String, PinnedTabTarget> entry : mContainerPinnedTargets.entrySet()) {
+            if (entry != null && entry.getValue() != null && entry.getValue().hasValidUrl()) {
+                out.put(VeilContainerManager.normalizeContainerId(entry.getKey()), entry.getValue());
+            }
+        }
+        return out;
+    }
+
+    public boolean ensureLivePinnedTabBound(String containerId, int tabId) {
         String cid = VeilContainerManager.normalizeContainerId(containerId);
         for (TabSession t : mTabs) {
             if (t != null && t.id == tabId && cid.equals(t.containerId)) {
@@ -1794,9 +2004,71 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return false;
     }
 
+    public TabSession openPinnedUrlInContainer(String containerId, String url) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        PinnedTabTarget persisted = mContainerPinnedTargets.get(cid);
+        String targetUrl = (url != null && !url.trim().isEmpty())
+            ? url.trim()
+            : (persisted != null ? persisted.url : "");
+        if (!isValidPinnedTargetUrl(targetUrl)) {
+            targetUrl = getHomeUrl();
+        }
+        TabSession tab = openNewTabInContainer(targetUrl, cid, true);
+        if (tab != null) {
+            mContainerPinnedTabIds.put(cid, Integer.valueOf(tab.id));
+            if ((persisted == null || !persisted.hasValidUrl()) && isValidPinnedTargetUrl(tab.url)) {
+                mContainerPinnedTargets.put(cid, new PinnedTabTarget(tab.url, tab.title));
+                savePersistedPinnedTargets();
+            }
+        }
+        return tab;
+    }
+
+    private void syncPinnedTargetIfTabBound(TabSession tab) {
+        if (tab == null) return;
+        String cid = VeilContainerManager.normalizeContainerId(tab.containerId);
+        Integer boundId = mContainerPinnedTabIds.get(cid);
+        if (boundId == null || boundId.intValue() != tab.id) return;
+        if (!isValidPinnedTargetUrl(tab.url)) return;
+
+        PinnedTabTarget existing = mContainerPinnedTargets.get(cid);
+        String candidateUrl = tab.url.trim();
+        if (!isRealWebPageUrl(candidateUrl) && existing != null && isRealWebPageUrl(existing.url)) {
+            return;
+        }
+        String candidateTitle = (tab.title != null && !tab.title.trim().isEmpty())
+            ? tab.title.trim()
+            : (existing != null && urlsMatchForBookmark(existing.url, candidateUrl) ? existing.title : "");
+        PinnedTabTarget next = new PinnedTabTarget(candidateUrl, candidateTitle);
+        if (!next.equals(existing)) {
+            mContainerPinnedTargets.put(cid, next);
+            savePersistedPinnedTargets();
+        }
+    }
+
+    public boolean pinTabForContainer(String containerId, int tabId) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        for (TabSession t : mTabs) {
+            if (t != null && t.id == tabId && cid.equals(t.containerId)) {
+                mContainerPinnedTabIds.put(cid, Integer.valueOf(tabId));
+                if (isValidPinnedTargetUrl(t.url)) {
+                    mContainerPinnedTargets.put(cid, new PinnedTabTarget(t.url, t.title));
+                    savePersistedPinnedTargets();
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
     public boolean unpinTabForContainer(String containerId) {
         String cid = VeilContainerManager.normalizeContainerId(containerId);
-        return mContainerPinnedTabIds.remove(cid) != null;
+        boolean removedId = mContainerPinnedTabIds.remove(cid) != null;
+        boolean removedTarget = mContainerPinnedTargets.remove(cid) != null;
+        if (removedTarget) {
+            savePersistedPinnedTargets();
+        }
+        return removedId || removedTarget;
     }
 
     public static ContainerCapsuleClickPlan resolveContainerCapsuleClickPlan(
@@ -1807,7 +2079,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         String effectiveHomeUrl
     ) {
         return resolveContainerCapsuleClickPlan(
-            tabs, activeTab, targetContainerId, currentHost, effectiveHomeUrl, null
+            tabs, activeTab, targetContainerId, currentHost, effectiveHomeUrl, null, null
         );
     }
 
@@ -1819,7 +2091,22 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         String effectiveHomeUrl,
         Map<String, Integer> pinnedTabIds
     ) {
+        return resolveContainerCapsuleClickPlan(
+            tabs, activeTab, targetContainerId, currentHost, effectiveHomeUrl, pinnedTabIds, null
+        );
+    }
+
+    public static ContainerCapsuleClickPlan resolveContainerCapsuleClickPlan(
+        List<TabSession> tabs,
+        TabSession activeTab,
+        String targetContainerId,
+        String currentHost,
+        String effectiveHomeUrl,
+        Map<String, Integer> pinnedTabIds,
+        Map<String, PinnedTabTarget> pinnedTargets
+    ) {
         String targetCid = VeilContainerManager.normalizeContainerId(targetContainerId);
+        // Priority 1: Live bound pinned tab in memory
         TabSession pinnedTab = resolveValidPinnedTab(tabs, targetCid, pinnedTabIds);
         if (pinnedTab != null) {
             if (activeTab != null && activeTab.id == pinnedTab.id) {
@@ -1833,6 +2120,29 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 pinnedTab.id
             );
         }
+        // Priority 2: Persisted pinned target (re-match open tab by URL/host, or open target URL in new tab)
+        PinnedTabTarget persistedTarget = pinnedTargets != null ? pinnedTargets.get(targetCid) : null;
+        if (persistedTarget != null && persistedTarget.hasValidUrl()) {
+            TabSession matched = findMatchingTabForPinnedTarget(tabs, targetCid, persistedTarget);
+            if (matched != null) {
+                if (activeTab != null && activeTab.id == matched.id) {
+                    return new ContainerCapsuleClickPlan(
+                        ContainerCapsuleClickPlan.Action.ALREADY_ACTIVE,
+                        matched.id
+                    );
+                }
+                return new ContainerCapsuleClickPlan(
+                    ContainerCapsuleClickPlan.Action.SWITCH_PINNED_TAB,
+                    matched.id
+                );
+            }
+            return new ContainerCapsuleClickPlan(
+                ContainerCapsuleClickPlan.Action.OPEN_PINNED_URL_NEW_TAB,
+                -1,
+                persistedTarget.url
+            );
+        }
+        // Priority 3: Standard smart container switching
         String activeCid = activeTab != null ? activeTab.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
         if (targetCid.equals(activeCid)) {
             return new ContainerCapsuleClickPlan(
@@ -3185,8 +3495,13 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         List<String> removedIds = mContainerManager.cleanupUnusedNonKeptContainersReturningIds(activeIds);
         if (removedIds != null && !removedIds.isEmpty()) {
+            boolean removedPersistedTarget = false;
             for (String cid : removedIds) {
-                mContainerPinnedTabIds.remove(VeilContainerManager.normalizeContainerId(cid));
+                String normCid = VeilContainerManager.normalizeContainerId(cid);
+                mContainerPinnedTabIds.remove(normCid);
+                if (mContainerPinnedTargets.remove(normCid) != null) {
+                    removedPersistedTarget = true;
+                }
                 if (mGeckoRuntime != null) {
                     mGeckoRuntime.clearCookiesAsync(cid, "", new VeilGeckoRuntime.CookieOpCallback() {
                         @Override
@@ -3194,6 +3509,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     });
                     mGeckoRuntime.clearSessionContextData(cid);
                 }
+            }
+            if (removedPersistedTarget) {
+                savePersistedPinnedTargets();
             }
         }
     }
@@ -4021,6 +4339,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 }
 
                 commitHistoryVisit(tab);
+                syncPinnedTargetIfTabBound(tab);
                 schedulePersistTabSession();
                 if (mActiveTab != null && mActiveTab.id == tab.id && mListener != null) {
                     mListener.onUrlChanged(url, tab.title);
@@ -4046,6 +4365,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 if (mainUrl != null && !mainUrl.isEmpty() && !mainUrl.equals(tab.url)) {
                     tab.url = mainUrl;
                     commitHistoryVisit(tab);
+                    syncPinnedTargetIfTabBound(tab);
                     schedulePersistTabSession();
                     if (mActiveTab != null && mActiveTab.id == tab.id && mListener != null) {
                         mListener.onUrlChanged(tab.url, tab.title);
@@ -4071,6 +4391,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             public void onReceivedTitle(WebView view, String title) {
                 tab.title = (title != null && !title.isEmpty()) ? title : tab.url;
                 commitHistoryVisit(tab);
+                syncPinnedTargetIfTabBound(tab);
                 schedulePersistTabSession();
                 if (mActiveTab != null && mActiveTab.id == tab.id && mListener != null) {
                     mListener.onUrlChanged(tab.url, tab.title);
@@ -4976,6 +5297,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         boolean deleted = mContainerManager.deleteContainer(cid);
         if (deleted) {
+            mContainerPinnedTabIds.remove(cid);
+            if (mContainerPinnedTargets.remove(cid) != null) {
+                savePersistedPinnedTargets();
+            }
             if (mGeckoRuntime != null) {
                 mGeckoRuntime.clearCookiesAsync(cid, "", new VeilGeckoRuntime.CookieOpCallback() {
                     @Override
