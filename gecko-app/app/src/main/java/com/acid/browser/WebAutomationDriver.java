@@ -1633,11 +1633,9 @@ public class WebAutomationDriver {
                                     JSONObject midState = new JSONObject(midRaw);
                                     revAfter = midState.optInt("revision", revBefore);
                                     urlAfter = midState.optString("url", urlBefore);
-                                    activeAfter = midState.optString("activeTag", "") + "#" + midState.optString("activeId", "");
                                     domChanged = (revAfter > revBefore);
                                     urlChanged = (!urlBefore.isEmpty() && !urlBefore.equals(urlAfter)) || tabUrlChanged;
-                                    focusChanged = !activeBefore.equals(activeAfter);
-                                    if (domChanged || urlChanged || focusChanged) {
+                                    if (domChanged || urlChanged) {
                                         break;
                                     }
                                 }
@@ -1799,11 +1797,9 @@ public class WebAutomationDriver {
                                 JSONObject midState = new JSONObject(midRaw);
                                 revAfter = midState.optInt("revision", revBefore);
                                 String midUrl = midState.optString("url", urlBefore);
-                                String midActive = midState.optString("activeTag", "") + "#" + midState.optString("activeId", "");
                                 domChanged = (revAfter > revBefore);
                                 urlChanged = (!urlBefore.isEmpty() && !urlBefore.equals(midUrl)) || tabUrlChanged;
-                                focusChanged = !activeBefore.equals(midActive);
-                                if (domChanged || urlChanged || focusChanged) {
+                                if (domChanged || urlChanged) {
                                     break;
                                 }
                             }

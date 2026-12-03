@@ -1349,10 +1349,14 @@ public class VeilGeckoUnitTest {
     // B. Background unfocused interaction + bounded concurrent HTTP pool + recovery retry
     File driverFile = resolveGeckoAppFile("src/main/java/com/acid/browser/WebAutomationDriver.java");
     String driverSrc = new String(Files.readAllBytes(driverFile.toPath()), StandardCharsets.UTF_8);
+    int coordStart = driverSrc.indexOf("public JSONObject clickCoordinateSync(");
+    int dragEnd = driverSrc.indexOf("public JSONObject pressKeySync(");
+    assertTrue(coordStart > 0 && dragEnd > coordStart);
+    String coordAndDragSrc = driverSrc.substring(coordStart, dragEnd);
     assertFalse("clickCoordinateSync must not return GECKO_TAB_NOT_FOREGROUND",
-        driverSrc.contains("\"GECKO_TAB_NOT_FOREGROUND\""));
+        coordAndDragSrc.contains("\"GECKO_TAB_NOT_FOREGROUND\""));
     assertFalse("dragCoordinateSync must not return TAB_NOT_FOREGROUND",
-        driverSrc.contains("\"TAB_NOT_FOREGROUND\""));
+        coordAndDragSrc.contains("\"TAB_NOT_FOREGROUND\""));
     assertTrue("evaluateJsSync must retry after recoverGeckoTabSession on GECKO_TAB_NOT_FOUND",
         driverSrc.contains("boolean recovered = mHost != null && mHost.recoverGeckoTabSession(preTab.id);"));
 
