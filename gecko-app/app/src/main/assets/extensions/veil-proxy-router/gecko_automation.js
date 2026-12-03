@@ -13,6 +13,12 @@
   })();
 
   let frameRefMap = Object.create(null);
+  const __veilUnwrap = (el) => (el && el.wrappedJSObject) || el;
+  try {
+    if (typeof globalThis !== "undefined") {
+      globalThis.__veilUnwrap = __veilUnwrap;
+    }
+  } catch (e) {}
 
   function sendFrameHello() {
     try {
@@ -121,6 +127,11 @@
   function handleEval(msg) {
     const code = msg && typeof msg.code === "string" ? msg.code : "";
     try {
+      if (typeof globalThis !== "undefined" && typeof globalThis.__veilUnwrap !== "function") {
+        globalThis.__veilUnwrap = __veilUnwrap;
+      }
+    } catch (e) {}
+    try {
       const val = (0, eval)(code);
       let rawResult = "";
       if (val === undefined || val === null) {
@@ -155,7 +166,10 @@
   function handleFrameObserve(msg) {
     const frameId = msg && typeof msg.frameId === "number" ? msg.frameId : 0;
     const prefix = frameId > 0 ? "f" + frameId + ":" : "";
-    frameRefMap = Object.create(null);
+    const offset = msg && typeof msg.offset === "number" && msg.offset > 0 ? Math.floor(msg.offset) : 0;
+    if (offset === 0) {
+      frameRefMap = Object.create(null);
+    }
 
     if (!document.body) {
       return {

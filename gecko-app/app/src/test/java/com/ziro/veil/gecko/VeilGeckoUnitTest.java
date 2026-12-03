@@ -527,8 +527,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20015, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.14", BuildInfo.VERSION_NAME);
+    assertEquals(20016, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.15", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -942,8 +942,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void geckoAutomationBridgeAndMcpSchemaContract() throws Exception {
-    assertEquals(20015, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.14", BuildInfo.VERSION_NAME);
+    assertEquals(20016, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.15", BuildInfo.VERSION_NAME);
 
     // 1. MCP tools/list excludes bash while internal OpenAI schema keeps bash
     JSONArray openAiTools = AcidSandboxTools.buildToolsSchema();
@@ -1328,6 +1328,87 @@ public class VeilGeckoUnitTest {
     assertTrue(toolsSrc.contains("\"container_update\".equals(action)"));
     assertTrue(toolsSrc.contains("cm.saveSync()"));
     assertTrue(toolsSrc.contains("mController.updateContainerAndSync("));
+  }
+
+  @Test
+  public void beta15AutoplayBackgroundParallelSpeedAndAccuracyContracts() throws Exception {
+    assertEquals(20016, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.15", BuildInfo.VERSION_NAME);
+
+    // A. Autoplay permissions must be checked BEFORE MODE_AGENT deny gate
+    File ctrlFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
+    String ctrlSrc = new String(Files.readAllBytes(ctrlFile.toPath()), StandardCharsets.UTF_8);
+    int autoplayIdx = ctrlSrc.indexOf("PERMISSION_AUTOPLAY_INAUDIBLE");
+    int modeAgentIdx = ctrlSrc.indexOf("if (getControlMode() == AgentOverlayView.MODE_AGENT)");
+    assertTrue("Autoplay permission check must exist", autoplayIdx > 0);
+    assertTrue("MODE_AGENT check must exist", modeAgentIdx > 0);
+    assertTrue("Autoplay permissions must be evaluated BEFORE MODE_AGENT deny gate", autoplayIdx < modeAgentIdx);
+    assertTrue("BrowserController must expose openNewTabInContainerEager",
+        ctrlSrc.contains("public TabSession openNewTabInContainerEager("));
+
+    // B. Background unfocused interaction + bounded concurrent HTTP pool + recovery retry
+    File driverFile = resolveGeckoAppFile("src/main/java/com/acid/browser/WebAutomationDriver.java");
+    String driverSrc = new String(Files.readAllBytes(driverFile.toPath()), StandardCharsets.UTF_8);
+    assertFalse("clickCoordinateSync must not return GECKO_TAB_NOT_FOREGROUND",
+        driverSrc.contains("\"GECKO_TAB_NOT_FOREGROUND\""));
+    assertFalse("dragCoordinateSync must not return TAB_NOT_FOREGROUND",
+        driverSrc.contains("\"TAB_NOT_FOREGROUND\""));
+    assertTrue("evaluateJsSync must retry after recoverGeckoTabSession on GECKO_TAB_NOT_FOUND",
+        driverSrc.contains("boolean recovered = mHost != null && mHost.recoverGeckoTabSession(preTab.id);"));
+
+    File httpFile = resolveGeckoAppFile("src/main/java/com/acid/browser/HttpControlServer.java");
+    String httpSrc = new String(Files.readAllBytes(httpFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("HttpControlServer must use bounded LinkedBlockingQueue worker pool",
+        httpSrc.contains("LinkedBlockingQueue<Runnable>(WORKER_QUEUE_CAPACITY)"));
+
+    // C. MCP speedups: skip_observe schema + smart button/link/card async poll helper
+    JSONArray mcpTools = AcidSandboxTools.buildMcpToolsList();
+    JSONObject mcpBrowser = null;
+    for (int i = 0; i < mcpTools.length(); i++) {
+      JSONObject tool = mcpTools.getJSONObject(i);
+      if ("browser".equals(tool.optString("name"))) {
+        mcpBrowser = tool;
+      }
+    }
+    assertNotNull(mcpBrowser);
+    JSONObject props = mcpBrowser.getJSONObject("inputSchema").getJSONObject("properties");
+    assertTrue(props.has("skip_observe"));
+    assertTrue(props.has("value"));
+    assertTrue(props.has("script"));
+    assertTrue(props.has("expression"));
+
+    assertTrue(WebAutomationDriver.isButtonLinkOrCardForAsyncPoll(new JSONObject("{\"tag\":\"button\"}"), null));
+    assertTrue(WebAutomationDriver.isButtonLinkOrCardForAsyncPoll(new JSONObject("{\"tag\":\"a\"}"), null));
+    assertTrue(WebAutomationDriver.isButtonLinkOrCardForAsyncPoll(new JSONObject("{}"), null));
+    assertFalse(WebAutomationDriver.isButtonLinkOrCardForAsyncPoll(
+        new JSONObject("{\"tag\":\"input\",\"inputType\":\"text\"}"), null));
+    assertFalse(WebAutomationDriver.isButtonLinkOrCardForAsyncPoll(
+        new JSONObject("{\"tag\":\"textarea\"}"), null));
+    assertTrue(WebAutomationDriver.isButtonLinkOrCardForAsyncPoll(
+        new JSONObject("{\"tag\":\"input\",\"inputType\":\"submit\"}"), null));
+
+    // D. Parameter aliases (text/value, code/script/expression) & __veilUnwrap & anti-mask/overflow bridge
+    assertEquals("hello", AcidSandboxTools.optFillTextArg(new JSONObject("{\"text\":\"hello\",\"value\":\"ignored\"}")));
+    assertEquals("fallback", AcidSandboxTools.optFillTextArg(new JSONObject("{\"value\":\"fallback\"}")));
+    assertEquals("", AcidSandboxTools.optFillTextArg(new JSONObject("{\"text\":\"\"}")));
+
+    assertEquals("1+1", AcidSandboxTools.optEvalCodeArg(new JSONObject("{\"code\":\"1+1\"}")));
+    assertEquals("2+2", AcidSandboxTools.optEvalCodeArg(new JSONObject("{\"script\":\"2+2\"}")));
+    assertEquals("3+3", AcidSandboxTools.optEvalCodeArg(new JSONObject("{\"expression\":\"3+3\"}")));
+
+    File autoJsFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/gecko_automation.js");
+    String autoJsSrc = new String(Files.readAllBytes(autoJsFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("gecko_automation.js must define __veilUnwrap", autoJsSrc.contains("__veilUnwrap"));
+
+    File bridgeFile = resolveGeckoAppFile("src/main/assets/agent_bridge.js");
+    String bridgeSrc = new String(Files.readAllBytes(bridgeFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(bridgeSrc.contains("jsClickAt"));
+    assertTrue(bridgeSrc.contains("jsDrag"));
+    assertTrue(bridgeSrc.contains("iw-picker__content"));
+    assertTrue(bridgeSrc.contains("address-container"));
+    assertTrue(bridgeSrc.contains("el-select"));
+    assertTrue(bridgeSrc.contains("van-field"));
+    assertTrue(bridgeSrc.contains("ui-checkbox"));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

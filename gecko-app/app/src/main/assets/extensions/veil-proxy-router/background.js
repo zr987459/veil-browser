@@ -1599,8 +1599,19 @@ async function handleCookiesClear(msg) {
   }
 }
 
+function pruneStalePendingContexts() {
+  const cutoff = Date.now() - 15000;
+  for (let i = pendingContexts.length - 1; i >= 0; i--) {
+    const entry = pendingContexts[i];
+    if (!entry || (typeof entry.createdAt === "number" && entry.createdAt < cutoff)) {
+      pendingContexts.splice(i, 1);
+    }
+  }
+}
+
 function enqueueExpectedContext(contextId, seq) {
   if (!contextId || typeof contextId !== "string") return;
+  pruneStalePendingContexts();
   const numSeq = typeof seq === "number" ? seq : 0;
   if (numSeq > 0) {
     for (let i = 0; i < pendingContexts.length; i++) {
@@ -1609,7 +1620,7 @@ function enqueueExpectedContext(contextId, seq) {
       }
     }
   }
-  pendingContexts.push({ contextId, seq: numSeq });
+  pendingContexts.push({ contextId, seq: numSeq, createdAt: Date.now() });
 }
 
 function replyOnPort(payload) {
@@ -1713,12 +1724,13 @@ function tabMatchesContainer(tab, wantCtx, wantStore) {
   return false;
 }
 
-async function findTargetGeckoTab(msg) {
+async function findTargetGeckoTab(msg, excludeTabIds) {
   if (!browser.tabs || !browser.tabs.query) return null;
   const tabs = await browser.tabs.query({});
   if (!Array.isArray(tabs) || tabs.length === 0) return null;
 
   const wantCtx = msg && msg.contextId ? String(msg.contextId).trim() : "";
+  const normWantCtx = wantCtx ? normalizeContextId(wantCtx) : "";
   const wantStore =
     (msg && msg.cookieStoreId ? String(msg.cookieStoreId).trim() : "") ||
     (wantCtx ? resolveCookieStoreId(wantCtx) || "" : "");
@@ -1732,6 +1744,11 @@ async function findTargetGeckoTab(msg) {
 
   for (const tab of tabs) {
     if (!tab || typeof tab.id !== "number") continue;
+    if (excludeTabIds && excludeTabIds.has(tab.id)) continue;
+    const tabCtx = getTabContextForMatching(tab);
+    if (normWantCtx && tabCtx && tabCtx !== normWantCtx) {
+      continue;
+    }
     let score = 0;
     if (tabMatchesContainer(tab, wantCtx, wantStore)) {
       score += 1000;
@@ -1750,6 +1767,9 @@ async function findTargetGeckoTab(msg) {
       score += 120;
     } else if (!wantActive && !tab.active) {
       score += 40;
+    }
+    if (tab.status === "complete") {
+      score += 30;
     }
     if (tUrl && tUrl !== "about:blank") {
       score += 10;
@@ -1776,7 +1796,7 @@ async function sendMessageToTabWithRetry(tabId, payload, frameId, maxAttempts) {
     } catch (err) {
       lastErr = err;
       if (i + 1 < attempts) {
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 90));
       }
     }
   }
@@ -1786,7 +1806,14 @@ async function sendMessageToTabWithRetry(tabId, payload, frameId, maxAttempts) {
 async function handleEvalInTab(msg) {
   const reqId = (msg && msg.reqId) || "";
   try {
-    const tab = await findTargetGeckoTab(msg);
+    const excludeTabIds = new Set();
+    let tab = await findTargetGeckoTab(msg, excludeTabIds);
+    if (!tab && pendingContexts.length > 0) {
+      for (let retry = 0; retry < 2 && !tab; retry++) {
+        await new Promise((r) => setTimeout(r, 80));
+        tab = await findTargetGeckoTab(msg, excludeTabIds);
+      }
+    }
     if (!tab) {
       return {
         type: "evalInTabResult",
@@ -1797,12 +1824,20 @@ async function handleEvalInTab(msg) {
       };
     }
     const frameId = msg && typeof msg.frameId === "number" ? msg.frameId : 0;
-    const res = await sendMessageToTabWithRetry(
-      tab.id,
-      { type: "veil_eval", code: msg && msg.code != null ? String(msg.code) : "" },
-      frameId,
-      2
-    );
+    const payload = { type: "veil_eval", code: msg && msg.code != null ? String(msg.code) : "" };
+    let res;
+    try {
+      res = await sendMessageToTabWithRetry(tab.id, payload, frameId, 2);
+    } catch (firstErr) {
+      // If the candidate tab just closed/unloaded during a popup-close transition, re-resolve excluding it once.
+      excludeTabIds.add(tab.id);
+      const fallbackTab = await findTargetGeckoTab(msg, excludeTabIds);
+      if (!fallbackTab) {
+        throw firstErr;
+      }
+      tab = fallbackTab;
+      res = await sendMessageToTabWithRetry(tab.id, payload, frameId, 2);
+    }
     if (res && res.ok) {
       return {
         type: "evalInTabResult",
@@ -2118,6 +2153,7 @@ async function handleContentMessage(msg, sender) {
 
 function handleTabCreated(tab) {
   if (!tab) return;
+  pruneStalePendingContexts();
   const storeId = tab.cookieStoreId ? String(tab.cookieStoreId) : "";
 
   if (storeId === "firefox-private") {

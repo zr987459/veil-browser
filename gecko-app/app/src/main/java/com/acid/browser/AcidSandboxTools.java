@@ -122,14 +122,14 @@ public class AcidSandboxTools {
                     "- 'screenshot': Capture visual screenshot of the visible browser viewport (coordinates auto-aligned in both desktop and mobile modes). Set optional 'som'=true to draw [e1..eN] boxes strictly onto the screenshot image without altering webpage DOM, and optional 'save_path' ('.png'/'.jpg'/'.jpeg' inside acid_workspace/).\n" +
                     "- 'navigate': Load URL in target tab (supports http/https or file:/// inside workspace).\n" +
                     "- 'click': Tap element by 'ref' (e.g. 'e3' or 'f12:e2'), visible text ('text'), CSS selector ('selector'), or coordinates ('x', 'y' with optional 'coord_space'). Includes auto-healing if the DOM re-rendered.\n" +
-                    "- 'fill': Fill text into input/textarea/contenteditable ('ref' or 'selector'). React/Vue safe. Optional 'submit'=true.\n" +
-                    "- 'select': Choose option in <select> dropdown 'ref' by value or visible label.\n" +
+                    "- 'fill': Fill text into input/textarea/contenteditable ('ref' or 'selector'; accepts 'text' or alias 'value'). React/Vue safe. Optional 'submit'=true.\n" +
+                    "- 'select': Choose option in <select> dropdown 'ref' by value or visible label (accepts 'text' or alias 'value').\n" +
                     "- 'scroll': Scroll viewport ('direction': 'down'|'up'|'top'|'bottom', 'amount': 0.8).\n" +
                     "- 'drag': Perform native touch drag gesture from ('from_x','from_y') to ('to_x','to_y') using 'coord_space' (default 'auto') over 'duration_ms' (default 450).\n" +
                     "- 'press': Dispatch keyboard key event ('key', e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'Space') optionally focusing 'ref' first.\n" +
-                    "- 'batch': Execute an array of sequential browser 'steps' (e.g. fill + fill + click + wait) in one round-trip, returning per-step receipts and a single final observation snapshot.\n" +
+                    "- 'batch': Execute an array of sequential browser 'steps' (e.g. fill + fill + click + wait) in one round-trip, returning per-step receipts and a single final observation snapshot (unless 'skip_observe'=true).\n" +
                     "- 'wait': Wait for a specific condition ('condition': 'networkidle'|'selector'|'stable'|'text'|'gone'|'ms', optional 'selector', 'text', 'quiet_ms', 'ms', 'timeout_ms').\n" +
-                    "- 'eval': Evaluate JavaScript ('code') on current page and return {ok, result, result_type}. Supports async/await.\n" +
+                    "- 'eval': Evaluate JavaScript ('code', or aliases 'script'/'expression') on current page and return {ok, result, result_type}. Supports async/await.\n" +
                     "- 'upload': Upload one or more files from acid_workspace/ to a webpage file input/upload button.\n" +
                     "- 'download': Open the browser's built-in multi-threaded download confirmation sheet for a direct file URL.\n" +
                     "- 'set_mode': Switch browser identity ('mode': 'desktop'|'mobile'), or toggle 'som' (true/false).\n" +
@@ -154,7 +154,8 @@ public class AcidSandboxTools {
                 browserProps.put("file_name", prop("string", "Optional save filename override for 'download' (e.g. 'app.apk')."));
                 browserProps.put("user_agent", prop("string", "Optional custom User-Agent header for 'download' (auto-populated for Baidu/Quark/UC/115 if omitted)."));
                 browserProps.put("ref", prop("string", "Target element handle from observe snapshot (e.g. 'e1', 'e7', or cross-origin 'f12:e2') for 'click', 'upload', 'fill', 'select', 'press', or container 'scroll'."));
-                browserProps.put("text", prop("string", "Text value for 'fill', option value/label for 'select', visible element text for semantic 'click'/'upload' (e.g. '上传'/'选择文件'), or expected text for 'wait'."));
+                browserProps.put("text", prop("string", "Text value for 'fill' (alias 'value'), option value/label for 'select' (alias 'value'), visible element text for semantic 'click'/'upload' (e.g. '上传'/'选择文件'), or expected text for 'wait'."));
+                browserProps.put("value", prop("string", "Optional alias for 'text' in 'fill' and 'select' (used when 'text' is omitted or empty)."));
                 browserProps.put("selector", prop("string", "CSS selector for 'click', 'upload', 'fill', 'wait', 'read', or container scope for 'observe' (e.g. '[role=\"dialog\"]', 'table')."));
                 browserProps.put("exact", prop("boolean", "Whether semantic text matching requires exact full equality (default false)."));
                 browserProps.put("condition", prop("string", "Wait condition for 'wait': 'stable' (DOM quiet), 'selector' (element exists), 'text' (text present), 'gone' (element/text disappeared), 'networkidle' (page loaded), 'ms' (fixed sleep)."));
@@ -165,7 +166,10 @@ public class AcidSandboxTools {
                 browserProps.put("submit", prop("boolean", "Whether to press Enter / submit form after 'fill' (default false)."));
                 browserProps.put("direction", prop("string", "Scroll direction for 'scroll': 'down', 'up', 'left', 'right', 'top', 'bottom'."));
                 browserProps.put("amount", prop("number", "Scroll viewport multiplier for 'scroll' (default 0.75)."));
-                browserProps.put("code", prop("string", "JavaScript code expression to evaluate for 'eval'. Async functions and Promises are automatically awaited and resolved."));
+                browserProps.put("code", prop("string", "JavaScript code expression to evaluate for 'eval' (aliases: 'script', 'expression'). Async functions and Promises are automatically awaited and resolved."));
+                browserProps.put("script", prop("string", "Optional alias for 'code' in 'eval'."));
+                browserProps.put("expression", prop("string", "Optional alias for 'code' in 'eval'."));
+                browserProps.put("skip_observe", prop("boolean", "Optional for 'click', 'fill', 'select', 'scroll', 'press', 'drag', 'batch', 'navigate', 'tabs': when true, skip the trailing full-page observe snapshot and return only the compact receipt (default false)."));
                 browserProps.put("mode", prop("string", "Browser identity mode for 'set_mode': 'desktop' (1280px PC) or 'mobile'."));
                 browserProps.put("som", prop("boolean", "Optional for 'screenshot' (draw [e1..eN] element boxes strictly onto the screenshot image without altering the webpage DOM) or 'set_mode'."));
                 browserProps.put("tab_action", prop("string", "Sub-action for 'tabs': 'list', 'new', 'switch', 'close'."));
@@ -536,7 +540,7 @@ public class AcidSandboxTools {
         }
         if ("eval".equals(action)) {
             if (tabIsLoading) return true;
-            String code = args != null ? args.optString("code", "") : "";
+            String code = optEvalCodeArg(args);
             return code.toLowerCase(Locale.US).contains("download");
         }
         return false;
@@ -603,8 +607,11 @@ public class AcidSandboxTools {
         } else {
             explicitTab = null;
         }
-        if (driver != null && explicitTab != null) {
-            driver.setTargetTabOverride(explicitTab);
+        if (driver != null) {
+            driver.clearTargetTabOverride();
+            if (explicitTab != null) {
+                driver.setTargetTabOverride(explicitTab);
+            }
         }
         try {
             return executeBrowserToolInternal(action, args, source, driver, explicitTab);
@@ -1009,8 +1016,12 @@ public class AcidSandboxTools {
             if (driver == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
-            JSONObject obs = driver.navigateSync(url, 3800);
-            String dlNotice = awaitAndFormatDownloadNotice(dlBefore, 250);
+            boolean skipObserve = args.optBoolean("skip_observe", false);
+            JSONObject obs = driver.navigateSync(url, skipObserve ? 1800 : 3800, !skipObserve);
+            String dlNotice = awaitAndFormatDownloadNotice(dlBefore, skipObserve ? 0 : 250);
+            if (skipObserve) {
+                return new ToolExecResult(dlNotice + formatObservationWithActionHeader("NAVIGATE -> " + url, obs, null), false, null);
+            }
             return new ToolExecResult(dlNotice + formatObservationWithActionHeader("NAVIGATE -> " + url, null, obs), false, null);
         }
 
@@ -1021,12 +1032,13 @@ public class AcidSandboxTools {
             if (!hasClickTarget(args)) {
                 return new ToolExecResult("Error: browser click requires 'ref' (e.g. 'e1'), semantic 'text', 'selector', or ('x', 'y') coordinates.", false, null);
             }
+            boolean skipObserve = args.optBoolean("skip_observe", false);
             JSONObject clickRes = dispatchClickTarget(driver, args);
             if (clickRes != null && !clickRes.optBoolean("ok", false)) {
                 String errCode = clickRes.optString("error", "");
                 if ("MISSING_SCREENSHOT".equals(errCode) || "STALE_SCREENSHOT".equals(errCode)
                     || "INVALID_COORDINATE".equals(errCode) || "INVALID_COORD_SPACE".equals(errCode)) {
-                    JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+                    JSONObject obs = skipObserve ? null : driver.observeSync(mController.isSomEnabled(), true, false);
                     return new ToolExecResult(
                         "Error: browser(action='click') coordinate error (" + errCode + "): "
                             + clickRes.optString("message", "Invalid coordinates")
@@ -1036,10 +1048,15 @@ public class AcidSandboxTools {
                     );
                 }
             }
-            Thread.sleep(80); // Let microtasks/DOM settle after click
-            long dlWait = shouldPollForDownloadAfterAction("click", args, clickRes, isTargetTabLoading(explicitTab)) ? 300L : 0L;
+            if (!skipObserve) {
+                JSONObject eff = clickRes != null ? clickRes.optJSONObject("effect") : null;
+                if (eff == null || !eff.optBoolean("changed", false)) {
+                    Thread.sleep(40);
+                }
+            }
+            long dlWait = (!skipObserve && shouldPollForDownloadAfterAction("click", args, clickRes, isTargetTabLoading(explicitTab))) ? 250L : 0L;
             String dlNotice = awaitAndFormatDownloadNotice(dlBefore, dlWait);
-            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            JSONObject obs = skipObserve ? null : driver.observeSync(mController.isSomEnabled(), true, false);
             return new ToolExecResult(dlNotice + formatObservationWithActionHeader("CLICK", clickRes, obs), false, null);
         }
 
@@ -1051,7 +1068,8 @@ public class AcidSandboxTools {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
-            String text = args.optString("text", "");
+            boolean skipObserve = args.optBoolean("skip_observe", false);
+            String text = optFillTextArg(args);
             boolean clear = args.optBoolean("clear", true);
             boolean submit = args.optBoolean("submit", false);
             JSONObject targetOpts = new JSONObject();
@@ -1059,11 +1077,11 @@ public class AcidSandboxTools {
             if (args.has("selector")) targetOpts.put("selector", args.optString("selector").trim());
             JSONObject fillRes = driver.fillSync(targetOpts, text, clear, submit);
             if (submit) {
-                Thread.sleep(650);
-            } else {
-                Thread.sleep(150);
+                Thread.sleep(skipObserve ? 150 : 350);
+            } else if (!skipObserve) {
+                Thread.sleep(50);
             }
-            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            JSONObject obs = skipObserve ? null : driver.observeSync(mController.isSomEnabled(), true, false);
             return new ToolExecResult(formatObservationWithActionHeader("FILL", fillRes, obs), false, null);
         }
 
@@ -1071,11 +1089,14 @@ public class AcidSandboxTools {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
+            boolean skipObserve = args.optBoolean("skip_observe", false);
             String ref = args.optString("ref", "").trim();
-            String text = args.optString("text", "");
+            String text = optFillTextArg(args);
             JSONObject selRes = driver.selectOptionSync(ref, text);
-            Thread.sleep(200);
-            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            if (!skipObserve) {
+                Thread.sleep(80);
+            }
+            JSONObject obs = skipObserve ? null : driver.observeSync(mController.isSomEnabled(), true, false);
             return new ToolExecResult(formatObservationWithActionHeader("SELECT", selRes, obs), false, null);
         }
 
@@ -1083,13 +1104,16 @@ public class AcidSandboxTools {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
+            boolean skipObserve = args.optBoolean("skip_observe", false);
             String dir = args.optString("direction", "down");
             double amount = args.optDouble("amount", 0.75);
             String ref = args.optString("ref", null);
             if (ref != null && ref.isEmpty()) ref = null;
             JSONObject scrRes = driver.scrollSync(dir, amount, ref);
-            Thread.sleep(250);
-            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            if (!skipObserve) {
+                Thread.sleep(100);
+            }
+            JSONObject obs = skipObserve ? null : driver.observeSync(mController.isSomEnabled(), true, false);
             return new ToolExecResult(formatObservationWithActionHeader("SCROLL " + dir, scrRes, obs), false, null);
         }
 
@@ -1100,6 +1124,7 @@ public class AcidSandboxTools {
             if (!args.has("from_x") || !args.has("from_y") || !args.has("to_x") || !args.has("to_y")) {
                 return new ToolExecResult("Error: browser(action='drag') requires from_x, from_y, to_x, to_y coordinates.", false, null);
             }
+            boolean skipObserve = args.optBoolean("skip_observe", false);
             String coordSpace = args.optString("coord_space", "auto");
             ScreenshotCaptureHelper.ResolvedPoint fromPt = driver.resolveClickCoordinates(
                 args.optDouble("from_x", Double.NaN), args.optDouble("from_y", Double.NaN), coordSpace
@@ -1116,8 +1141,10 @@ public class AcidSandboxTools {
             long durationMs = args.optLong("duration_ms", 450L);
             JSONObject dragRes = driver.dragCoordinateSync(fromPt.viewX, fromPt.viewY, toPt.viewX, toPt.viewY, durationMs);
             dragRes.put("coordSpace", fromPt.coordSpaceUsed);
-            Thread.sleep(120);
-            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            if (!skipObserve) {
+                Thread.sleep(60);
+            }
+            JSONObject obs = skipObserve ? null : driver.observeSync(mController.isSomEnabled(), true, false);
             return new ToolExecResult(formatObservationWithActionHeader("DRAG", dragRes, obs), false, null);
         }
 
@@ -1125,12 +1152,15 @@ public class AcidSandboxTools {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
+            boolean skipObserve = args.optBoolean("skip_observe", false);
             String key = args.optString("key", "Enter");
             String ref = args.optString("ref", null);
             if (ref != null && ref.trim().isEmpty()) ref = null;
             JSONObject pressRes = driver.pressKeySync(key, ref);
-            Thread.sleep(150);
-            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            if (!skipObserve) {
+                Thread.sleep(60);
+            }
+            JSONObject obs = skipObserve ? null : driver.observeSync(mController.isSomEnabled(), true, false);
             return new ToolExecResult(formatObservationWithActionHeader("PRESS " + key, pressRes, obs), false, null);
         }
 
@@ -1138,6 +1168,7 @@ public class AcidSandboxTools {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
+            boolean skipObserve = args.optBoolean("skip_observe", false);
             JSONArray steps = args.optJSONArray("steps");
             if (steps == null || steps.length() == 0) {
                 return new ToolExecResult("Error: browser(action='batch') requires a non-empty 'steps' array.", false, null);
@@ -1166,7 +1197,7 @@ public class AcidSandboxTools {
             batchSummary.put("executed", receipts.length());
             batchSummary.put("total", steps.length());
             batchSummary.put("steps", receipts);
-            JSONObject obs = driver.observeSync(mController.isSomEnabled(), true, false);
+            JSONObject obs = skipObserve ? null : driver.observeSync(mController.isSomEnabled(), true, false);
             return new ToolExecResult(formatObservationWithActionHeader("BATCH (" + receipts.length() + "/" + steps.length() + ")", batchSummary, obs), false, null);
         }
 
@@ -1197,7 +1228,7 @@ public class AcidSandboxTools {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
-            String code = args.optString("code", "");
+            String code = optEvalCodeArg(args);
             long timeout = args.optLong("timeout_ms", 10000);
             String raw = driver.evaluateJsAsync(code, timeout);
             long pollWait = shouldPollForDownloadAfterAction("eval", args, null, isTargetTabLoading(explicitTab)) ? 400L : 0L;
@@ -1363,8 +1394,8 @@ public class AcidSandboxTools {
                                 ? !requestedBackground
                                 : (!isAgentUi || isWatching);
                             BrowserController.TabSession created = !requestedContainerId.isEmpty()
-                                ? mController.openNewTabInContainer(validatedNewTabUrl, requestedContainerId, switchToIt)
-                                : mController.createNewTab(validatedNewTabUrl, switchToIt);
+                                ? mController.openNewTabInContainerEager(validatedNewTabUrl, requestedContainerId, switchToIt)
+                                : mController.openNewTabInContainerEager(validatedNewTabUrl, VeilContainerManager.DEFAULT_CONTAINER_ID, switchToIt);
                             if (created != null) {
                                 createdTabIdRef[0] = created.id;
                                 if (isAgentUi) {
@@ -1388,10 +1419,32 @@ public class AcidSandboxTools {
                 }
             });
             latch.await(2000, TimeUnit.MILLISECONDS);
+            final boolean skipObserve = args.optBoolean("skip_observe", false);
             if ("new".equals(sub)) {
-                Thread.sleep(!BrowserController.HOME_URL.equals(validatedNewTabUrl) ? 350 : 150);
+                BrowserController.TabSession createdTab = createdTabIdRef[0] > 0 ? mController.getTabById(createdTabIdRef[0]) : null;
+                boolean isExternalNewTab = !BrowserController.HOME_URL.equals(validatedNewTabUrl)
+                    && !"about:blank".equalsIgnoreCase(validatedNewTabUrl);
+                if (createdTab != null && isExternalNewTab) {
+                    long sessionDeadline = System.currentTimeMillis() + 1000L;
+                    while (createdTab.usingGecko
+                        && (createdTab.geckoSession == null || !createdTab.geckoSession.isOpen())
+                        && System.currentTimeMillis() < sessionDeadline) {
+                        Thread.sleep(50);
+                    }
+                    if (!skipObserve) {
+                        long loadDeadline = System.currentTimeMillis() + 1800L;
+                        while (createdTab.isLoading && System.currentTimeMillis() < loadDeadline) {
+                            Thread.sleep(80);
+                        }
+                        if (createdTab.usingGecko && BrowserController.HOME_URL.equals(createdTab.url)) {
+                            Thread.sleep(150);
+                        }
+                    }
+                } else {
+                    Thread.sleep(skipObserve ? 50 : 120);
+                }
             } else if ("switch".equals(sub)) {
-                Thread.sleep(150);
+                Thread.sleep(skipObserve ? 50 : 120);
             }
 
             StringBuilder sb = new StringBuilder("=== [BROWSER ACTION: TABS (" + sub.toUpperCase() + ")] ===\n");
@@ -1420,7 +1473,17 @@ public class AcidSandboxTools {
                   .append(" ")
                   .append(t.title).append(" (").append(t.url).append(")\n");
             }
-            if ("list".equals(sub) && driver.isTargetTabCongested()) {
+            if (skipObserve && ("new".equals(sub) || "switch".equals(sub))) {
+                JSONObject tabReceipt = new JSONObject();
+                tabReceipt.put("ok", true);
+                tabReceipt.put("tab_action", sub);
+                if (createdTabIdRef[0] > 0) {
+                    tabReceipt.put("tab_id", createdTabIdRef[0]);
+                } else if (explicitTabId > 0) {
+                    tabReceipt.put("tab_id", explicitTabId);
+                }
+                sb.append("Receipt: ").append(tabReceipt.toString()).append("\n");
+            } else if ("list".equals(sub) && driver.isTargetTabCongested()) {
                 sb.append("\n[Target tab renderer is currently busy; skipped inline DOM snapshot]");
             } else if ("new".equals(sub) && createdTabIdRef[0] > 0) {
                 BrowserController.TabSession createdTab = mController.getTabById(createdTabIdRef[0]);
@@ -1493,6 +1556,37 @@ public class AcidSandboxTools {
         }
 
         return new ToolExecResult("Error: Unknown browser action: " + action, false, null);
+    }
+
+    static String optFillTextArg(JSONObject obj) {
+        if (obj == null) return "";
+        if (obj.has("text") && !obj.isNull("text")) {
+            String t = obj.optString("text", "");
+            if (!t.isEmpty() || !obj.has("value") || obj.isNull("value")) {
+                return t;
+            }
+        }
+        if (obj.has("value") && !obj.isNull("value")) {
+            return obj.optString("value", "");
+        }
+        return "";
+    }
+
+    static String optEvalCodeArg(JSONObject obj) {
+        if (obj == null) return "";
+        if (obj.has("code") && !obj.isNull("code")) {
+            String c = obj.optString("code", "");
+            if (!c.isEmpty()) return c;
+        }
+        if (obj.has("script") && !obj.isNull("script")) {
+            String s = obj.optString("script", "");
+            if (!s.isEmpty()) return s;
+        }
+        if (obj.has("expression") && !obj.isNull("expression")) {
+            String e = obj.optString("expression", "");
+            if (!e.isEmpty()) return e;
+        }
+        return "";
     }
 
     private static boolean hasClickTarget(JSONObject args) {
@@ -1581,7 +1675,10 @@ public class AcidSandboxTools {
                     return out;
                 }
                 JSONObject res = dispatchClickTarget(driver, st);
-                Thread.sleep(80);
+                JSONObject eff = res != null ? res.optJSONObject("effect") : null;
+                if (eff == null || !eff.optBoolean("changed", false)) {
+                    Thread.sleep(30);
+                }
                 return cleanReceipt(res);
             }
             if ("fill".equals(stAction)) {
@@ -1589,27 +1686,29 @@ public class AcidSandboxTools {
                 if (st.has("ref")) targetOpts.put("ref", st.optString("ref").trim());
                 if (st.has("selector")) targetOpts.put("selector", st.optString("selector").trim());
                 boolean submit = st.optBoolean("submit", false);
-                JSONObject res = driver.fillSync(targetOpts, st.optString("text", ""), st.optBoolean("clear", true), submit);
-                Thread.sleep(submit ? 450 : 80);
+                JSONObject res = driver.fillSync(targetOpts, optFillTextArg(st), st.optBoolean("clear", true), submit);
+                if (submit) {
+                    Thread.sleep(220);
+                }
                 return cleanReceipt(res);
             }
             if ("select".equals(stAction)) {
-                JSONObject res = driver.selectOptionSync(st.optString("ref", "").trim(), st.optString("text", ""));
-                Thread.sleep(100);
+                JSONObject res = driver.selectOptionSync(st.optString("ref", "").trim(), optFillTextArg(st));
+                Thread.sleep(40);
                 return cleanReceipt(res);
             }
             if ("scroll".equals(stAction)) {
                 String ref = st.optString("ref", null);
                 if (ref != null && ref.isEmpty()) ref = null;
                 JSONObject res = driver.scrollSync(st.optString("direction", "down"), st.optDouble("amount", 0.75), ref);
-                Thread.sleep(150);
+                Thread.sleep(50);
                 return cleanReceipt(res);
             }
             if ("press".equals(stAction)) {
                 String ref = st.optString("ref", null);
                 if (ref != null && ref.trim().isEmpty()) ref = null;
                 JSONObject res = driver.pressKeySync(st.optString("key", "Enter"), ref);
-                Thread.sleep(100);
+                Thread.sleep(40);
                 return cleanReceipt(res);
             }
             if ("wait".equals(stAction)) {
@@ -1620,7 +1719,7 @@ public class AcidSandboxTools {
                 return cleanReceipt(res);
             }
             if ("eval".equals(stAction)) {
-                String raw = driver.evaluateJsAsync(st.optString("code", ""), st.optLong("timeout_ms", 6000L));
+                String raw = driver.evaluateJsAsync(optEvalCodeArg(st), st.optLong("timeout_ms", 6000L));
                 try {
                     return new JSONObject(raw);
                 } catch (Exception e) {

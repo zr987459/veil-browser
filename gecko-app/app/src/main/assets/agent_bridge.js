@@ -13,6 +13,8 @@
     let refMap = {};
     let refMetaMap = {};
     let lastObserveSignature = '';
+    let lastObserveUrl = '';
+    let lastObserveScope = '';
     let documentRevision = 1;
     let lastMutationTime = Date.now();
     let somEnabled = false;
@@ -156,12 +158,65 @@
         'button', 'label'
     ]);
 
+    function getElementClassString(el) {
+        if (!el) return '';
+        if (typeof el.className === 'string') return el.className;
+        if (el.getAttribute) return el.getAttribute('class') || '';
+        return '';
+    }
+
+    function isAddressContainerMask(el) {
+        if (!el) return false;
+        const cls = getElementClassString(el);
+        if (!/\bmask\b/.test(cls)) return false;
+        try {
+            if (typeof el.closest === 'function' && el.closest('.address-container')) return true;
+        } catch (e) {}
+        let p = el.parentElement;
+        for (let i = 0; i < 4 && p; i++, p = p.parentElement) {
+            if (/\baddress-container\b/.test(getElementClassString(p))) return true;
+        }
+        return false;
+    }
+
+    function isLocalMaskOrTransparentOverlay(el, hit) {
+        if (!el || !hit) return false;
+        const hitCls = getElementClassString(hit);
+        const sameLocalContainer = (el.parentElement && (el.parentElement === hit.parentElement || el.parentElement.contains(hit)))
+            || (hit.parentElement && hit.parentElement.contains(el));
+        if (hitCls && /\b(mask|overlay|ripple|touch-layer|el-input__suffix|el-select__caret|van-field__right-icon)\b/.test(hitCls)) {
+            if (sameLocalContainer) return true;
+            try {
+                if (typeof el.closest === 'function') {
+                    const comp = el.closest('.address-container, .el-select, .van-field, .van-cell, .iw-picker__item, label');
+                    if (comp && comp.contains(hit)) return true;
+                }
+            } catch (e) {}
+        }
+        if (sameLocalContainer) {
+            try {
+                const win = (hit.ownerDocument && hit.ownerDocument.defaultView) || window;
+                const st = win && typeof win.getComputedStyle === 'function' ? win.getComputedStyle(hit) : null;
+                if (st) {
+                    const op = parseFloat(st.opacity);
+                    const bg = String(st.backgroundColor || '');
+                    const isTransparent = op <= 0.25 || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)';
+                    const hitText = cleanText(hit.textContent || '', 20);
+                    if (isTransparent && !hitText) {
+                        return true;
+                    }
+                }
+            } catch (e) {}
+        }
+        return false;
+    }
+
     function isElementVisible(el, rect, style) {
         if (!style) return false;
         if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
             return false;
         }
-        if (parseFloat(style.opacity) <= 0.02) {
+        if (parseFloat(style.opacity) <= 0.02 && !isAddressContainerMask(el)) {
             return false;
         }
         if (rect.width < 4 || rect.height < 4) {
@@ -209,6 +264,9 @@
         if (hit.tagName && hit.tagName.toLowerCase() === 'label' && hit.control === el) {
             return true;
         }
+        if (isLocalMaskOrTransparentOverlay(el, hit)) {
+            return true;
+        }
         return false;
     }
 
@@ -219,7 +277,11 @@
         if (tag === 'input' && (el.type || '').toLowerCase() === 'hidden') {
             return false;
         }
+        const cls = getElementClassString(el);
         if (tag === 'label') {
+            if (cls && /\b(ui-checkbox|ui-radio|el-checkbox|el-radio|van-checkbox|van-radio|ant-checkbox-wrapper|ant-radio-wrapper)\b/.test(cls)) {
+                return true;
+            }
             // Skip <label> when its associated form control is already visible in DOM to avoid duplicate refs
             if (el.control) {
                 try {
@@ -231,6 +293,18 @@
                     return true;
                 } catch (e) {}
             }
+        }
+        if (cls && /\biw-picker__item\b/.test(cls) && el.querySelector) {
+            try {
+                const innerContent = el.querySelector('.iw-picker__content');
+                if (innerContent) {
+                    const iStyle = window.getComputedStyle(innerContent);
+                    const iRect = innerContent.getBoundingClientRect();
+                    if (isElementVisible(innerContent, iRect, iStyle)) {
+                        return false;
+                    }
+                }
+            } catch (e) {}
         }
         if (INTERACTIVE_TAGS.has(tag)) {
             return true;
@@ -255,13 +329,18 @@
             return true;
         }
 
-        const tabIdx = el.getAttribute('tabindex');
-        if (tabIdx !== null && tabIdx !== '-1' && tag !== 'body' && tag !== 'main') {
+        if (cls && /\b(el-dialog__headerbtn|el-dialog__close|el-message-box__headerbtn|van-popup__close-icon|van-icon-cross|ant-modal-close|modal-close|el-select|el-select__wrapper|el-select-dropdown__item|van-field|van-cell--clickable|iw-picker__content|van-picker-column__item|ant-select-item-option)\b/.test(cls)) {
+            return true;
+        }
+        if (isAddressContainerMask(el)) {
+            return true;
+        }
+        if (el.hasAttribute('data-value') && rect && rect.height > 0 && rect.height <= 280 && rect.width > 0) {
             return true;
         }
 
-        const cls = typeof el.className === 'string' ? el.className : '';
-        if (cls && /\b(el-dialog__headerbtn|el-dialog__close|el-message-box__headerbtn|van-popup__close-icon|van-icon-cross|ant-modal-close|modal-close)\b/.test(cls)) {
+        const tabIdx = el.getAttribute('tabindex');
+        if (tabIdx !== null && tabIdx !== '-1' && tag !== 'body' && tag !== 'main') {
             return true;
         }
 
@@ -599,13 +678,17 @@
         const marginPx = typeof options.marginPx === 'number' ? options.marginPx : 240;
         const showSom = options.includeSom !== undefined ? !!options.includeSom : somEnabled;
         const scopeSig = options.selector || options.scope || '';
-        const currentSig = JSON.stringify([viewportOnly, String(scopeSig)]);
+        const curScope = String(scopeSig);
+        const curUrl = (typeof location !== 'undefined' && location.href) ? String(location.href) : '';
+        const currentSig = JSON.stringify([viewportOnly, curScope]);
 
-        if (offset === 0 || currentSig !== lastObserveSignature) {
+        if (offset === 0 || curUrl !== lastObserveUrl || curScope !== lastObserveScope) {
             refMap = {};
             refMetaMap = {};
         }
         lastObserveSignature = currentSig;
+        lastObserveUrl = curUrl;
+        lastObserveScope = curScope;
         const items = [];
         let totalCandidates = 0;
         const hiddenSet = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
@@ -747,15 +830,25 @@
                 if ((!viewportOnly || inExtendedVp) && isElementInteractive(el, style, localRect, pointerCapturedByAncestor, hiddenSet)) {
                     if (!inVp || isTopMostAtCenter(el, localRect)) {
                         const role = (el.getAttribute('role') || '').toLowerCase().trim() || tag;
-                        const label = extractElementLabel(el, lookupLabelByFor, hiddenSet);
+                        const elCls = getElementClassString(el);
+                        const isSpecialWidget = isAddressContainerMask(el)
+                            || (elCls && /\b(iw-picker__content|van-picker-column__item|el-select|el-select__wrapper|el-select-dropdown__item|van-field|van-cell--clickable|ui-checkbox|ui-radio|ant-select-item-option)\b/.test(elCls))
+                            || (el.hasAttribute && el.hasAttribute('data-value'))
+                            || role === 'option';
+                        let label = extractElementLabel(el, lookupLabelByFor, hiddenSet);
                         const hasExplicitLabel = hasExplicitTextOrAriaLabel(el, hiddenSet);
                         const nearCtx = !hasExplicitLabel ? extractNearContext(el, hiddenSet) : undefined;
+                        if (!label && isAddressContainerMask(el)) {
+                            label = nearCtx || 'address-mask';
+                        }
                         const hasIconChild = !!(el.querySelector && el.querySelector('svg, img, i, [class*="icon"]'));
 
-                        const isRedundant = isRedundantChildOf(el, label, rect, activeParent) ||
-                                            isGeometricSiblingDuplicate(el, rect);
+                        const isRedundant = !isSpecialWidget && (
+                            isRedundantChildOf(el, label, rect, activeParent) ||
+                            isGeometricSiblingDuplicate(el, rect)
+                        );
 
-                        if (!isRedundant && (label || nearCtx || tag !== 'div' && tag !== 'span' || role !== tag || hasIconChild)) {
+                        if (!isRedundant && (label || nearCtx || tag !== 'div' && tag !== 'span' || role !== tag || hasIconChild || isSpecialWidget)) {
                             totalCandidates++;
                             if (style.cursor === 'pointer') {
                                 nextPointerCaptured = true;
@@ -776,9 +869,25 @@
                             if (recentPlaced.length > 8) recentPlaced.shift();
                             nextParent = currentCandidate;
 
-                            // Only record item if within the requested [offset, offset + limit) slice
+                            // Preserve/backfill prior page refs when offset > 0 without overwriting live entries,
+                            // and record items within the requested [offset, offset + limit) slice.
+                            const curRefName = 'e' + totalCandidates;
+                            if (totalCandidates <= offset) {
+                                if (!refMap[curRefName] || !refMap[curRefName].isConnected) {
+                                    refMap[curRefName] = el;
+                                    refMetaMap[curRefName] = {
+                                        tag: tag,
+                                        role: role,
+                                        label: label,
+                                        id: el.id || '',
+                                        className: (el.className || '').toString().trim(),
+                                        name: el.getAttribute('name') || '',
+                                        href: el.getAttribute('href') || ''
+                                    };
+                                }
+                            }
                             if (totalCandidates > offset && items.length < limit) {
-                                const ref = 'e' + totalCandidates;
+                                const ref = curRefName;
                                 refMap[ref] = el;
                                 refMetaMap[ref] = {
                                     tag: tag,
@@ -1312,7 +1421,7 @@
         if (!text) return null;
 
         const interactives = querySelectorAllDeep(
-            'button, a, input, select, textarea, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [onclick], [tabindex]'
+            'button, a, input, select, textarea, label, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="option"], [role="radio"], [role="checkbox"], [role="combobox"], .iw-picker__content, .van-picker-column__item, .el-select, .el-select-dropdown__item, .van-field, .van-cell--clickable, [data-value], [onclick], [tabindex]'
         );
         let partialMatch = null;
         for (let i = 0; i < interactives.length; i++) {
@@ -1464,9 +1573,14 @@
         const el = resolved.el;
         const ref = resolved.ref || 'target';
 
-        const vh = window.innerHeight || document.documentElement.clientHeight || 640;
+        const vvInit = (typeof window !== 'undefined' && window.visualViewport) ? window.visualViewport : null;
+        const vwInit = (vvInit && vvInit.width) ? vvInit.width : (window.innerWidth || document.documentElement.clientWidth || 360);
+        const vhInit = (vvInit && vvInit.height) ? vvInit.height : (window.innerHeight || document.documentElement.clientHeight || 640);
+        const offLInit = (vvInit && typeof vvInit.offsetLeft === 'number') ? vvInit.offsetLeft : 0;
+        const offTInit = (vvInit && typeof vvInit.offsetTop === 'number') ? vvInit.offsetTop : 0;
         let rect = getElementViewportRect(el);
-        if (rect.top < vh * 0.1 || rect.bottom > vh * 0.9) {
+        if (rect.top < offTInit + vhInit * 0.05 || rect.bottom > offTInit + vhInit * 0.95
+            || rect.left < offLInit + 2 || rect.right > offLInit + vwInit - 2) {
             try {
                 el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
             } catch (e) {
@@ -1481,28 +1595,37 @@
         const vv = window.visualViewport;
         const scale = vv ? vv.scale : 1;
         const vvWidth = (vv && vv.width) ? vv.width : (window.innerWidth || document.documentElement.clientWidth || 0);
+        const vvHeight = (vv && vv.height) ? vv.height : (window.innerHeight || document.documentElement.clientHeight || 0);
         const offsetLeft = vv ? vv.offsetLeft : 0;
         const offsetTop = vv ? vv.offsetTop : 0;
+        const outOfHorizontalBounds = vvWidth > 0 && (rect.right > offsetLeft + vvWidth || rect.left < offsetLeft);
         const label = extractElementLabel(el);
 
         const doc = el.ownerDocument || document;
         const hitEl = doc.elementFromPoint(localRect.left + localRect.width / 2, localRect.top + localRect.height / 2);
-        const occluded = !!(hitEl && hitEl !== el && !el.contains(hitEl) && !hitEl.contains(el));
+        const occluded = !!(hitEl && hitEl !== el && !el.contains(hitEl) && !hitEl.contains(el) && !isLocalMaskOrTransparentOverlay(el, hitEl));
         const activeElBefore = getDeepActiveElement();
         const activeTagBefore = activeElBefore ? (activeElBefore.tagName || '').toLowerCase() : '';
         const activeIdBefore = activeElBefore ? (activeElBefore.id || '') : '';
+        const tag = (el.tagName || '').toLowerCase();
+        const inputType = tag === 'input' ? (el.type || 'text').toLowerCase() : '';
+        const role = (el.getAttribute && el.getAttribute('role') ? el.getAttribute('role') : '').toLowerCase().trim();
 
         return {
             ok: true,
             ref: ref,
             label: label,
-            tag: (el.tagName || '').toLowerCase(),
+            tag: tag,
+            inputType: inputType,
+            role: role,
             cssX: cssX,
             cssY: cssY,
             vvWidth: vvWidth,
+            vvHeight: vvHeight,
             vvScale: scale,
             vvOffsetLeft: offsetLeft,
             vvOffsetTop: offsetTop,
+            outOfHorizontalBounds: outOfHorizontalBounds,
             dpr: window.devicePixelRatio || 1,
             revisionBefore: documentRevision,
             urlBefore: location.href,
@@ -1520,6 +1643,22 @@
         };
     }
 
+    function dispatchHumanClickSequence(el, cx, cy) {
+        const elDoc = el.ownerDocument || document;
+        const elWin = elDoc.defaultView || window;
+        const opts = { bubbles: true, cancelable: true, view: elWin, clientX: cx, clientY: cy };
+        try { el.dispatchEvent(new PointerEvent('pointerover', opts)); } catch (e) {}
+        try { el.dispatchEvent(new MouseEvent('mouseover', opts)); } catch (e) {}
+        try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
+        try { el.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
+        try { el.focus(); } catch (e) {}
+        try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
+        try { el.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
+        try { el.click(); } catch (e) {
+            el.dispatchEvent(new MouseEvent('click', opts));
+        }
+    }
+
     // 10. JS Synthetic Click Fallback
     function jsClick(targetOpts) {
         const resolved = resolveTargetElement(targetOpts);
@@ -1527,8 +1666,6 @@
             return resolved;
         }
         const el = resolved.el;
-        const elDoc = el.ownerDocument || document;
-        const elWin = elDoc.defaultView || window;
         const ref = resolved.ref || 'target';
         const revBefore = documentRevision;
         const urlBefore = location.href;
@@ -1542,16 +1679,7 @@
         const rect = el.getBoundingClientRect();
         const cx = rect.left + rect.width / 2;
         const cy = rect.top + rect.height / 2;
-
-        const opts = { bubbles: true, cancelable: true, view: elWin, clientX: cx, clientY: cy };
-        try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
-        try { el.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
-        try { el.focus(); } catch (e) {}
-        try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
-        try { el.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
-        try { el.click(); } catch (e) {
-            el.dispatchEvent(new MouseEvent('click', opts));
-        }
+        dispatchHumanClickSequence(el, cx, cy);
 
         if (somEnabled) {
             setTimeout(() => observe({ includeSom: true }), 120);
@@ -1590,6 +1718,103 @@
                 url_changed: urlChanged,
                 focus_changed: focusChanged
             }
+        };
+    }
+
+    function jsClickAt(cssX, cssY) {
+        let x = Number(cssX);
+        let y = Number(cssY);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            return { ok: false, error: 'INVALID_COORDINATE' };
+        }
+        let doc = document;
+        let el = doc.elementFromPoint(x, y);
+        while (el && el.tagName && el.tagName.toLowerCase() === 'iframe') {
+            try {
+                const r = el.getBoundingClientRect();
+                const idoc = el.contentDocument;
+                if (!idoc) break;
+                x -= (r.left + (el.clientLeft || 0));
+                y -= (r.top + (el.clientTop || 0));
+                doc = idoc;
+                const inner = doc.elementFromPoint(x, y);
+                if (!inner) break;
+                el = inner;
+            } catch (e) {
+                break;
+            }
+        }
+        if (!el) {
+            return { ok: false, error: 'ELEMENT_NOT_FOUND', cssX: cssX, cssY: cssY };
+        }
+        const revBefore = documentRevision;
+        const urlBefore = location.href;
+        dispatchHumanClickSequence(el, x, y);
+        const revAfter = documentRevision;
+        const urlAfter = location.href;
+        const domChanged = revAfter > revBefore;
+        const urlChanged = urlBefore !== urlAfter;
+        return {
+            ok: true,
+            strategy: 'DOM_ELEMENT_FROM_POINT',
+            targetTag: (el.tagName || '').toLowerCase(),
+            label: extractElementLabel(el),
+            cssX: Math.round(cssX),
+            cssY: Math.round(cssY),
+            effect: {
+                changed: domChanged || urlChanged,
+                dom_mutations: Math.max(0, revAfter - revBefore),
+                url_changed: urlChanged
+            }
+        };
+    }
+
+    function jsDrag(fromCssX, fromCssY, toCssX, toCssY, durationMs) {
+        const fx = Number(fromCssX);
+        const fy = Number(fromCssY);
+        const tx = Number(toCssX);
+        const ty = Number(toCssY);
+        if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(tx) || !Number.isFinite(ty)) {
+            return { ok: false, error: 'INVALID_COORDINATE' };
+        }
+        const el = document.elementFromPoint(fx, fy) || document.body || document.documentElement;
+        if (!el) {
+            return { ok: false, error: 'ELEMENT_NOT_FOUND' };
+        }
+        const elDoc = el.ownerDocument || document;
+        const elWin = elDoc.defaultView || window;
+        const revBefore = documentRevision;
+        const startOpts = { bubbles: true, cancelable: true, view: elWin, clientX: fx, clientY: fy, buttons: 1 };
+        try { el.dispatchEvent(new PointerEvent('pointerover', startOpts)); } catch (e) {}
+        try { el.dispatchEvent(new MouseEvent('mouseover', startOpts)); } catch (e) {}
+        try { el.dispatchEvent(new PointerEvent('pointerdown', startOpts)); } catch (e) {}
+        try { el.dispatchEvent(new MouseEvent('mousedown', startOpts)); } catch (e) {}
+
+        const steps = 8;
+        for (let i = 1; i <= steps; i++) {
+            const p = i / steps;
+            const cx = fx + (tx - fx) * p;
+            const cy = fy + (ty - fy) * p;
+            const moveOpts = { bubbles: true, cancelable: true, view: elWin, clientX: cx, clientY: cy, buttons: 1 };
+            try { el.dispatchEvent(new PointerEvent('pointermove', moveOpts)); } catch (e) {}
+            try { el.dispatchEvent(new MouseEvent('mousemove', moveOpts)); } catch (e) {}
+        }
+
+        const endEl = document.elementFromPoint(tx, ty) || el;
+        const endOpts = { bubbles: true, cancelable: true, view: elWin, clientX: tx, clientY: ty, buttons: 0 };
+        try { endEl.dispatchEvent(new PointerEvent('pointerup', endOpts)); } catch (e) {}
+        try { endEl.dispatchEvent(new MouseEvent('mouseup', endOpts)); } catch (e) {}
+        const revAfter = documentRevision;
+        return {
+            ok: true,
+            strategy: 'DOM_SYNTHETIC_DRAG',
+            targetTag: (el.tagName || '').toLowerCase(),
+            fromCssX: Math.round(fx),
+            fromCssY: Math.round(fy),
+            toCssX: Math.round(tx),
+            toCssY: Math.round(ty),
+            duration_ms: Number(durationMs) || 450,
+            dom_mutations: Math.max(0, revAfter - revBefore)
         };
     }
 
@@ -2076,7 +2301,7 @@
         return { ok: false, error: 'Unknown condition: ' + cond };
     }
 
-    function pressKey(keyName) {
+    function pressKey(keyName, targetRef) {
         const k = String(keyName || 'Enter').trim() || 'Enter';
         const KEY_MAP = {
             Enter: { key: 'Enter', code: 'Enter', keyCode: 13 },
@@ -2090,7 +2315,20 @@
             Space: { key: ' ', code: 'Space', keyCode: 32 }
         };
         const spec = KEY_MAP[k] || { key: k, code: k, keyCode: k.length === 1 ? k.charCodeAt(0) : 0 };
-        const el = getDeepActiveElement() || document.body || document.documentElement;
+        let el = null;
+        if (targetRef && String(targetRef).trim()) {
+            const refStr = String(targetRef).trim();
+            const resolved = /^e\d+$/.test(refStr)
+                ? resolveTargetElement({ ref: refStr })
+                : resolveTargetElement({ selector: refStr });
+            if (resolved && resolved.ok && resolved.el) {
+                el = resolved.el;
+                try { el.focus(); } catch (e) {}
+            }
+        }
+        if (!el) {
+            el = getDeepActiveElement() || document.body || document.documentElement;
+        }
         if (!el) {
             return { ok: false, error: 'NO_ACTIVE_ELEMENT', key: k };
         }
@@ -2342,6 +2580,8 @@
         observe: observe,
         prepareClick: prepareClick,
         jsClick: jsClick,
+        jsClickAt: jsClickAt,
+        jsDrag: jsDrag,
         fill: fill,
         fillForm: fillForm,
         selectOption: selectOption,

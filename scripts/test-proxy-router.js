@@ -1300,11 +1300,342 @@ async function testGeckoView161FirefoxDefaultTabWithPendingContainerRoute() {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(rC4FailClosed)), { cancel: true });
 }
 
+async function testBeta15ParallelAntiMaskPaginationAndUnwrap() {
+  // 1. gecko_automation.js injects __veilUnwrap without breaking repeated veil_eval calls
+  const autoCode = fs.readFileSync(
+    path.resolve(__dirname, '../gecko-app/app/src/main/assets/extensions/veil-proxy-router/gecko_automation.js'),
+    'utf8'
+  );
+  let onMsgHandler = null;
+  const autoWin = {
+    location: { href: 'https://vue.example.org/app' },
+    addEventListener() {},
+  };
+  autoWin.top = autoWin;
+  const autoSandbox = {
+    window: autoWin,
+    document: { title: 'Vue App', body: null },
+    location: autoWin.location,
+    Promise,
+    JSON,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Array,
+    Math,
+    browser: {
+      runtime: {
+        sendMessage: async () => ({}),
+        onMessage: {
+          addListener(fn) {
+            onMsgHandler = fn;
+          },
+        },
+      },
+    },
+  };
+  autoSandbox.globalThis = autoSandbox;
+  vm.runInNewContext(autoCode, autoSandbox);
+  assert.strictEqual(typeof onMsgHandler, 'function');
+  const u1 = await onMsgHandler({
+    type: 'veil_eval',
+    code: 'JSON.stringify({ t: typeof __veilUnwrap, val: __veilUnwrap({ wrappedJSObject: { __vueParentComponent: 77 } }).__vueParentComponent, plain: __veilUnwrap({ ok: 9 }).ok })',
+  });
+  assert.strictEqual(u1.ok, true);
+  assert.deepStrictEqual(JSON.parse(u1.rawResult), { t: 'function', val: 77, plain: 9 });
+  // Repeated call must not throw SyntaxError: redeclaration
+  const u2 = await onMsgHandler({
+    type: 'veil_eval',
+    code: 'typeof __veilUnwrap',
+  });
+  assert.strictEqual(u2.ok, true);
+  assert.strictEqual(u2.rawResult, 'function');
+
+  // 2. background.js handleEvalInTab excludes dying popup tab and resolves surviving tab in same container
+  const bgHarness = createHarness({
+    tabs: [
+      { id: 301, cookieStoreId: 'firefox-container-c5', url: 'https://survey.example.com/step1', active: false, status: 'complete' },
+      { id: 302, cookieStoreId: 'firefox-container-c5', url: 'https://survey.example.com/popup', active: true, status: 'complete' },
+      { id: 401, cookieStoreId: 'firefox-container-c2', url: 'https://survey.example.com/step1', active: false, status: 'complete' },
+    ],
+    onTabSendMessage: async (tabId, payload) => {
+      if (tabId === 302) {
+        throw new Error('Could not establish connection. Receiving end does not exist.');
+      }
+      return { ok: true, rawResult: `survived:${tabId}:${payload.code}` };
+    },
+  });
+  await bgHarness.emitPortMessage({
+    type: 'evalInTab',
+    reqId: 'ev-popup-race',
+    contextId: 'veil_c5',
+    url: 'https://survey.example.com/step1',
+    active: true,
+    code: 'ok',
+  });
+  await new Promise((r) => setTimeout(r, 240));
+  const evRace = bgHarness.portMessages.find((m) => m.type === 'evalInTabResult' && m.reqId === 'ev-popup-race');
+  assert.ok(evRace && evRace.ok === true, 'Expected popup-close exclusion fallback to succeed on surviving container tab');
+  assert.strictEqual(evRace.tabId, 301);
+  assert.strictEqual(evRace.rawResult, 'survived:301:ok');
+
+  // 3. agent_bridge.js: paginated observe(offset>0) preserves prior refs even after viewportOnly=true trailing observe,
+  //    anti-mask widgets & .iw-picker__content & label.ui-checkbox & horizontal overflow scrollIntoView & jsClickAt/jsDrag
+  const bridgeCode = fs.readFileSync(
+    path.resolve(__dirname, '../gecko-app/app/src/main/assets/agent_bridge.js'),
+    'utf8'
+  );
+  let scrollCalls = [];
+  function makeNode(tag, opts = {}) {
+    const node = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      className: opts.className || '',
+      type: opts.type || '',
+      value: opts.value || '',
+      textContent: opts.textContent || '',
+      innerText: opts.innerText || opts.textContent || '',
+      children: [],
+      childNodes: opts.textContent ? [{ nodeType: 3, nodeValue: opts.textContent }] : [],
+      attributes: Object.assign({}, opts.attrs || {}),
+      style: Object.assign({ display: 'block', visibility: 'visible', opacity: '1' }, opts.style || {}),
+      parentElement: null,
+      ownerDocument: null,
+      isConnected: true,
+      disabled: !!opts.disabled,
+      control: opts.control || null,
+      rect: opts.rect || { left: 10, top: 10, right: 120, bottom: 50, width: 110, height: 40 },
+      clicked: 0,
+      focused: 0,
+      events: [],
+      appendChild(c) {
+        c.parentElement = this;
+        c.ownerDocument = this.ownerDocument;
+        this.children.push(c);
+        this.childNodes.push(c);
+        return c;
+      },
+      getAttribute(k) {
+        if (k === 'class') return this.className;
+        return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
+      },
+      hasAttribute(k) {
+        if (k === 'class') return !!this.className;
+        return Object.prototype.hasOwnProperty.call(this.attributes, k);
+      },
+      setAttribute(k, v) {
+        this.attributes[k] = String(v);
+      },
+      getBoundingClientRect() {
+        return this.rect;
+      },
+      contains(other) {
+        let p = other;
+        while (p) {
+          if (p === this) return true;
+          p = p.parentElement;
+        }
+        return false;
+      },
+      scrollIntoView(arg) {
+        scrollCalls.push({ id: this.id || this.className || this.tagName, arg });
+        if (this.rect && this.rect.left > 1000) {
+          this.rect = { left: 200, top: 200, right: 300, bottom: 240, width: 100, height: 40 };
+        }
+      },
+      focus() {
+        this.focused++;
+        if (this.ownerDocument) this.ownerDocument.activeElement = this;
+      },
+      click() {
+        this.clicked++;
+      },
+      dispatchEvent(ev) {
+        this.events.push(ev && ev.type ? ev.type : 'unknown');
+        return true;
+      },
+      querySelector(sel) {
+        const list = this.querySelectorAll(sel);
+        return list.length > 0 ? list[0] : null;
+      },
+      querySelectorAll(sel) {
+        const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            const cTag = (c.tagName || '').toLowerCase();
+            const cCls = c.className || '';
+            const matched = parts.some((p) => {
+              if (p.startsWith('.')) return cCls.split(/\s+/).includes(p.slice(1));
+              if (p === '[role="option"]') return c.getAttribute('role') === 'option';
+              if (p === '[data-value]') return c.hasAttribute('data-value');
+              return cTag === p;
+            });
+            if (matched) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      closest(sel) {
+        const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+        let cur = this;
+        while (cur) {
+          const cTag = (cur.tagName || '').toLowerCase();
+          const cCls = (cur.className || '').split(/\s+/);
+          if (parts.some((p) => (p.startsWith('.') ? cCls.includes(p.slice(1)) : cTag === p))) {
+            return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+    };
+    return node;
+  }
+
+  let hitOverride = null;
+  const doc = {
+    title: 'Components Test',
+    activeElement: null,
+    documentElement: { clientWidth: 1280, clientHeight: 720 },
+    body: null,
+    querySelector(sel) { return this.body.querySelector(sel); },
+    querySelectorAll(sel) { return this.body.querySelectorAll(sel); },
+    getElementById() { return null; },
+    elementFromPoint(x, y) {
+      if (typeof hitOverride === 'function') return hitOverride(x, y);
+      return null;
+    },
+  };
+  doc.body = makeNode('body');
+  doc.body.ownerDocument = doc;
+
+  const addrBox = makeNode('div', { className: 'address-container', rect: { left: 10, top: 10, right: 200, bottom: 50, width: 190, height: 40 } });
+  const addrMask = makeNode('div', { className: 'mask', style: { display: 'block', visibility: 'visible', opacity: '0' }, rect: { left: 10, top: 10, right: 200, bottom: 50, width: 190, height: 40 } });
+  addrBox.appendChild(addrMask);
+
+  const elSelect = makeNode('div', { className: 'el-select', textContent: 'Choose City', rect: { left: 10, top: 60, right: 200, bottom: 100, width: 190, height: 40 } });
+  const vanField = makeNode('div', { className: 'van-field', textContent: 'Region', rect: { left: 10, top: 110, right: 200, bottom: 150, width: 190, height: 40 } });
+  const hiddenCb = makeNode('input', { type: 'checkbox', style: { display: 'none', visibility: 'hidden', opacity: '0' }, rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } });
+  const uiCb = makeNode('label', { className: 'ui-checkbox', textContent: 'Agree Terms', control: hiddenCb, rect: { left: 10, top: 160, right: 160, bottom: 190, width: 150, height: 30 } });
+  uiCb.appendChild(hiddenCb);
+
+  const pickerItem = makeNode('div', { className: 'iw-picker__item', style: { cursor: 'pointer' }, rect: { left: 10, top: 200, right: 220, bottom: 240, width: 210, height: 40 } });
+  const pickerContent = makeNode('div', { className: 'iw-picker__content', textContent: 'Beijing', rect: { left: 15, top: 205, right: 215, bottom: 235, width: 200, height: 30 } });
+  pickerItem.appendChild(pickerContent);
+
+  const optCard = makeNode('div', { attrs: { 'data-value': 'opt_a' }, textContent: 'Option A', rect: { left: 10, top: 250, right: 200, bottom: 290, width: 190, height: 40 } });
+  const offscreenBtn = makeNode('button', { id: 'wide-right-btn', textContent: 'Submit Right', rect: { left: 1400, top: 200, right: 1520, bottom: 240, width: 120, height: 40 } });
+
+  [addrBox, elSelect, vanField, uiCb, pickerItem, optCard, offscreenBtn].forEach((n) => doc.body.appendChild(n));
+
+  // Simulate transparent sibling mask over elSelect at center
+  const localMask = makeNode('div', { className: 'el-input__suffix mask', style: { display: 'block', visibility: 'visible', opacity: '0' }, rect: { left: 10, top: 60, right: 200, bottom: 100, width: 190, height: 40 } });
+  elSelect.parentElement.appendChild(localMask);
+  hitOverride = (x, y) => {
+    if (y >= 60 && y <= 100) return localMask;
+    if (y >= 10 && y <= 50) return addrMask;
+    if (y >= 200 && y <= 240 && x >= 200 && x <= 300) return offscreenBtn;
+    return null;
+  };
+
+  const bridgeWin = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    visualViewport: { width: 1280, height: 720, offsetLeft: 0, offsetTop: 0, scale: 1 },
+    scrollY: 0,
+    location: { href: 'https://pc.example.com/form' },
+    document: doc,
+    getComputedStyle(el) {
+      return el.style || { display: 'block', visibility: 'visible', opacity: '1' };
+    },
+  };
+  const bridgeSandbox = {
+    window: bridgeWin,
+    document: doc,
+    location: bridgeWin.location,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    URL,
+    Set,
+    Map,
+    Array,
+    Object,
+    JSON,
+    Math,
+    Number,
+    String,
+    Boolean,
+    RegExp,
+    Date,
+    Proxy,
+    Event: class Event { constructor(t, o) { Object.assign(this, o, { type: t }); } },
+    MouseEvent: class MouseEvent { constructor(t, o) { Object.assign(this, o, { type: t }); } },
+    PointerEvent: class PointerEvent { constructor(t, o) { Object.assign(this, o, { type: t }); } },
+    KeyboardEvent: class KeyboardEvent { constructor(t, o) { Object.assign(this, o, { type: t }); } },
+    MutationObserver: undefined,
+  };
+  vm.runInNewContext(bridgeCode, bridgeSandbox);
+  const b = bridgeWin.__acidBridge;
+
+  // Observe page 1 (offset=0, limit=3) -> gets e1..e3
+  const p1 = b.observe({ offset: 0, limit: 3 });
+  assert.strictEqual(p1.ok, true);
+  assert.strictEqual(p1.elements.length, 3);
+  // Simulate trailing action observe(viewportOnly=true) in between
+  b.observe({ offset: 0, limit: 2, viewportOnly: true });
+  // Now observe page 2 (offset=3, limit=10) -> must retain e1..e3 AND append e4..
+  const p2 = b.observe({ offset: 3, limit: 10 });
+  assert.strictEqual(p2.ok, true);
+  assert.ok(p2.elements.length >= 4, 'Expected remaining custom widgets in page 2');
+  const allObsLabels = p1.elements.concat(p2.elements).map((x) => x.label);
+  assert.ok(allObsLabels.includes('Choose City'), 'Expected .el-select detected despite local mask');
+  assert.ok(allObsLabels.includes('Region'), 'Expected .van-field detected');
+  assert.ok(allObsLabels.includes('Agree Terms'), 'Expected label.ui-checkbox detected');
+  assert.ok(allObsLabels.includes('Beijing'), 'Expected .iw-picker__content preferred over .iw-picker__item');
+  assert.ok(allObsLabels.includes('Option A'), 'Expected [data-value] card detected');
+
+  // Verify e1 (from page 1) AND e4+ (from page 2) both still resolve cleanly!
+  const prepE1 = b.prepareClick({ ref: 'e1' });
+  assert.strictEqual(prepE1.ok, true, 'e1 from page 1 must remain clickable after offset>0 page 2');
+  const prepCity = b.prepareClick({ ref: 'e2' });
+  assert.strictEqual(prepCity.ok, true);
+  assert.strictEqual(prepCity.occluded, false, 'Local transparent mask must not falsely mark el-select as occluded');
+
+  // Horizontal overflow self-healing prepareClick
+  scrollCalls = [];
+  const wideBtnMeta = p2.elements.find((e) => e.label === 'Submit Right');
+  assert.ok(wideBtnMeta && wideBtnMeta.ref, 'Expected wide right button in observe');
+  const prepWide = b.prepareClick({ ref: wideBtnMeta.ref });
+  assert.strictEqual(prepWide.ok, true);
+  assert.ok(scrollCalls.some((s) => s.id === 'wide-right-btn' && s.arg && s.arg.inline === 'center'),
+    'Expected scrollIntoView({ inline: "center" }) for horizontally overflowing element');
+
+  // jsClickAt & jsDrag & pressKey(key, targetRef)
+  const clickAtRes = b.jsClickAt(250, 220);
+  assert.strictEqual(clickAtRes.ok, true);
+  assert.strictEqual(clickAtRes.strategy, 'DOM_ELEMENT_FROM_POINT');
+  assert.ok(offscreenBtn.events.includes('pointerover') && offscreenBtn.events.includes('pointerdown') && offscreenBtn.clicked >= 1);
+
+  const dragRes = b.jsDrag(250, 220, 450, 220, 300);
+  assert.strictEqual(dragRes.ok, true);
+  assert.strictEqual(dragRes.strategy, 'DOM_SYNTHETIC_DRAG');
+  assert.ok(offscreenBtn.events.includes('pointermove') && offscreenBtn.events.includes('pointerup'));
+
+  const pressRes = b.pressKey('Enter', wideBtnMeta.ref);
+  assert.strictEqual(pressRes.ok, true);
+  assert.ok(offscreenBtn.focused >= 1);
+}
+
 main()
   .then(() => testDirectStoreIdContainerResolution())
   .then(() => testAgentBridgeObserveAndReadEnhancements())
   .then(() => testCookieContextNormalizationAndDocumentCookieMerge())
   .then(() => testGeckoView161FirefoxDefaultTabWithPendingContainerRoute())
+  .then(() => testBeta15ParallelAntiMaskPaginationAndUnwrap())
   .catch((err) => {
     console.error(err);
     process.exit(1);

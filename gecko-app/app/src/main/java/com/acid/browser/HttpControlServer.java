@@ -24,9 +24,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -57,7 +57,9 @@ public class HttpControlServer {
     public static final int MAX_HEADER_BYTES = 64 * 1024; // 64 KB header limit
     public static final int MAX_BODY_BYTES = 10 * 1024 * 1024; // 10 MB body limit
 
-    public static final int MAX_WORKER_THREADS = 24;
+    public static final int CORE_WORKER_THREADS = 4;
+    public static final int MAX_WORKER_THREADS = 16;
+    public static final int WORKER_QUEUE_CAPACITY = 64;
     public static final int MAX_SSE_SESSIONS = 16;
     private final BrowserController mController;
     private final AcidSandboxTools mSandboxTools;
@@ -68,10 +70,10 @@ public class HttpControlServer {
     private synchronized ExecutorService getOrCreatePool() {
         if (mPool == null || mPool.isShutdown() || mPool.isTerminated()) {
             final AtomicInteger threadIdx = new AtomicInteger(1);
-            mPool = new ThreadPoolExecutor(
-                2, MAX_WORKER_THREADS,
+            ThreadPoolExecutor tpe = new ThreadPoolExecutor(
+                CORE_WORKER_THREADS, MAX_WORKER_THREADS,
                 60L, TimeUnit.SECONDS,
-                new SynchronousQueue<Runnable>(),
+                new LinkedBlockingQueue<Runnable>(WORKER_QUEUE_CAPACITY),
                 new ThreadFactory() {
                     @Override
                     public Thread newThread(Runnable r) {
@@ -81,6 +83,8 @@ public class HttpControlServer {
                     }
                 }
             );
+            tpe.allowCoreThreadTimeOut(true);
+            mPool = tpe;
         }
         return mPool;
     }
