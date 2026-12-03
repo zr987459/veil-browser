@@ -746,7 +746,7 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
         mHorizontalPager.goToPageImmediate(0);
     }
 
-    private MenuCardItem createTileView(Context ctx, final TileSpec spec) {
+    private MenuCardItem createTileView(final Context ctx, final TileSpec spec) {
         return new MenuCardItem(
             ctx,
             spec.inactiveIconId,
@@ -757,11 +757,17 @@ public class BrowserMenuSheet extends AcidBottomSheetView {
             new OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    if (spec.dismissOnTap) {
-                        dismiss();
-                    }
-                    if (spec.onTap != null) {
-                        spec.onTap.run();
+                    try {
+                        if (spec.dismissOnTap) {
+                            dismiss();
+                        }
+                        if (spec.onTap != null) {
+                            spec.onTap.run();
+                        }
+                    } catch (Throwable t) {
+                        android.util.Log.e("BrowserMenuSheet", "Menu tile action failed: " + spec.activeTitle, t);
+                        BrowserActivity.recordNonFatalCrash(ctx, "menu_tile:" + spec.activeTitle, t);
+                        AcidFeedback.error(ctx, "操作失败，请重试");
                     }
                 }
             }

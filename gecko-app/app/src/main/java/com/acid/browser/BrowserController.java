@@ -211,6 +211,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
     private final List<TabSession> mTabs = new CopyOnWriteArrayList<TabSession>();
     private final List<Integer> mTabHistory = new CopyOnWriteArrayList<Integer>();
+    private final Map<String, Integer> mContainerPinnedTabIds = new ConcurrentHashMap<String, Integer>();
     private int mNextTabId = 1;
     private volatile TabSession mActiveTab = null;
     private volatile int mAgentBoundTabId = -1;
@@ -1689,6 +1690,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     public static final class ContainerCapsuleClickPlan {
         public enum Action {
             ALREADY_ACTIVE,
+            SWITCH_PINNED_TAB,
             SWITCH_SAME_SITE_TAB,
             OPEN_CURRENT_PAGE_IN_CONTAINER,
             SWITCH_EXISTING_TAB,
@@ -1703,6 +1705,100 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
     }
 
+    public static TabSession resolveValidPinnedTab(
+        List<TabSession> tabs,
+        String containerId,
+        Map<String, Integer> pinnedTabIds
+    ) {
+        if (tabs == null || pinnedTabIds == null || pinnedTabIds.isEmpty()) return null;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        Integer pinnedId = pinnedTabIds.get(cid);
+        if (pinnedId == null) return null;
+        int targetId = pinnedId.intValue();
+        for (int i = 0; i < tabs.size(); i++) {
+            TabSession t = tabs.get(i);
+            if (t != null && t.id == targetId && cid.equals(t.containerId)) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    public static boolean removePinnedTabById(Map<String, Integer> pinnedTabIds, int tabId) {
+        if (pinnedTabIds == null || pinnedTabIds.isEmpty()) return false;
+        boolean removed = false;
+        java.util.Iterator<Map.Entry<String, Integer>> it = pinnedTabIds.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Integer> entry = it.next();
+            Integer val = entry.getValue();
+            if (val != null && val.intValue() == tabId) {
+                it.remove();
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
+    public static List<TabSession> filterTabsInContainer(List<TabSession> tabs, String containerId) {
+        List<TabSession> out = new ArrayList<TabSession>();
+        if (tabs == null || tabs.isEmpty()) return out;
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        for (int i = 0; i < tabs.size(); i++) {
+            TabSession t = tabs.get(i);
+            if (t != null && cid.equals(t.containerId)) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    public List<TabSession> getTabsInContainer(String containerId) {
+        return filterTabsInContainer(mTabs, containerId);
+    }
+
+    public Integer getPinnedTabIdForContainer(String containerId) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        Integer pinnedId = mContainerPinnedTabIds.get(cid);
+        if (pinnedId == null) return null;
+        TabSession valid = resolveValidPinnedTab(mTabs, cid, mContainerPinnedTabIds);
+        if (valid == null) {
+            mContainerPinnedTabIds.remove(cid);
+            return null;
+        }
+        return valid.id;
+    }
+
+    public boolean hasValidPinnedTabForContainer(String containerId) {
+        return getPinnedTabIdForContainer(containerId) != null;
+    }
+
+    public Map<String, Integer> getValidPinnedTabIdSnapshot() {
+        Map<String, Integer> out = new java.util.HashMap<String, Integer>();
+        for (String cid : new ArrayList<String>(mContainerPinnedTabIds.keySet())) {
+            Integer validId = getPinnedTabIdForContainer(cid);
+            if (validId != null) {
+                out.put(cid, validId);
+            }
+        }
+        return out;
+    }
+
+    public boolean pinTabForContainer(String containerId, int tabId) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        for (TabSession t : mTabs) {
+            if (t != null && t.id == tabId && cid.equals(t.containerId)) {
+                mContainerPinnedTabIds.put(cid, Integer.valueOf(tabId));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean unpinTabForContainer(String containerId) {
+        String cid = VeilContainerManager.normalizeContainerId(containerId);
+        return mContainerPinnedTabIds.remove(cid) != null;
+    }
+
     public static ContainerCapsuleClickPlan resolveContainerCapsuleClickPlan(
         List<TabSession> tabs,
         TabSession activeTab,
@@ -1710,7 +1806,33 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         String currentHost,
         String effectiveHomeUrl
     ) {
+        return resolveContainerCapsuleClickPlan(
+            tabs, activeTab, targetContainerId, currentHost, effectiveHomeUrl, null
+        );
+    }
+
+    public static ContainerCapsuleClickPlan resolveContainerCapsuleClickPlan(
+        List<TabSession> tabs,
+        TabSession activeTab,
+        String targetContainerId,
+        String currentHost,
+        String effectiveHomeUrl,
+        Map<String, Integer> pinnedTabIds
+    ) {
         String targetCid = VeilContainerManager.normalizeContainerId(targetContainerId);
+        TabSession pinnedTab = resolveValidPinnedTab(tabs, targetCid, pinnedTabIds);
+        if (pinnedTab != null) {
+            if (activeTab != null && activeTab.id == pinnedTab.id) {
+                return new ContainerCapsuleClickPlan(
+                    ContainerCapsuleClickPlan.Action.ALREADY_ACTIVE,
+                    pinnedTab.id
+                );
+            }
+            return new ContainerCapsuleClickPlan(
+                ContainerCapsuleClickPlan.Action.SWITCH_PINNED_TAB,
+                pinnedTab.id
+            );
+        }
         String activeCid = activeTab != null ? activeTab.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
         if (targetCid.equals(activeCid)) {
             return new ContainerCapsuleClickPlan(
@@ -2955,6 +3077,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         toRemove.webView.destroy();
         mTabs.remove(removeIndex);
         mTabHistory.remove(Integer.valueOf(tabId));
+        removePinnedTabById(mContainerPinnedTabIds, tabId);
         cleanupUnusedNonKeptContainers();
 
         if (mTabs.isEmpty()) {
@@ -3029,6 +3152,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     t.snapshot = null;
                 }
                 if (t.geckoSession != null) {
+                    if (mGeckoPromptHelper != null) {
+                        mGeckoPromptHelper.dismissPromptsForSession(t.geckoSession);
+                    }
                     if (mGeckoExtManager != null) {
                         mGeckoExtManager.setTabActive(t.geckoSession, false);
                     }
@@ -3040,6 +3166,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 t.webView.destroy();
                 mTabs.remove(i);
                 mTabHistory.remove(Integer.valueOf(t.id));
+                removePinnedTabById(mContainerPinnedTabIds, t.id);
             }
         }
         switchToTab(keepTabId);
@@ -3057,13 +3184,16 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             if (t != null) activeIds.add(t.containerId);
         }
         List<String> removedIds = mContainerManager.cleanupUnusedNonKeptContainersReturningIds(activeIds);
-        if (mGeckoRuntime != null && removedIds != null && !removedIds.isEmpty()) {
+        if (removedIds != null && !removedIds.isEmpty()) {
             for (String cid : removedIds) {
-                mGeckoRuntime.clearCookiesAsync(cid, "", new VeilGeckoRuntime.CookieOpCallback() {
-                    @Override
-                    public void onComplete(boolean ok, int count, String error) {}
-                });
-                mGeckoRuntime.clearSessionContextData(cid);
+                mContainerPinnedTabIds.remove(VeilContainerManager.normalizeContainerId(cid));
+                if (mGeckoRuntime != null) {
+                    mGeckoRuntime.clearCookiesAsync(cid, "", new VeilGeckoRuntime.CookieOpCallback() {
+                        @Override
+                        public void onComplete(boolean ok, int count, String error) {}
+                    });
+                    mGeckoRuntime.clearSessionContextData(cid);
+                }
             }
         }
     }
@@ -4977,6 +5107,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         for (TabSession t : mTabs) {
             applyIncognitoToSettings(t.webView, incognito);
             if (t.geckoSession != null && wasIncognito != incognito) {
+                if (mGeckoPromptHelper != null) {
+                    mGeckoPromptHelper.dismissPromptsForSession(t.geckoSession);
+                }
                 if (mGeckoExtManager != null) {
                     mGeckoExtManager.setTabActive(t.geckoSession, false);
                 }
@@ -5026,6 +5159,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     }
 
     private void applyDarkModeToSettings(WebView wv, boolean dark) {
+        if (wv == null) return;
         wv.setBackgroundColor(AcidTheme.bg(dark));
         WebSettings s = wv.getSettings();
         if (Build.VERSION.SDK_INT >= 29) {
@@ -6886,6 +7020,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         List<TabSession> tabsCopy = new ArrayList<TabSession>(mTabs);
         mTabs.clear();
+        mContainerPinnedTabIds.clear();
         mActiveTab = null;
         if (mGeckoPromptHelper != null) {
             mGeckoPromptHelper.dismissAllPrompts();

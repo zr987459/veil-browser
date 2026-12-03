@@ -12,6 +12,7 @@ import com.acid.browser.AcidOverlay;
 import com.acid.browser.AcidSandboxTools;
 import com.acid.browser.AcidSettings;
 import com.acid.browser.AgentOverlayView;
+import com.acid.browser.BrowserActivity;
 import com.acid.browser.BrowserController;
 import com.acid.browser.BrowserDataStore;
 import com.acid.browser.BrowserMenuSheet;
@@ -1423,8 +1424,7 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta16McpKeepAliveAndAmbientGlowContracts() throws Exception {
-    assertEquals(20018, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.17", BuildInfo.VERSION_NAME);
+    assertTrue(BuildInfo.VERSION_CODE >= 20018);
 
     // 1. VeilKeepAliveService combined state machine & notification strings
     VeilKeepAliveService.resetStateForTests();
@@ -1569,8 +1569,7 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta17DualBottomMenuAndToolboxSplitContracts() throws Exception {
-    assertEquals(20018, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.17", BuildInfo.VERSION_NAME);
+    assertTrue(BuildInfo.VERSION_CODE >= 20018);
 
     // 1. Verify 11 + 11 golden split, page counts (2 pages each), exact order & zero duplicates
     List<String> generalTitles = BrowserMenuSheet.getGeneralTileTitles();
@@ -1680,6 +1679,251 @@ public class VeilGeckoUnitTest {
     assertTrue("BrowserActivity must set accessibility descriptions",
         activitySrc.contains("mBtnToolbox.setContentDescription(")
             && activitySrc.contains("mBtnMenu.setContentDescription("));
+  }
+
+  @Test
+  public void beta18PromptSafetyPwaBallAndPinnedTabContracts() throws Exception {
+    assertEquals(20019, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.18", BuildInfo.VERSION_NAME);
+
+    // 1. VeilGeckoPromptHelper: PromptLatch prevents double confirm/dismiss on OnDismissListener
+    VeilGeckoPromptHelper.PromptLatch<String> confirmLatch = new VeilGeckoPromptHelper.PromptLatch<>();
+    final AtomicInteger confirmCalls = new AtomicInteger(0);
+    final AtomicInteger dismissCalls = new AtomicInteger(0);
+    String confirmed = confirmLatch.completeOnce(
+        () -> {
+          confirmCalls.incrementAndGet();
+          return "confirmed";
+        },
+        () -> {
+          dismissCalls.incrementAndGet();
+          return "dismissed";
+        });
+    assertEquals("confirmed", confirmed);
+    assertTrue(confirmLatch.isCompleted());
+    // Simulated AlertDialog OnDismissListener firing after button onClick
+    String afterDismiss = confirmLatch.dismissIfPending(
+        () -> {
+          dismissCalls.incrementAndGet();
+          return "dismissed";
+        });
+    assertNull(afterDismiss);
+    assertEquals(1, confirmCalls.get());
+    assertEquals("dismiss() must NOT be called after prompt already confirmed", 0, dismissCalls.get());
+
+    // Cancel followed by OnDismissListener invokes dismiss exactly once
+    VeilGeckoPromptHelper.PromptLatch<String> cancelLatch = new VeilGeckoPromptHelper.PromptLatch<>();
+    final AtomicInteger cancelDismissCalls = new AtomicInteger(0);
+    assertEquals("dismissed", cancelLatch.dismissIfPending(
+        () -> {
+          cancelDismissCalls.incrementAndGet();
+          return "dismissed";
+        }));
+    assertNull(cancelLatch.dismissIfPending(
+        () -> {
+          cancelDismissCalls.incrementAndGet();
+          return "dismissed";
+        }));
+    assertEquals(1, cancelDismissCalls.get());
+
+    // Primary failure falls back to dismiss once
+    VeilGeckoPromptHelper.PromptLatch<String> fallbackLatch = new VeilGeckoPromptHelper.PromptLatch<>();
+    final AtomicInteger fallbackDismissCalls = new AtomicInteger(0);
+    assertEquals("fallback-dismiss", fallbackLatch.completeOnce(
+        () -> {
+          throw new IllegalStateException("simulated confirm error");
+        },
+        () -> {
+          fallbackDismissCalls.incrementAndGet();
+          return "fallback-dismiss";
+        }));
+    assertEquals(1, fallbackDismissCalls.get());
+
+    // Concurrent completion race completes exactly once
+    final VeilGeckoPromptHelper.PromptLatch<String> raceLatch = new VeilGeckoPromptHelper.PromptLatch<>();
+    final AtomicInteger totalCompletions = new AtomicInteger(0);
+    final CountDownLatch startGate = new CountDownLatch(1);
+    final CountDownLatch doneGate = new CountDownLatch(2);
+    new Thread(() -> {
+      try {
+        startGate.await();
+        String r = raceLatch.completeOnce(
+            () -> {
+              totalCompletions.incrementAndGet();
+              return "t1";
+            },
+            null);
+        if (r != null) assertEquals("t1", r);
+      } catch (InterruptedException ignored) {
+      } finally {
+        doneGate.countDown();
+      }
+    }).start();
+    new Thread(() -> {
+      try {
+        startGate.await();
+        raceLatch.dismissIfPending(
+            () -> {
+              totalCompletions.incrementAndGet();
+              return "t2";
+            });
+      } catch (InterruptedException ignored) {
+      } finally {
+        doneGate.countDown();
+      }
+    }).start();
+    startGate.countDown();
+    assertTrue(doneGate.await(5, TimeUnit.SECONDS));
+    assertEquals(1, totalCompletions.get());
+
+    // Choice label null safety
+    assertEquals("", VeilGeckoPromptHelper.safeChoiceLabel(null));
+    assertEquals("选项A", VeilGeckoPromptHelper.safeChoiceLabel("选项A"));
+    String[] nullChoiceLabels = VeilGeckoPromptHelper.buildChoiceLabels(
+        Collections.singletonList(
+            (org.mozilla.geckoview.GeckoSession.PromptDelegate.ChoicePrompt.Choice) null));
+    assertEquals(1, nullChoiceLabels.length);
+    assertEquals("", nullChoiceLabels[0]);
+    assertEquals(0, VeilGeckoPromptHelper.buildChoiceLabels(Collections.emptyList()).length);
+    assertEquals(0, VeilGeckoPromptHelper.buildChoiceLabels(null).length);
+
+    File promptHelperFile =
+        resolveGeckoAppFile("src/main/java/com/ziro/veil/gecko/VeilGeckoPromptHelper.java");
+    String promptSrc = new String(Files.readAllBytes(promptHelperFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("Must guard dialog callbacks via dismissPromptIfPending",
+        promptSrc.contains("dismissPromptIfPending(entry)"));
+    assertTrue("Must run dialog construction on main thread",
+        promptSrc.contains("runOnMainThread("));
+    assertFalse("Must not eagerly evaluate entry.prompt.dismiss() in completePrompt",
+        promptSrc.contains("completePrompt(entry, entry.prompt.dismiss())"));
+
+    File menuSheetFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserMenuSheet.java");
+    String menuSheetSrc = new String(Files.readAllBytes(menuSheetFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("Menu tile click must catch Throwable", menuSheetSrc.contains("catch (Throwable t)"));
+    assertTrue("Menu tile click must record crash log", menuSheetSrc.contains("recordNonFatalCrash("));
+
+    File controllerFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
+    String controllerSrc = new String(Files.readAllBytes(controllerFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("applyDarkModeToSettings must null-guard WebView",
+        controllerSrc.contains("private void applyDarkModeToSettings(WebView wv, boolean dark) {\n        if (wv == null) return;"));
+
+    // 2. PWA floating button drag/snap/dim & smart menu positioning contracts
+    assertEquals(0.68f, BrowserActivity.PWA_DEFAULT_Y_RATIO, 0.001f);
+    assertEquals(0.88f, BrowserActivity.PWA_ALPHA_ACTIVE, 0.001f);
+    assertEquals(0.38f, BrowserActivity.PWA_ALPHA_IDLE, 0.001f);
+    assertEquals(2500L, BrowserActivity.PWA_IDLE_DIM_DELAY_MS);
+
+    assertEquals(BrowserActivity.PWA_MIN_Y_RATIO, BrowserActivity.clampPwaYRatio(0.01f), 0.001f);
+    assertEquals(BrowserActivity.PWA_MAX_Y_RATIO, BrowserActivity.clampPwaYRatio(0.99f), 0.001f);
+    assertEquals(BrowserActivity.PWA_DEFAULT_Y_RATIO, BrowserActivity.clampPwaYRatio(Float.NaN), 0.001f);
+
+    // Default right mid-lower (~68%) position
+    BrowserActivity.PwaPillPosition defaultPos = BrowserActivity.resolvePwaPillCoordinates(
+        1080, 2400, 108, 84, BrowserActivity.PWA_EDGE_RIGHT, BrowserActivity.PWA_DEFAULT_Y_RATIO, 30
+    );
+    assertEquals(BrowserActivity.PWA_EDGE_RIGHT, defaultPos.edgeSide);
+    assertEquals(1080 - 108 - 30, defaultPos.x, 0.5f);
+    assertEquals(2400 * 0.68f - 42f, defaultPos.y, 1.0f);
+
+    // Drag to left side snaps to left edge and clamps yRatio
+    BrowserActivity.PwaPillPosition leftSnap = BrowserActivity.computePwaPillSnapPosition(
+        1080, 2400, 108, 84, 220f, 100f, 30
+    );
+    assertEquals(BrowserActivity.PWA_EDGE_LEFT, leftSnap.edgeSide);
+    assertEquals(BrowserActivity.PWA_MIN_Y_RATIO, leftSnap.yRatio, 0.001f);
+    assertEquals(30f, leftSnap.x, 0.5f);
+
+    // Drag to right side lower snaps to right edge
+    BrowserActivity.PwaPillPosition rightSnap = BrowserActivity.computePwaPillSnapPosition(
+        1080, 2400, 108, 84, 800f, 2350f, 30
+    );
+    assertEquals(BrowserActivity.PWA_EDGE_RIGHT, rightSnap.edgeSide);
+    assertEquals(BrowserActivity.PWA_MAX_Y_RATIO, rightSnap.yRatio, 0.001f);
+    assertEquals(1080 - 108 - 30, rightSnap.x, 0.5f);
+
+    // Menu card opens above pill when pill is at default mid-lower right, clamped inside screen
+    BrowserActivity.PwaMenuCardPosition cardAbove = BrowserActivity.computePwaMenuCardPosition(
+        1080, 2400, defaultPos.x, defaultPos.y, 108, 84, 520, 480, BrowserActivity.PWA_EDGE_RIGHT, 30, 24
+    );
+    assertTrue("Menu card should open above lower-half pill", cardAbove.openAbove);
+    assertTrue(cardAbove.y + 480 <= defaultPos.y);
+    assertTrue(cardAbove.x >= 30f && cardAbove.x + 520 <= 1050f);
+
+    // Menu card opens below pill when pill is at upper-left
+    BrowserActivity.PwaMenuCardPosition cardBelow = BrowserActivity.computePwaMenuCardPosition(
+        1080, 2400, leftSnap.x, leftSnap.y, 108, 84, 520, 480, BrowserActivity.PWA_EDGE_LEFT, 30, 24
+    );
+    assertFalse("Menu card should open below upper-half pill", cardBelow.openAbove);
+    assertTrue(cardBelow.y >= leftSnap.y + 84);
+    assertEquals(30f, cardBelow.x, 0.5f);
+
+    // 3. Container strip pinned-tab one-click switching & close cleanup
+    BrowserController.TabSession tDefault = new BrowserController.TabSession(1, null, "default");
+    tDefault.url = "https://news.ycombinator.com";
+    BrowserController.TabSession tWork1 = new BrowserController.TabSession(2, null, "work");
+    tWork1.url = "https://mail.google.com";
+    BrowserController.TabSession tWork2 = new BrowserController.TabSession(3, null, "work");
+    tWork2.url = "https://docs.google.com";
+    List<BrowserController.TabSession> tabList = Arrays.asList(tDefault, tWork1, tWork2);
+
+    Map<String, Integer> pinnedMap = new LinkedHashMap<>();
+    pinnedMap.put("work", 2);
+
+    assertNotNull(BrowserController.resolveValidPinnedTab(tabList, "work", pinnedMap));
+    assertEquals(2, BrowserController.resolveValidPinnedTab(tabList, "work", pinnedMap).id);
+    assertNull(BrowserController.resolveValidPinnedTab(tabList, "default", pinnedMap));
+
+    // Clicking "work" from "default" switches directly to pinned tab #2
+    BrowserController.ContainerCapsuleClickPlan pinPlan = BrowserController.resolveContainerCapsuleClickPlan(
+        tabList, tDefault, "work", "news.ycombinator.com", "about:blank", pinnedMap
+    );
+    assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.SWITCH_PINNED_TAB, pinPlan.action);
+    assertEquals(2, pinPlan.targetTabId);
+
+    // Clicking "work" when already on pinned tab #2 does nothing (ALREADY_ACTIVE)
+    BrowserController.ContainerCapsuleClickPlan alreadyPinnedPlan =
+        BrowserController.resolveContainerCapsuleClickPlan(
+            tabList, tWork1, "work", "mail.google.com", "about:blank", pinnedMap
+        );
+    assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.ALREADY_ACTIVE, alreadyPinnedPlan.action);
+    assertEquals(2, alreadyPinnedPlan.targetTabId);
+
+    // Clicking "work" while on unpinned tab #3 in "work" switches directly to pinned tab #2
+    BrowserController.ContainerCapsuleClickPlan switchWithinSameContainer =
+        BrowserController.resolveContainerCapsuleClickPlan(
+            tabList, tWork2, "work", "docs.google.com", "about:blank", pinnedMap
+        );
+    assertEquals(BrowserController.ContainerCapsuleClickPlan.Action.SWITCH_PINNED_TAB,
+        switchWithinSameContainer.action);
+    assertEquals(2, switchWithinSameContainer.targetTabId);
+
+    // Closing pinned tab #2 removes the pin and falls back to smart switch logic
+    assertTrue(BrowserController.removePinnedTabById(pinnedMap, 2));
+    assertFalse(BrowserController.removePinnedTabById(pinnedMap, 2));
+    assertTrue(pinnedMap.isEmpty());
+    List<BrowserController.TabSession> remainingTabs = Arrays.asList(tDefault, tWork2);
+    BrowserController.ContainerCapsuleClickPlan fallbackPlan =
+        BrowserController.resolveContainerCapsuleClickPlan(
+            remainingTabs, tDefault, "work", "news.ycombinator.com", "about:blank", pinnedMap
+        );
+    assertEquals(
+        BrowserController.ContainerCapsuleClickPlan.Action.OPEN_CURRENT_PAGE_IN_CONTAINER,
+        fallbackPlan.action);
+
+    assertEquals(1, BrowserController.filterTabsInContainer(remainingTabs, "work").size());
+    assertEquals("工作 · P · 📌",
+        BrowserActivity.formatAccountStripCapsuleLabel("工作", true, true, true, false));
+    assertEquals("默认 · 📌 •",
+        BrowserActivity.formatAccountStripCapsuleLabel("默认", false, true, false, true));
+
+    File activityFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserActivity.java");
+    String activitySrc = new String(Files.readAllBytes(activityFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("BrowserActivity must include temporary hide floating button option",
+        activitySrc.contains("隐藏悬浮球"));
+    assertTrue("BrowserActivity must restore hidden PWA pill on Back",
+        activitySrc.contains("mPwaPillTemporarilyHidden"));
+    assertTrue("BrowserActivity must show pinned tab picker dialog on capsule long press",
+        activitySrc.contains("showContainerPinnedTabDialog("));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

@@ -224,33 +224,51 @@ public class VeilGeckoExtensionManager {
                   new WebExtension.PermissionPromptResponse(true, true, true));
             }
             GeckoResult<WebExtension.PermissionPromptResponse> result = new GeckoResult<>();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+              result.complete(new WebExtension.PermissionPromptResponse(false, false, false));
+              return result;
+            }
+            java.util.concurrent.atomic.AtomicBoolean completed =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+            Runnable denyOnce =
+                () -> {
+                  if (completed.compareAndSet(false, true)) {
+                    try {
+                      result.complete(
+                          new WebExtension.PermissionPromptResponse(false, false, false));
+                    } catch (Throwable ignored) {}
+                  }
+                };
             String name =
                 extension.metaData.name != null ? extension.metaData.name : extension.id;
             int permCount = permissions.length + origins.length;
-            new AlertDialog.Builder(activity)
-                .setTitle("安装 Firefox 扩展")
-                .setMessage(
-                    "确认将「"
-                        + name
-                        + "」("
-                        + extension.metaData.version
-                        + ") 安装到 Veil Gecko？\n申请权限数量："
-                        + permCount)
-                .setPositiveButton(
-                    "安装",
-                    (d, w) ->
-                        result.complete(
-                            new WebExtension.PermissionPromptResponse(true, true, true)))
-                .setNegativeButton(
-                    "取消",
-                    (d, w) ->
-                        result.complete(
-                            new WebExtension.PermissionPromptResponse(false, false, false)))
-                .setOnCancelListener(
-                    d ->
-                        result.complete(
-                            new WebExtension.PermissionPromptResponse(false, false, false)))
-                .show();
+            try {
+              new AlertDialog.Builder(activity)
+                  .setTitle("安装 Firefox 扩展")
+                  .setMessage(
+                      "确认将「"
+                          + name
+                          + "」("
+                          + extension.metaData.version
+                          + ") 安装到 Veil Gecko？\n申请权限数量："
+                          + permCount)
+                  .setPositiveButton(
+                      "安装",
+                      (d, w) -> {
+                        if (completed.compareAndSet(false, true)) {
+                          try {
+                            result.complete(
+                                new WebExtension.PermissionPromptResponse(true, true, true));
+                          } catch (Throwable ignored) {}
+                        }
+                      })
+                  .setNegativeButton("取消", (d, w) -> denyOnce.run())
+                  .setOnCancelListener(d -> denyOnce.run())
+                  .setOnDismissListener(d -> denyOnce.run())
+                  .show();
+            } catch (Throwable t) {
+              denyOnce.run();
+            }
             return result;
           }
 

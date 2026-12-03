@@ -30,12 +30,63 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
     void onFilesSelected(@Nullable Uri[] uris);
   }
 
+  public interface PromptResponseSupplier<T> {
+    @Nullable
+    T get() throws Throwable;
+  }
+
+  /**
+   * Thread-safe single-shot completion guard preventing duplicate prompt.confirm()/prompt.dismiss()
+   * invocations (e.g. AlertDialog OnDismissListener firing after button onClick already completed
+   * the GeckoView BasePrompt).
+   */
+  public static final class PromptLatch<T> {
+    private boolean completed = false;
+
+    public boolean isCompleted() {
+      synchronized (this) {
+        return completed;
+      }
+    }
+
+    @Nullable
+    public T completeOnce(
+        @Nullable PromptResponseSupplier<T> primaryAction,
+        @Nullable PromptResponseSupplier<T> fallbackDismiss) {
+      synchronized (this) {
+        if (completed) {
+          return null;
+        }
+        completed = true;
+      }
+      if (primaryAction != null) {
+        try {
+          T res = primaryAction.get();
+          if (res != null) {
+            return res;
+          }
+        } catch (Throwable ignored) {}
+      }
+      if (fallbackDismiss != null) {
+        try {
+          return fallbackDismiss.get();
+        } catch (Throwable ignored) {}
+      }
+      return null;
+    }
+
+    @Nullable
+    public T dismissIfPending(@Nullable PromptResponseSupplier<T> dismissAction) {
+      return completeOnce(dismissAction, null);
+    }
+  }
+
   private static final class ActivePromptEntry {
     final GeckoSession session;
     final BasePrompt prompt;
     final GeckoResult<PromptResponse> result;
+    final PromptLatch<PromptResponse> latch = new PromptLatch<>();
     AlertDialog dialog;
-    boolean completed;
 
     ActivePromptEntry(
         @NonNull GeckoSession session,
@@ -58,33 +109,80 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
     this.filePickerLauncher = filePickerLauncher;
   }
 
+  @NonNull
+  public static String safeChoiceLabel(@Nullable String label) {
+    return label != null ? label : "";
+  }
+
+  @NonNull
+  public static String[] buildChoiceLabels(
+      @Nullable List<ChoicePrompt.Choice> flatChoices) {
+    if (flatChoices == null || flatChoices.isEmpty()) {
+      return new String[0];
+    }
+    String[] labels = new String[flatChoices.size()];
+    for (int i = 0; i < flatChoices.size(); i++) {
+      ChoicePrompt.Choice c = flatChoices.get(i);
+      labels[i] = safeChoiceLabel(c != null ? c.label : null);
+    }
+    return labels;
+  }
+
   private boolean isActivityAlive() {
     return activity != null && !activity.isFinishing() && !activity.isDestroyed();
   }
 
-  private void completePrompt(
-      @NonNull ActivePromptEntry entry, @Nullable PromptResponse response) {
+  private void runOnMainThread(@NonNull Runnable action) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      action.run();
+    } else {
+      mainHandler.post(action);
+    }
+  }
+
+  private void completePromptWith(
+      @NonNull ActivePromptEntry entry,
+      @Nullable PromptResponseSupplier<PromptResponse> responseSupplier) {
     synchronized (activePrompts) {
-      if (entry.completed) return;
-      entry.completed = true;
       activePrompts.remove(entry);
     }
-    try {
-      entry.result.complete(response != null ? response : entry.prompt.dismiss());
-    } catch (Throwable ignored) {}
+    PromptResponse response =
+        entry.latch.completeOnce(responseSupplier, () -> entry.prompt.dismiss());
+    if (response != null) {
+      try {
+        entry.result.complete(response);
+      } catch (Throwable ignored) {}
+    }
+  }
+
+  private void dismissPromptIfPending(@NonNull ActivePromptEntry entry) {
+    synchronized (activePrompts) {
+      activePrompts.remove(entry);
+    }
+    PromptResponse response = entry.latch.dismissIfPending(() -> entry.prompt.dismiss());
+    if (response != null) {
+      try {
+        entry.result.complete(response);
+      } catch (Throwable ignored) {}
+    }
+  }
+
+  private void registerPendingPrompt(@NonNull ActivePromptEntry entry) {
+    synchronized (activePrompts) {
+      if (!entry.latch.isCompleted() && !activePrompts.contains(entry)) {
+        activePrompts.add(entry);
+      }
+    }
   }
 
   private void showTrackedDialog(
       @NonNull ActivePromptEntry entry, @NonNull AlertDialog.Builder builder) {
-    if (!isActivityAlive()) {
-      completePrompt(entry, entry.prompt.dismiss());
+    if (!isActivityAlive() || entry.latch.isCompleted()) {
+      dismissPromptIfPending(entry);
       return;
     }
-    synchronized (activePrompts) {
-      if (entry.completed) return;
-      activePrompts.add(entry);
-    }
-    builder.setOnCancelListener(d -> completePrompt(entry, entry.prompt.dismiss()));
+    registerPendingPrompt(entry);
+    builder.setOnCancelListener(d -> dismissPromptIfPending(entry));
     builder.setOnDismissListener(
         d -> {
           synchronized (activePrompts) {
@@ -92,15 +190,30 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
               entry.dialog = null;
             }
           }
-          completePrompt(entry, entry.prompt.dismiss());
+          dismissPromptIfPending(entry);
         });
-    AlertDialog dialog = builder.create();
-    entry.dialog = dialog;
+    AlertDialog dialog;
+    try {
+      dialog = builder.create();
+    } catch (Throwable t) {
+      dismissPromptIfPending(entry);
+      return;
+    }
+    synchronized (activePrompts) {
+      if (entry.latch.isCompleted()) {
+        return;
+      }
+      entry.dialog = dialog;
+    }
     try {
       dialog.show();
     } catch (Throwable t) {
-      entry.dialog = null;
-      completePrompt(entry, entry.prompt.dismiss());
+      synchronized (activePrompts) {
+        if (entry.dialog == dialog) {
+          entry.dialog = null;
+        }
+      }
+      dismissPromptIfPending(entry);
     }
   }
 
@@ -123,11 +236,7 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
             dismissEntryLockedFree(e);
           }
         };
-    if (Looper.myLooper() == Looper.getMainLooper()) {
-      task.run();
-    } else {
-      mainHandler.post(task);
-    }
+    runOnMainThread(task);
   }
 
   public void dismissAllPrompts() {
@@ -142,16 +251,15 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
             dismissEntryLockedFree(e);
           }
         };
-    if (Looper.myLooper() == Looper.getMainLooper()) {
-      task.run();
-    } else {
-      mainHandler.post(task);
-    }
+    runOnMainThread(task);
   }
 
   private void dismissEntryLockedFree(@NonNull ActivePromptEntry entry) {
-    AlertDialog d = entry.dialog;
-    entry.dialog = null;
+    AlertDialog d;
+    synchronized (activePrompts) {
+      d = entry.dialog;
+      entry.dialog = null;
+    }
     if (d != null) {
       try {
         d.setOnCancelListener(null);
@@ -161,10 +269,10 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
         }
       } catch (Throwable ignored) {}
     }
-    if (!entry.completed) {
-      entry.completed = true;
+    PromptResponse response = entry.latch.dismissIfPending(() -> entry.prompt.dismiss());
+    if (response != null) {
       try {
-        entry.result.complete(entry.prompt.dismiss());
+        entry.result.complete(response);
       } catch (Throwable ignored) {}
     }
   }
@@ -175,12 +283,25 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
       @NonNull GeckoSession session, @NonNull AlertPrompt prompt) {
     GeckoResult<PromptResponse> result = new GeckoResult<>();
     ActivePromptEntry entry = new ActivePromptEntry(session, prompt, result);
-    AlertDialog.Builder builder =
-        new AlertDialog.Builder(activity)
-            .setTitle(prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "提示")
-            .setMessage(prompt.message != null ? prompt.message : "")
-            .setPositiveButton("确定", (d, w) -> completePrompt(entry, prompt.dismiss()));
-    showTrackedDialog(entry, builder);
+    registerPendingPrompt(entry);
+    runOnMainThread(
+        () -> {
+          if (!isActivityAlive() || entry.latch.isCompleted()) {
+            dismissPromptIfPending(entry);
+            return;
+          }
+          try {
+            AlertDialog.Builder builder =
+                new AlertDialog.Builder(activity)
+                    .setTitle(
+                        prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "提示")
+                    .setMessage(prompt.message != null ? prompt.message : "")
+                    .setPositiveButton("确定", (d, w) -> dismissPromptIfPending(entry));
+            showTrackedDialog(entry, builder);
+          } catch (Throwable t) {
+            dismissPromptIfPending(entry);
+          }
+        });
     return result;
   }
 
@@ -190,15 +311,34 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
       @NonNull GeckoSession session, @NonNull ButtonPrompt prompt) {
     GeckoResult<PromptResponse> result = new GeckoResult<>();
     ActivePromptEntry entry = new ActivePromptEntry(session, prompt, result);
-    AlertDialog.Builder builder =
-        new AlertDialog.Builder(activity)
-            .setTitle(prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "确认")
-            .setMessage(prompt.message != null ? prompt.message : "")
-            .setPositiveButton(
-                "确定", (d, w) -> completePrompt(entry, prompt.confirm(ButtonPrompt.Type.POSITIVE)))
-            .setNegativeButton(
-                "取消", (d, w) -> completePrompt(entry, prompt.confirm(ButtonPrompt.Type.NEGATIVE)));
-    showTrackedDialog(entry, builder);
+    registerPendingPrompt(entry);
+    runOnMainThread(
+        () -> {
+          if (!isActivityAlive() || entry.latch.isCompleted()) {
+            dismissPromptIfPending(entry);
+            return;
+          }
+          try {
+            AlertDialog.Builder builder =
+                new AlertDialog.Builder(activity)
+                    .setTitle(
+                        prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "确认")
+                    .setMessage(prompt.message != null ? prompt.message : "")
+                    .setPositiveButton(
+                        "确定",
+                        (d, w) ->
+                            completePromptWith(
+                                entry, () -> prompt.confirm(ButtonPrompt.Type.POSITIVE)))
+                    .setNegativeButton(
+                        "取消",
+                        (d, w) ->
+                            completePromptWith(
+                                entry, () -> prompt.confirm(ButtonPrompt.Type.NEGATIVE)));
+            showTrackedDialog(entry, builder);
+          } catch (Throwable t) {
+            dismissPromptIfPending(entry);
+          }
+        });
     return result;
   }
 
@@ -208,27 +348,49 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
       @NonNull GeckoSession session, @NonNull TextPrompt prompt) {
     GeckoResult<PromptResponse> result = new GeckoResult<>();
     ActivePromptEntry entry = new ActivePromptEntry(session, prompt, result);
-    EditText input = new EditText(activity);
-    if (prompt.defaultValue != null) {
-      input.setText(prompt.defaultValue);
-    }
-    int pad = (int) (16 * activity.getResources().getDisplayMetrics().density);
-    LinearLayout box = new LinearLayout(activity);
-    box.setPadding(pad, pad / 2, pad, 0);
-    box.addView(
-        input,
-        new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    registerPendingPrompt(entry);
+    runOnMainThread(
+        () -> {
+          if (!isActivityAlive() || entry.latch.isCompleted()) {
+            dismissPromptIfPending(entry);
+            return;
+          }
+          try {
+            EditText input = new EditText(activity);
+            if (prompt.defaultValue != null) {
+              input.setText(prompt.defaultValue);
+            }
+            int pad = (int) (16 * activity.getResources().getDisplayMetrics().density);
+            LinearLayout box = new LinearLayout(activity);
+            box.setPadding(pad, pad / 2, pad, 0);
+            box.addView(
+                input,
+                new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
 
-    AlertDialog.Builder builder =
-        new AlertDialog.Builder(activity)
-            .setTitle(prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "输入")
-            .setMessage(prompt.message != null ? prompt.message : "")
-            .setView(box)
-            .setPositiveButton(
-                "确定", (d, w) -> completePrompt(entry, prompt.confirm(input.getText().toString())))
-            .setNegativeButton("取消", (d, w) -> completePrompt(entry, prompt.dismiss()));
-    showTrackedDialog(entry, builder);
+            AlertDialog.Builder builder =
+                new AlertDialog.Builder(activity)
+                    .setTitle(
+                        prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "输入")
+                    .setMessage(prompt.message != null ? prompt.message : "")
+                    .setView(box)
+                    .setPositiveButton(
+                        "确定",
+                        (d, w) ->
+                            completePromptWith(
+                                entry,
+                                () ->
+                                    prompt.confirm(
+                                        input.getText() != null
+                                            ? input.getText().toString()
+                                            : "")))
+                    .setNegativeButton("取消", (d, w) -> dismissPromptIfPending(entry));
+            showTrackedDialog(entry, builder);
+          } catch (Throwable t) {
+            dismissPromptIfPending(entry);
+          }
+        });
     return result;
   }
 
@@ -251,39 +413,75 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
       }
     }
     if (flatChoices.isEmpty()) {
-      result.complete(prompt.dismiss());
+      try {
+        result.complete(prompt.dismiss());
+      } catch (Throwable ignored) {}
       return result;
     }
     ActivePromptEntry entry = new ActivePromptEntry(session, prompt, result);
-    String[] labels = new String[flatChoices.size()];
-    boolean[] checked = new boolean[flatChoices.size()];
+    registerPendingPrompt(entry);
+    final String[] labels = buildChoiceLabels(flatChoices);
+    final boolean[] checked = new boolean[flatChoices.size()];
     for (int i = 0; i < flatChoices.size(); i++) {
-      labels[i] = flatChoices.get(i).label;
       checked[i] = flatChoices.get(i).selected;
     }
 
-    AlertDialog.Builder builder =
-        new AlertDialog.Builder(activity)
-            .setTitle(prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "选择");
+    runOnMainThread(
+        () -> {
+          if (!isActivityAlive() || entry.latch.isCompleted()) {
+            dismissPromptIfPending(entry);
+            return;
+          }
+          try {
+            AlertDialog.Builder builder =
+                new AlertDialog.Builder(activity)
+                    .setTitle(
+                        prompt.title != null && !prompt.title.isEmpty() ? prompt.title : "选择");
 
-    if (prompt.type == ChoicePrompt.Type.MULTIPLE) {
-      builder.setMultiChoiceItems(
-          labels, checked, (d, which, isChecked) -> checked[which] = isChecked);
-      builder.setPositiveButton(
-          "确定",
-          (d, w) -> {
-            List<String> selectedIds = new ArrayList<>();
-            for (int i = 0; i < flatChoices.size(); i++) {
-              if (checked[i]) selectedIds.add(flatChoices.get(i).id);
+            if (prompt.type == ChoicePrompt.Type.MULTIPLE) {
+              builder.setMultiChoiceItems(
+                  labels,
+                  checked,
+                  (d, which, isChecked) -> {
+                    if (which >= 0 && which < checked.length) {
+                      checked[which] = isChecked;
+                    }
+                  });
+              builder.setPositiveButton(
+                  "确定",
+                  (d, w) ->
+                      completePromptWith(
+                          entry,
+                          () -> {
+                            List<String> selectedIds = new ArrayList<>();
+                            for (int i = 0; i < flatChoices.size(); i++) {
+                              if (checked[i]) {
+                                String id = flatChoices.get(i).id;
+                                if (id != null) {
+                                  selectedIds.add(id);
+                                }
+                              }
+                            }
+                            return prompt.confirm(selectedIds.toArray(new String[0]));
+                          }));
+              builder.setNegativeButton("取消", (d, w) -> dismissPromptIfPending(entry));
+            } else {
+              builder.setItems(
+                  labels,
+                  (d, which) -> {
+                    if (which >= 0 && which < flatChoices.size()) {
+                      ChoicePrompt.Choice chosen = flatChoices.get(which);
+                      completePromptWith(entry, () -> prompt.confirm(chosen));
+                    } else {
+                      dismissPromptIfPending(entry);
+                    }
+                  });
             }
-            completePrompt(entry, prompt.confirm(selectedIds.toArray(new String[0])));
-          });
-      builder.setNegativeButton("取消", (d, w) -> completePrompt(entry, prompt.dismiss()));
-    } else {
-      builder.setItems(
-          labels, (d, which) -> completePrompt(entry, prompt.confirm(flatChoices.get(which))));
-    }
-    showTrackedDialog(entry, builder);
+            showTrackedDialog(entry, builder);
+          } catch (Throwable t) {
+            dismissPromptIfPending(entry);
+          }
+        });
     return result;
   }
 
@@ -293,22 +491,33 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
       @NonNull GeckoSession session, @NonNull FilePrompt prompt) {
     GeckoResult<PromptResponse> result = new GeckoResult<>();
     ActivePromptEntry entry = new ActivePromptEntry(session, prompt, result);
-    synchronized (activePrompts) {
-      activePrompts.add(entry);
+    if (!isActivityAlive()) {
+      dismissPromptIfPending(entry);
+      return result;
     }
+    registerPendingPrompt(entry);
     boolean multiple = prompt.type == FilePrompt.Type.MULTIPLE;
-    filePickerLauncher.launchFilePicker(
-        prompt.mimeTypes,
-        multiple,
-        uris -> {
-          if (uris == null || uris.length == 0) {
-            completePrompt(entry, prompt.dismiss());
-          } else if (multiple) {
-            completePrompt(entry, prompt.confirm(activity, uris));
-          } else {
-            completePrompt(entry, prompt.confirm(activity, uris[0]));
-          }
-        });
+    try {
+      filePickerLauncher.launchFilePicker(
+          prompt.mimeTypes,
+          multiple,
+          uris -> {
+            if (uris == null || uris.length == 0) {
+              dismissPromptIfPending(entry);
+            } else if (multiple) {
+              completePromptWith(entry, () -> prompt.confirm(activity, uris));
+            } else {
+              Uri first = uris[0];
+              if (first == null) {
+                dismissPromptIfPending(entry);
+              } else {
+                completePromptWith(entry, () -> prompt.confirm(activity, first));
+              }
+            }
+          });
+    } catch (Throwable t) {
+      dismissPromptIfPending(entry);
+    }
     return result;
   }
 }

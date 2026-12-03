@@ -13,6 +13,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
@@ -20,10 +22,13 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.webkit.WebChromeClient;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
@@ -158,8 +163,23 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private TextView mPwaMenuHeader;
     private TextView mPwaActionRefresh;
     private TextView mPwaActionOpenInVeil;
+    private TextView mPwaActionHide;
     private TextView mPwaActionExit;
     private boolean mPwaMenuExpanded = false;
+    private boolean mPwaPillTemporarilyHidden = false;
+    private String mPwaPillEdgeSide = PWA_EDGE_RIGHT;
+    private float mPwaPillYRatio = PWA_DEFAULT_Y_RATIO;
+    private boolean mPwaPillDragging = false;
+    private final Handler mPwaIdleHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mPwaIdleDimRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (mIsPwaStandalone && !mPwaMenuExpanded && !mPwaPillDragging && !mPwaPillTemporarilyHidden
+                && mPwaMiniPill != null) {
+                mPwaMiniPill.animate().alpha(PWA_ALPHA_IDLE).setDuration(260L).start();
+            }
+        }
+    };
     private boolean mSyncingHotReload = false;
     private boolean mUrlBarFocused = false;
     private boolean mAgentInputFocused = false;
@@ -177,6 +197,157 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private static final int REQUEST_CODE_POST_NOTIFICATIONS = 103;
     private static final String PREF_UI_FLAGS = "veil_ui_flags";
     private static final String PREF_MCP_NOTIF_PROMPTED = "mcp_notif_prompted_v1";
+    private static final String PREF_PWA_EDGE_SIDE = "pwa_pill_edge_side";
+    private static final String PREF_PWA_Y_RATIO = "pwa_pill_y_ratio";
+
+    public static final String PWA_EDGE_LEFT = "left";
+    public static final String PWA_EDGE_RIGHT = "right";
+    public static final float PWA_DEFAULT_Y_RATIO = 0.68f;
+    public static final float PWA_MIN_Y_RATIO = 0.12f;
+    public static final float PWA_MAX_Y_RATIO = 0.88f;
+    public static final float PWA_ALPHA_ACTIVE = 0.88f;
+    public static final float PWA_ALPHA_IDLE = 0.38f;
+    public static final long PWA_IDLE_DIM_DELAY_MS = 2500L;
+
+    public static final class PwaPillPosition {
+        public final String edgeSide;
+        public final float yRatio;
+        public final float x;
+        public final float y;
+
+        public PwaPillPosition(String edgeSide, float yRatio, float x, float y) {
+            this.edgeSide = edgeSide;
+            this.yRatio = yRatio;
+            this.x = x;
+            this.y = y;
+        }
+    }
+
+    public static final class PwaMenuCardPosition {
+        public final float x;
+        public final float y;
+        public final boolean openAbove;
+
+        public PwaMenuCardPosition(float x, float y, boolean openAbove) {
+            this.x = x;
+            this.y = y;
+            this.openAbove = openAbove;
+        }
+    }
+
+    public static float clampPwaYRatio(float yRatio) {
+        if (Float.isNaN(yRatio) || Float.isInfinite(yRatio)) {
+            return PWA_DEFAULT_Y_RATIO;
+        }
+        return Math.max(PWA_MIN_Y_RATIO, Math.min(PWA_MAX_Y_RATIO, yRatio));
+    }
+
+    public static String normalizePwaEdgeSide(String edgeSide) {
+        return PWA_EDGE_LEFT.equals(edgeSide) ? PWA_EDGE_LEFT : PWA_EDGE_RIGHT;
+    }
+
+    public static PwaPillPosition resolvePwaPillCoordinates(
+        int containerWidth,
+        int containerHeight,
+        int pillWidth,
+        int pillHeight,
+        String edgeSide,
+        float yRatio,
+        int edgeMarginPx
+    ) {
+        String side = normalizePwaEdgeSide(edgeSide);
+        float clampedRatio = clampPwaYRatio(yRatio);
+        int margin = Math.max(0, edgeMarginPx);
+        int maxX = Math.max(margin, containerWidth - pillWidth - margin);
+        int maxY = Math.max(margin, containerHeight - pillHeight - margin);
+        float x = PWA_EDGE_LEFT.equals(side) ? (float) margin : (float) maxX;
+        float rawY = containerHeight > 0
+            ? (containerHeight * clampedRatio) - (pillHeight / 2f)
+            : (float) margin;
+        float y = Math.max((float) margin, Math.min((float) maxY, rawY));
+        return new PwaPillPosition(side, clampedRatio, x, y);
+    }
+
+    public static PwaPillPosition computePwaPillSnapPosition(
+        int containerWidth,
+        int containerHeight,
+        int pillWidth,
+        int pillHeight,
+        float currentCenterX,
+        float currentCenterY,
+        int edgeMarginPx
+    ) {
+        String side = (containerWidth > 0 && currentCenterX < (containerWidth / 2f))
+            ? PWA_EDGE_LEFT
+            : PWA_EDGE_RIGHT;
+        float rawRatio = containerHeight > 0
+            ? (currentCenterY / (float) containerHeight)
+            : PWA_DEFAULT_Y_RATIO;
+        float clampedRatio = clampPwaYRatio(rawRatio);
+        return resolvePwaPillCoordinates(
+            containerWidth, containerHeight, pillWidth, pillHeight, side, clampedRatio, edgeMarginPx
+        );
+    }
+
+    public static PwaMenuCardPosition computePwaMenuCardPosition(
+        int containerWidth,
+        int containerHeight,
+        float pillX,
+        float pillY,
+        int pillWidth,
+        int pillHeight,
+        int cardWidth,
+        int cardHeight,
+        String edgeSide,
+        int edgeMarginPx,
+        int gapPx
+    ) {
+        String side = normalizePwaEdgeSide(edgeSide);
+        int margin = Math.max(0, edgeMarginPx);
+        int gap = Math.max(0, gapPx);
+        float pillCenterY = pillY + (pillHeight / 2f);
+        boolean openAbove = containerHeight <= 0 || pillCenterY > (containerHeight / 2f);
+
+        float rawYAbove = pillY - gap - cardHeight;
+        float rawYBelow = pillY + pillHeight + gap;
+        if (openAbove && rawYAbove < margin && (containerHeight - rawYBelow - margin) >= cardHeight) {
+            openAbove = false;
+        } else if (!openAbove && (rawYBelow + cardHeight) > (containerHeight - margin)
+            && (pillY - gap - margin) >= cardHeight) {
+            openAbove = true;
+        }
+
+        float rawX = PWA_EDGE_LEFT.equals(side)
+            ? pillX
+            : (pillX + pillWidth - cardWidth);
+        float rawY = openAbove ? rawYAbove : rawYBelow;
+
+        int maxX = Math.max(margin, containerWidth - cardWidth - margin);
+        int maxY = Math.max(margin, containerHeight - cardHeight - margin);
+        float x = Math.max((float) margin, Math.min((float) maxX, rawX));
+        float y = Math.max((float) margin, Math.min((float) maxY, rawY));
+        return new PwaMenuCardPosition(x, y, openAbove);
+    }
+
+    public static String formatAccountStripCapsuleLabel(
+        String translatedLabel,
+        boolean hasProxy,
+        boolean hasPinnedTab,
+        boolean isActive,
+        boolean hasSameSiteTab
+    ) {
+        StringBuilder sb = new StringBuilder(translatedLabel != null ? translatedLabel : "");
+        if (hasProxy) {
+            sb.append(" · P");
+        }
+        if (hasPinnedTab) {
+            sb.append(" · 📌");
+        }
+        if (!isActive && hasSameSiteTab) {
+            sb.append(" •");
+        }
+        return sb.toString();
+    }
     private BroadcastReceiver mMcpStopReceiver;
     private final Runnable mMcpStopHandler = new Runnable() {
         @Override
@@ -318,6 +489,32 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private static final AtomicBoolean sCrashRecorderInstalled = new AtomicBoolean(false);
     private static final int MAX_CRASH_LOG_BYTES = 16 * 1024;
 
+    private static void writeCrashLog(Context context, String tag, Thread thread, Throwable throwable) {
+        if (context == null || throwable == null) return;
+        try {
+            File out = new File(context.getApplicationContext().getFilesDir(), "last_crash.txt");
+            StringBuilder sb = new StringBuilder();
+            sb.append("ts=").append(System.currentTimeMillis())
+              .append(" sdk=").append(Build.VERSION.SDK_INT)
+              .append(" ver=").append(BuildInfo.VERSION_NAME);
+            if (tag != null && !tag.isEmpty()) {
+                sb.append(" tag=").append(tag);
+            }
+            sb.append(" thread=").append(thread != null ? thread.getName() : "unknown")
+              .append('\n')
+              .append(Log.getStackTraceString(throwable));
+            byte[] raw = sb.toString().getBytes(StandardCharsets.UTF_8);
+            int len = Math.min(raw.length, MAX_CRASH_LOG_BYTES);
+            try (FileOutputStream fos = new FileOutputStream(out, false)) {
+                fos.write(raw, 0, len);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void recordNonFatalCrash(Context context, String tag, Throwable throwable) {
+        writeCrashLog(context, tag, Thread.currentThread(), throwable);
+    }
+
     private static void installCrashRecorder(Context context) {
         if (context == null || !sCrashRecorderInstalled.compareAndSet(false, true)) return;
         final Context appCtx = context.getApplicationContext();
@@ -326,19 +523,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             @Override
             public void uncaughtException(Thread thread, Throwable throwable) {
                 try {
-                    File out = new File(appCtx.getFilesDir(), "last_crash.txt");
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("ts=").append(System.currentTimeMillis())
-                      .append(" sdk=").append(Build.VERSION.SDK_INT)
-                      .append(" ver=").append(BuildInfo.VERSION_NAME)
-                      .append(" thread=").append(thread != null ? thread.getName() : "unknown")
-                      .append('\n')
-                      .append(Log.getStackTraceString(throwable));
-                    byte[] raw = sb.toString().getBytes(StandardCharsets.UTF_8);
-                    int len = Math.min(raw.length, MAX_CRASH_LOG_BYTES);
-                    try (FileOutputStream fos = new FileOutputStream(out, false)) {
-                        fos.write(raw, 0, len);
-                    }
+                    writeCrashLog(appCtx, "uncaught", thread, throwable);
                 } catch (Throwable ignored) {
                 } finally {
                     if (prev != null) {
@@ -2439,24 +2624,114 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     }
 
     private void initPwaStandaloneOverlay() {
+        android.content.SharedPreferences uiPrefs = getSharedPreferences(PREF_UI_FLAGS, MODE_PRIVATE);
+        mPwaPillEdgeSide = normalizePwaEdgeSide(uiPrefs.getString(PREF_PWA_EDGE_SIDE, PWA_EDGE_RIGHT));
+        mPwaPillYRatio = clampPwaYRatio(uiPrefs.getFloat(PREF_PWA_Y_RATIO, PWA_DEFAULT_Y_RATIO));
+
         mPwaMiniPill = new FrameLayout(this);
         mPwaMiniPill.setClickable(true);
         mPwaMiniPill.setFocusable(true);
-        mPwaMiniPill.setAlpha(0.72f);
+        mPwaMiniPill.setAlpha(PWA_ALPHA_ACTIVE);
         mPwaMiniPill.setVisibility(View.GONE);
+        if (Build.VERSION.SDK_INT >= 21) {
+            mPwaMiniPill.setElevation(dp(6));
+        }
         mPwaMiniIcon = new AcidIcons.SvgIconView(this, AcidIcons.ICON_MENU, Color.WHITE, 15);
         mPwaMiniPill.addView(mPwaMiniIcon, new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
-        mPwaMiniPill.setOnClickListener(new View.OnClickListener() {
+
+        final int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        mPwaMiniPill.setOnTouchListener(new View.OnTouchListener() {
+            private float downRawX;
+            private float downRawY;
+            private float startX;
+            private float startY;
+            private boolean dragging;
+
             @Override
-            public void onClick(View v) {
-                setPwaMenuExpanded(!mPwaMenuExpanded);
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        cancelPwaPillIdleDim();
+                        v.animate().cancel();
+                        v.setAlpha(PWA_ALPHA_ACTIVE);
+                        downRawX = event.getRawX();
+                        downRawY = event.getRawY();
+                        startX = v.getX();
+                        startY = v.getY();
+                        dragging = false;
+                        mPwaPillDragging = false;
+                        return true;
+
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = event.getRawX() - downRawX;
+                        float dy = event.getRawY() - downRawY;
+                        if (!dragging && Math.hypot(dx, dy) > touchSlop) {
+                            dragging = true;
+                            mPwaPillDragging = true;
+                            if (mPwaMenuExpanded) {
+                                setPwaMenuExpanded(false);
+                            }
+                        }
+                        if (dragging) {
+                            int cw = mRootContainer != null ? mRootContainer.getWidth() : 0;
+                            int ch = mRootContainer != null ? mRootContainer.getHeight() : 0;
+                            int pw = v.getWidth() > 0 ? v.getWidth() : dp(36);
+                            int ph = v.getHeight() > 0 ? v.getHeight() : dp(28);
+                            int margin = dp(10);
+                            float minX = margin;
+                            float maxX = Math.max(margin, cw - pw - margin);
+                            float minY = Math.max(margin, ch * PWA_MIN_Y_RATIO - ph / 2f);
+                            float maxY = Math.max(minY, Math.min(ch - ph - margin, ch * PWA_MAX_Y_RATIO - ph / 2f));
+                            float nextX = Math.max(minX, Math.min(maxX, startX + dx));
+                            float nextY = Math.max(minY, Math.min(maxY, startY + dy));
+                            v.setX(nextX);
+                            v.setY(nextY);
+                        }
+                        return true;
+                    }
+
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        boolean wasDragging = dragging;
+                        dragging = false;
+                        mPwaPillDragging = false;
+                        if (!wasDragging) {
+                            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                                setPwaMenuExpanded(!mPwaMenuExpanded);
+                            }
+                            if (!mPwaMenuExpanded) {
+                                schedulePwaPillDim();
+                            }
+                            return true;
+                        }
+                        int cw = mRootContainer != null ? mRootContainer.getWidth() : 0;
+                        int ch = mRootContainer != null ? mRootContainer.getHeight() : 0;
+                        int pw = v.getWidth() > 0 ? v.getWidth() : dp(36);
+                        int ph = v.getHeight() > 0 ? v.getHeight() : dp(28);
+                        PwaPillPosition snap = computePwaPillSnapPosition(
+                            cw, ch, pw, ph, v.getX() + (pw / 2f), v.getY() + (ph / 2f), dp(10)
+                        );
+                        mPwaPillEdgeSide = snap.edgeSide;
+                        mPwaPillYRatio = snap.yRatio;
+                        savePwaPillPreferences();
+                        v.animate()
+                            .x(snap.x)
+                            .y(snap.y)
+                            .setDuration(220L)
+                            .setInterpolator(new DecelerateInterpolator())
+                            .start();
+                        schedulePwaPillDim();
+                        return true;
+                    }
+                    default:
+                        return false;
+                }
             }
         });
+
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
-            dp(34), dp(26), Gravity.TOP | Gravity.END
+            dp(36), dp(28), Gravity.TOP | Gravity.START
         );
-        pillLp.topMargin = dp(10);
-        pillLp.rightMargin = dp(10);
         mRootContainer.addView(mPwaMiniPill, pillLp);
 
         mPwaMenuCard = new LinearLayout(this);
@@ -2495,6 +2770,21 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         });
         mPwaMenuCard.addView(mPwaActionOpenInVeil);
 
+        mPwaActionHide = buildPwaActionItem("隐藏悬浮球", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setPwaMenuExpanded(false);
+                mPwaPillTemporarilyHidden = true;
+                cancelPwaPillIdleDim();
+                if (mPwaMiniPill != null) {
+                    mPwaMiniPill.animate().cancel();
+                    mPwaMiniPill.setVisibility(View.GONE);
+                }
+                AcidFeedback.info(BrowserActivity.this, "已暂时隐藏悬浮球，按返回键可重新显示");
+            }
+        });
+        mPwaMenuCard.addView(mPwaActionHide);
+
         mPwaActionExit = buildPwaActionItem("退出应用模式", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2505,12 +2795,96 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         mPwaMenuCard.addView(mPwaActionExit);
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
-            dp(168), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END
+            dp(176), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START
         );
-        cardLp.topMargin = dp(42);
-        cardLp.rightMargin = dp(10);
         mRootContainer.addView(mPwaMenuCard, cardLp);
+
+        mRootContainer.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(
+                View v, int left, int top, int right, int bottom,
+                int oldLeft, int oldTop, int oldRight, int oldBottom
+            ) {
+                if (mIsPwaStandalone && !mPwaPillDragging) {
+                    applyPwaPillPositionImmediate();
+                    if (mPwaMenuExpanded) {
+                        positionPwaMenuCard();
+                    }
+                }
+            }
+        });
+
         refreshPwaOverlayTheme();
+    }
+
+    private void savePwaPillPreferences() {
+        try {
+            getSharedPreferences(PREF_UI_FLAGS, MODE_PRIVATE)
+                .edit()
+                .putString(PREF_PWA_EDGE_SIDE, mPwaPillEdgeSide)
+                .putFloat(PREF_PWA_Y_RATIO, mPwaPillYRatio)
+                .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private void cancelPwaPillIdleDim() {
+        mPwaIdleHandler.removeCallbacks(mPwaIdleDimRunnable);
+    }
+
+    private void schedulePwaPillDim() {
+        cancelPwaPillIdleDim();
+        if (mIsPwaStandalone && !mPwaMenuExpanded && !mPwaPillDragging && !mPwaPillTemporarilyHidden) {
+            mPwaIdleHandler.postDelayed(mPwaIdleDimRunnable, PWA_IDLE_DIM_DELAY_MS);
+        }
+    }
+
+    private void applyPwaPillPositionImmediate() {
+        if (mPwaMiniPill == null || mRootContainer == null) return;
+        int cw = mRootContainer.getWidth();
+        int ch = mRootContainer.getHeight();
+        if (cw <= 0 || ch <= 0) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            cw = dm.widthPixels;
+            ch = dm.heightPixels;
+        }
+        int pw = mPwaMiniPill.getWidth() > 0 ? mPwaMiniPill.getWidth() : dp(36);
+        int ph = mPwaMiniPill.getHeight() > 0 ? mPwaMiniPill.getHeight() : dp(28);
+        PwaPillPosition pos = resolvePwaPillCoordinates(
+            cw, ch, pw, ph, mPwaPillEdgeSide, mPwaPillYRatio, dp(10)
+        );
+        mPwaMiniPill.setX(pos.x);
+        mPwaMiniPill.setY(pos.y);
+    }
+
+    private void positionPwaMenuCard() {
+        if (mPwaMenuCard == null || mPwaMiniPill == null || mRootContainer == null) return;
+        int cw = mRootContainer.getWidth();
+        int ch = mRootContainer.getHeight();
+        if (cw <= 0 || ch <= 0) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            cw = dm.widthPixels;
+            ch = dm.heightPixels;
+        }
+        int pw = mPwaMiniPill.getWidth() > 0 ? mPwaMiniPill.getWidth() : dp(36);
+        int ph = mPwaMiniPill.getHeight() > 0 ? mPwaMiniPill.getHeight() : dp(28);
+        int cardW = mPwaMenuCard.getWidth();
+        int cardH = mPwaMenuCard.getHeight();
+        if (cardW <= 0 || cardH <= 0) {
+            mPwaMenuCard.measure(
+                View.MeasureSpec.makeMeasureSpec(dp(176), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(Math.max(ch, dp(320)), View.MeasureSpec.AT_MOST)
+            );
+            cardW = mPwaMenuCard.getMeasuredWidth();
+            cardH = mPwaMenuCard.getMeasuredHeight();
+        }
+        PwaMenuCardPosition cardPos = computePwaMenuCardPosition(
+            cw, ch,
+            mPwaMiniPill.getX(), mPwaMiniPill.getY(), pw, ph,
+            cardW, cardH,
+            mPwaPillEdgeSide, dp(10), dp(8)
+        );
+        mPwaMenuCard.setX(cardPos.x);
+        mPwaMenuCard.setY(cardPos.y);
     }
 
     private TextView buildPwaActionItem(String label, View.OnClickListener onClick) {
@@ -2529,7 +2903,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         if (mPwaMiniPill != null) {
             int pillBg = mIsDarkMode ? Color.parseColor("#B3181920") : Color.parseColor("#B81E293B");
             int pillStroke = mIsDarkMode ? Color.parseColor("#44FFFFFF") : Color.parseColor("#33FFFFFF");
-            mPwaMiniPill.setBackground(AcidTheme.pillBg(this, pillBg, pillStroke, dp(13)));
+            mPwaMiniPill.setBackground(AcidTheme.pillBg(this, pillBg, pillStroke, dp(14)));
             if (mPwaMiniIcon != null) {
                 mPwaMiniIcon.setColor(Color.WHITE);
             }
@@ -2556,6 +2930,10 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 mPwaActionOpenInVeil.setText(AcidLocale.tr("在 Veil 中打开"));
                 mPwaActionOpenInVeil.setTextColor(itemColor);
             }
+            if (mPwaActionHide != null) {
+                mPwaActionHide.setText(AcidLocale.tr("隐藏悬浮球"));
+                mPwaActionHide.setTextColor(itemColor);
+            }
             if (mPwaActionExit != null) {
                 mPwaActionExit.setText(AcidLocale.tr("退出应用模式"));
                 mPwaActionExit.setTextColor(AcidTheme.COLOR_RED);
@@ -2568,8 +2946,16 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         if (mPwaMenuCard != null) {
             mPwaMenuCard.setVisibility(mPwaMenuExpanded ? View.VISIBLE : View.GONE);
             if (mPwaMenuExpanded) {
+                cancelPwaPillIdleDim();
+                if (mPwaMiniPill != null) {
+                    mPwaMiniPill.animate().cancel();
+                    mPwaMiniPill.setAlpha(PWA_ALPHA_ACTIVE);
+                }
+                positionPwaMenuCard();
                 mPwaMenuCard.bringToFront();
                 if (mPwaMiniPill != null) mPwaMiniPill.bringToFront();
+            } else {
+                schedulePwaPillDim();
             }
         }
     }
@@ -2579,11 +2965,28 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         mPwaEntryUrl = entryUrl;
         mPwaTitle = title;
         mPwaContainerId = containerId;
+        mPwaPillTemporarilyHidden = false;
         setPwaMenuExpanded(false);
 
         if (mPwaMiniPill != null) {
+            mPwaMiniPill.animate().cancel();
             mPwaMiniPill.setVisibility(enabled ? View.VISIBLE : View.GONE);
-            if (enabled) mPwaMiniPill.bringToFront();
+            if (enabled) {
+                mPwaMiniPill.setAlpha(PWA_ALPHA_ACTIVE);
+                applyPwaPillPositionImmediate();
+                mPwaMiniPill.bringToFront();
+                mPwaMiniPill.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mIsPwaStandalone && !mPwaPillDragging) {
+                            applyPwaPillPositionImmediate();
+                        }
+                    }
+                });
+                schedulePwaPillDim();
+            } else {
+                cancelPwaPillIdleDim();
+            }
         }
         refreshPwaOverlayTheme();
 
@@ -3596,10 +3999,12 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         final String activeId = active != null ? active.id : VeilContainerManager.DEFAULT_CONTAINER_ID;
         final String currentHost = mController.getCurrentRegistrableHost();
         final boolean hasSite = currentHost != null && !currentHost.isEmpty();
+        final java.util.Map<String, Integer> pinnedMap = mController.getValidPinnedTabIdSnapshot();
 
         for (final VeilContainerManager.Container c : ordered) {
             final boolean isActive = c.id.equals(activeId);
             final boolean hasSameSiteTab = hasSite && mController.hasTabInContainerForHost(c.id, currentHost);
+            final boolean hasPinnedTab = pinnedMap.containsKey(VeilContainerManager.normalizeContainerId(c.id));
             int cColor;
             try {
                 cColor = Color.parseColor(c.color);
@@ -3640,17 +4045,12 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             capsule.addView(dot, dLp);
 
             TextView tv = new TextView(this);
-            StringBuilder labelSb = new StringBuilder(AcidLocale.tr(c.label));
-            if (c.hasProxy()) {
-                labelSb.append(" · P");
-            }
-            if (!isActive && hasSameSiteTab) {
-                labelSb.append(" •");
-            }
-            tv.setText(labelSb.toString());
+            tv.setText(formatAccountStripCapsuleLabel(
+                AcidLocale.tr(c.label), c.hasProxy(), hasPinnedTab, isActive, hasSameSiteTab
+            ));
             tv.setSingleLine(true);
             tv.setEllipsize(TextUtils.TruncateAt.END);
-            tv.setMaxWidth(dp(104));
+            tv.setMaxWidth(dp(118));
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             tv.setTypeface(isActive ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             tv.setTextColor(isActive ? cColor : (hasSameSiteTab ? AcidTheme.text(dark) : AcidTheme.muted(dark)));
@@ -3667,7 +4067,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 @Override
                 public boolean onLongClick(View v) {
                     if (blockIfChromeLocked()) return true;
-                    showAccountCapsuleMenu(v, c);
+                    showContainerPinnedTabDialog(v, c);
                     return true;
                 }
             });
@@ -3840,11 +4240,17 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 mController.getActiveTab(),
                 target.id,
                 currentHost,
-                mController.getHomeUrl()
+                mController.getHomeUrl(),
+                mController.getValidPinnedTabIdSnapshot()
             );
         switch (plan.action) {
             case ALREADY_ACTIVE:
                 AcidFeedback.info(this, AcidLocale.tr("当前已处于「") + AcidLocale.tr(target.label) + AcidLocale.tr("」"));
+                break;
+            case SWITCH_PINNED_TAB:
+                mController.switchToTab(plan.targetTabId);
+                updateAccountStrip();
+                AcidFeedback.info(this, AcidLocale.tr("已切换到 ") + AcidLocale.tr(target.label));
                 break;
             case SWITCH_SAME_SITE_TAB:
             case SWITCH_EXISTING_TAB:
@@ -3866,6 +4272,251 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 AcidFeedback.info(this, AcidLocale.tr("已在「") + AcidLocale.tr(target.label) + AcidLocale.tr("」打开主页"));
                 break;
         }
+    }
+
+    private void showContainerPinnedTabDialog(final View anchor, final VeilContainerManager.Container target) {
+        if (mController == null || target == null) return;
+        final boolean dark = mIsDarkMode;
+        final int accent = AcidTheme.accent(dark);
+        int containerColor;
+        try {
+            containerColor = Color.parseColor(target.color);
+        } catch (Throwable ignored) {
+            containerColor = accent;
+        }
+
+        final List<BrowserController.TabSession> containerTabs = mController.getTabsInContainer(target.id);
+        final Integer pinnedIdObj = mController.getPinnedTabIdForContainer(target.id);
+        final int pinnedTabId = pinnedIdObj != null ? pinnedIdObj.intValue() : -1;
+        final BrowserController.TabSession activeTab = mController.getActiveTab();
+        final int activeTabId = activeTab != null ? activeTab.id : -1;
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        final android.app.Dialog[] holder = new android.app.Dialog[1];
+
+        if (containerTabs.isEmpty()) {
+            TextView emptyTv = new TextView(this);
+            emptyTv.setText(AcidLocale.tr("该容器暂无已打开标签页"));
+            emptyTv.setTextColor(AcidTheme.muted(dark));
+            emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+            emptyTv.setPadding(dp(4), dp(4), dp(4), dp(10));
+            content.addView(emptyTv);
+        } else {
+            for (final BrowserController.TabSession tab : containerTabs) {
+                final boolean isPinned = tab.id == pinnedTabId;
+                final boolean isTabActive = tab.id == activeTabId;
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(12), dp(9), dp(12), dp(9));
+                int rowFill = isPinned
+                    ? AcidTheme.softTint(containerColor, dark ? 38 : 22)
+                    : AcidTheme.subtle(dark);
+                int rowStroke = isPinned
+                    ? containerColor
+                    : (isTabActive ? AcidTheme.softTint(accent, 140) : AcidTheme.border(dark));
+                row.setBackground(AcidTheme.interactiveBg(
+                    this, rowFill, AcidTheme.rowPressed(dark), rowStroke, AcidTheme.RADIUS_CONTROL
+                ));
+                row.setClickable(true);
+                row.setFocusable(true);
+
+                LinearLayout textCol = new LinearLayout(this);
+                textCol.setOrientation(LinearLayout.VERTICAL);
+
+                TextView titleTv = new TextView(this);
+                String titleStr = !TextUtils.isEmpty(tab.title)
+                    ? tab.title
+                    : (!TextUtils.isEmpty(tab.url) ? tab.url : AcidLocale.tr("新标签页"));
+                titleTv.setText(titleStr);
+                titleTv.setTextColor(AcidTheme.text(dark));
+                titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+                titleTv.setTypeface(isPinned || isTabActive ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                titleTv.setSingleLine(true);
+                titleTv.setEllipsize(TextUtils.TruncateAt.END);
+                textCol.addView(titleTv);
+
+                String rawHost = VeilCookieManager.extractRawHost(tab.url);
+                String subStr = !rawHost.isEmpty() ? rawHost : (tab.url != null ? tab.url : "");
+                if (!subStr.isEmpty()) {
+                    TextView subTv = new TextView(this);
+                    subTv.setText(subStr);
+                    subTv.setTextColor(AcidTheme.muted(dark));
+                    subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_CAPTION);
+                    subTv.setSingleLine(true);
+                    subTv.setEllipsize(TextUtils.TruncateAt.END);
+                    LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    sLp.topMargin = dp(2);
+                    textCol.addView(subTv, sLp);
+                }
+
+                row.addView(textCol, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ));
+
+                if (isPinned) {
+                    TextView pinBadge = AcidWidgets.statusTag(
+                        this, dark, AcidLocale.tr("📌 已指定"), containerColor
+                    );
+                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    bLp.leftMargin = dp(8);
+                    row.addView(pinBadge, bLp);
+                } else if (isTabActive) {
+                    TextView activeBadge = AcidWidgets.statusTag(
+                        this, dark, AcidLocale.tr("当前"), accent
+                    );
+                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    bLp.leftMargin = dp(8);
+                    row.addView(activeBadge, bLp);
+                }
+
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (holder[0] != null) holder[0].dismiss();
+                        mController.pinTabForContainer(target.id, tab.id);
+                        mController.switchToTab(tab.id);
+                        updateAccountStrip();
+                        AcidFeedback.ok(
+                            BrowserActivity.this,
+                            AcidLocale.tr("已指定并切换到 ") + AcidLocale.tr(target.label)
+                        );
+                    }
+                });
+
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                rLp.bottomMargin = dp(6);
+                content.addView(row, rLp);
+            }
+        }
+
+        final String targetCid = VeilContainerManager.normalizeContainerId(target.id);
+        final boolean canPinCurrent = activeTab != null
+            && targetCid.equals(activeTab.containerId)
+            && activeTab.id != pinnedTabId;
+
+        if (canPinCurrent) {
+            content.addView(buildContainerQuickOptionRow(
+                dark,
+                AcidLocale.tr("📌 指定当前标签页"),
+                containerColor,
+                true,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (holder[0] != null) holder[0].dismiss();
+                        mController.pinTabForContainer(target.id, activeTab.id);
+                        updateAccountStrip();
+                        AcidFeedback.ok(BrowserActivity.this, AcidLocale.tr("已指定当前标签页"));
+                    }
+                }
+            ));
+        }
+
+        if (pinnedIdObj != null) {
+            content.addView(buildContainerQuickOptionRow(
+                dark,
+                AcidLocale.tr("取消指定标签页"),
+                AcidTheme.muted(dark),
+                false,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (holder[0] != null) holder[0].dismiss();
+                        mController.unpinTabForContainer(target.id);
+                        updateAccountStrip();
+                        AcidFeedback.info(BrowserActivity.this, AcidLocale.tr("已取消指定标签页"));
+                    }
+                }
+            ));
+        }
+
+        content.addView(buildContainerQuickOptionRow(
+            dark,
+            AcidLocale.tr("＋ 在此容器新建标签页"),
+            accent,
+            false,
+            new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (holder[0] != null) holder[0].dismiss();
+                    mController.openNewTabInContainer(mController.getHomeUrl(), target.id, true);
+                    updateAccountStrip();
+                }
+            }
+        ));
+
+        content.addView(buildContainerQuickOptionRow(
+            dark,
+            AcidLocale.tr("容器管理与 Cookie / 代理设置…"),
+            AcidTheme.text(dark),
+            false,
+            new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (holder[0] != null) holder[0].dismiss();
+                    showAccountCapsuleMenu(anchor, target);
+                }
+            }
+        ));
+
+        holder[0] = new AcidDialog(this, dark)
+            .setRawTitle(AcidLocale.tr(target.label) + (target.hasProxy() ? " · " + target.maskedProxyDisplay() : ""))
+            .setCustomView(content)
+            .setNegativeButton("关闭", null)
+            .show();
+    }
+
+    private LinearLayout buildContainerQuickOptionRow(
+        boolean dark,
+        String label,
+        int textColor,
+        boolean highlighted,
+        View.OnClickListener onClick
+    ) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        int fill = highlighted ? AcidTheme.softTint(textColor, dark ? 30 : 18) : AcidTheme.subtle(dark);
+        int stroke = highlighted ? textColor : AcidTheme.border(dark);
+        row.setBackground(AcidTheme.interactiveBg(
+            this, fill, AcidTheme.rowPressed(dark), stroke, AcidTheme.RADIUS_CONTROL
+        ));
+        row.setClickable(true);
+        row.setFocusable(true);
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(textColor);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BODY);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(tv, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        row.setOnClickListener(onClick);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.topMargin = dp(4);
+        return assignLayoutParams(row, lp);
+    }
+
+    private static <T extends View> T assignLayoutParams(T view, ViewGroup.LayoutParams lp) {
+        view.setLayoutParams(lp);
+        return view;
     }
 
     private void showAccountCapsuleMenu(View anchor, final VeilContainerManager.Container target) {
@@ -4468,6 +5119,19 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             setPwaMenuExpanded(false);
             return;
         }
+        if (mIsPwaStandalone && mPwaPillTemporarilyHidden) {
+            mPwaPillTemporarilyHidden = false;
+            if (mPwaMiniPill != null) {
+                mPwaMiniPill.animate().cancel();
+                mPwaMiniPill.setVisibility(View.VISIBLE);
+                mPwaMiniPill.setAlpha(PWA_ALPHA_ACTIVE);
+                applyPwaPillPositionImmediate();
+                mPwaMiniPill.bringToFront();
+            }
+            schedulePwaPillDim();
+            AcidFeedback.info(this, "已重新显示悬浮球");
+            return;
+        }
         if (mIsPwaStandalone) {
             if (mController != null) {
                 BrowserController.BackNavigationResult result = mController.handleActiveTabBackNavigation();
@@ -4575,6 +5239,8 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
     @Override
     protected void onDestroy() {
+        cancelPwaPillIdleDim();
+        mPwaIdleHandler.removeCallbacksAndMessages(null);
         dismissActiveSitePermissionDialogSilently();
         mPendingRuntimePermissionCallback = null;
         mPendingRuntimePermissions = null;
