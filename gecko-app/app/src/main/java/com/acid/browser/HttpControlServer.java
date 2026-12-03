@@ -164,6 +164,17 @@ public class HttpControlServer {
         mPort = port;
     }
 
+    private void syncKeepAliveNotification(boolean running, int port, String host) {
+        try {
+            android.content.Context ctx = mController != null ? mController.getContext() : null;
+            if (ctx != null) {
+                VeilKeepAliveService.syncMcpState(ctx, running, port, host);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to sync MCP keep-alive service state", t);
+        }
+    }
+
     private void emitLog(String msg) {
         if (mController != null) {
             mController.emitLog(msg);
@@ -369,6 +380,7 @@ public class HttpControlServer {
                     ss.bind(new InetSocketAddress(bindAddr, mPort), 32);
                     mServerSocket = ss;
                     sActiveMcpPort = ss.getLocalPort();
+                    syncKeepAliveNotification(true, sActiveMcpPort, lanEnabled ? "0.0.0.0" : "127.0.0.1");
                     emitLog("[MCP] Acid MCP Server listening on " + (lanEnabled ? "0.0.0.0" : "127.0.0.1") + ":" + mPort
                         + (lanEnabled ? " (LAN enabled)" : " (Localhost only)"));
                     if (cbFired.compareAndSet(false, true) && callback != null) {
@@ -400,6 +412,7 @@ public class HttpControlServer {
                         mRunning = false;
                         mLanBound = false;
                         sActiveMcpPort = -1;
+                        syncKeepAliveNotification(false, mPort, null);
                         if (cbFired.compareAndSet(false, true) && callback != null) {
                             notifyStartCallback(callback, false, "MCP server stopped before binding");
                         }
@@ -431,6 +444,7 @@ public class HttpControlServer {
         mRunning = false;
         mLanBound = false;
         sActiveMcpPort = -1;
+        syncKeepAliveNotification(false, mPort, null);
         try {
             if (mServerSocket != null) {
                 mServerSocket.close();

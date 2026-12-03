@@ -812,6 +812,15 @@ public final class AcidLocale {
                     .replace("局域网模式", "LAN mode")
                     .replace("本机模式", "Localhost mode");
         }
+        if (s.startsWith("本地端口 ") && s.endsWith(" · 后台多容器保活中")) {
+            return s.replace("本地端口 ", "Local port ")
+                    .replace(" · 后台多容器保活中", " · Multi-container keep-alive");
+        }
+        if (s.startsWith("MCP :") && s.endsWith(" 条保活规则活跃")) {
+            return s.replace("MCP :", "MCP :")
+                    .replace(" 运行中 · ", " running · ")
+                    .replace(" 条保活规则活跃", " keep-alive rules active");
+        }
         if (s.startsWith("已复制") && s.endsWith("到剪贴板")) {
             return "Copied to clipboard";
         }
@@ -1277,6 +1286,12 @@ public final class AcidLocale {
         EN_MAP.put("已允许局域网连接，建议开启上方令牌认证以保安全", "LAN access enabled. Keeping token auth enabled is recommended.");
         EN_MAP.put("已允许局域网连接", "LAN access enabled");
         EN_MAP.put("已限制仅本机回环访问", "Restricted to localhost (127.0.0.1) only");
+        EN_MAP.put("Veil MCP 服务运行中", "Veil MCP Service Running");
+        EN_MAP.put("Veil 后台保活运行中", "Veil Background Keep-Alive Running");
+        EN_MAP.put("停止 MCP", "Stop MCP");
+        EN_MAP.put("后台保活与 MCP 服务", "Background Keep-Alive & MCP Service");
+        EN_MAP.put("用于 MCP 本地网关及锁屏/后台多容器保活心跳", "Keeps local MCP gateway and multi-container heartbeats alive in background");
+        EN_MAP.put("未授予通知权限，保活通知将不显示（MCP 服务仍正常运行）", "Notification permission denied; keep-alive notification hidden (MCP still running)");
 
         // About & Begging Sheet
         EN_MAP.put("乞讨", "Donate");

@@ -1506,8 +1506,9 @@ public class WebAutomationDriver {
                                 return;
                             }
                             AgentOverlayView overlay = mHost.getOverlayView();
-                            if (overlay != null && isEffectiveTargetTabActive()) {
-                                overlay.showClickPulse(vx, vy, "[" + targetRef + "] " + label);
+                            boolean pulseForeground = isForeground && (mHost == null || mHost.getActiveTab() == activeTab);
+                            if (overlay != null && pulseForeground) {
+                                overlay.showClickPulse(vx, vy, "[" + targetRef + "] " + label, true);
                             }
                             dispatchHardwareMotionTap(gv, vx, vy);
                             dispatchedRef[0] = true;
@@ -1526,8 +1527,9 @@ public class WebAutomationDriver {
                             }
 
                             AgentOverlayView overlay = mHost.getOverlayView();
-                            if (overlay != null && isEffectiveTargetTabActive()) {
-                                overlay.showClickPulse(vx, vy, "[" + targetRef + "] " + label);
+                            boolean pulseForeground = isForeground && (mHost == null || mHost.getActiveTab() == activeTab);
+                            if (overlay != null && pulseForeground) {
+                                overlay.showClickPulse(vx, vy, "[" + targetRef + "] " + label, true);
                             }
                             dispatchHardwareMotionTap(wv, vx, vy);
                             dispatchedRef[0] = true;
@@ -1883,8 +1885,9 @@ public class WebAutomationDriver {
                 }
                 if (isForeground && geckoView != null) {
                     AgentOverlayView overlay = mHost.getOverlayView();
-                    if (overlay != null) {
-                        overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")");
+                    boolean pulseForeground = (mHost == null || mHost.getActiveTab() == targetTab);
+                    if (overlay != null && pulseForeground) {
+                        overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")", true);
                     }
                     dispatchHardwareMotionTap(geckoView, viewX, viewY);
                     geckoTappedRef[0] = true;
@@ -1897,8 +1900,9 @@ public class WebAutomationDriver {
                 }
                 if (isForeground) {
                     AgentOverlayView overlay = mHost.getOverlayView();
-                    if (overlay != null) {
-                        overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")");
+                    boolean pulseForeground = (mHost == null || mHost.getActiveTab() == targetTab);
+                    if (overlay != null && pulseForeground) {
+                        overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")", true);
                     }
                     dispatchHardwareMotionTap(targetTab.webView, viewX, viewY);
                 }
@@ -1919,8 +1923,9 @@ public class WebAutomationDriver {
                             }
                             if (isForeground && geckoView != null) {
                                 AgentOverlayView overlay = mHost.getOverlayView();
-                                if (overlay != null) {
-                                    overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")");
+                                boolean pulseForeground = (mHost == null || mHost.getActiveTab() == targetTab);
+                                if (overlay != null && pulseForeground) {
+                                    overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")", true);
                                 }
                                 dispatchHardwareMotionTap(geckoView, viewX, viewY);
                                 geckoTappedRef[0] = true;
@@ -1933,8 +1938,9 @@ public class WebAutomationDriver {
                             }
                             if (isForeground) {
                                 AgentOverlayView overlay = mHost.getOverlayView();
-                                if (overlay != null) {
-                                    overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")");
+                                boolean pulseForeground = (mHost == null || mHost.getActiveTab() == targetTab);
+                                if (overlay != null && pulseForeground) {
+                                    overlay.showClickPulse(viewX, viewY, "(" + Math.round(viewX) + "," + Math.round(viewY) + ")", true);
                                 }
                                 dispatchHardwareMotionTap(targetTab.webView, viewX, viewY);
                             }
@@ -2111,6 +2117,7 @@ public class WebAutomationDriver {
             return err;
         }
         final AtomicReference<View> targetViewRef = new AtomicReference<View>(null);
+        final int[] targetTabIdRef = new int[] { -1 };
         final CountDownLatch findLatch = new CountDownLatch(1);
         mMainHandler.post(new Runnable() {
             @Override
@@ -2118,6 +2125,7 @@ public class WebAutomationDriver {
                 try {
                     BrowserController.TabSession t = tabOverride != null ? tabOverride : mHost.getTargetTab();
                     if (t != null) {
+                        targetTabIdRef[0] = t.id;
                         targetViewRef.set(t.usingGecko ? mHost.getGeckoTouchView(t) : t.webView);
                     }
                 } finally {
@@ -2149,8 +2157,10 @@ public class WebAutomationDriver {
             public void run() {
                 try {
                     AgentOverlayView overlay = mHost.getOverlayView();
-                    if (overlay != null) {
-                        overlay.showClickPulse(fromViewX, fromViewY, "DRAG");
+                    BrowserController.TabSession activeNow = mHost != null ? mHost.getActiveTab() : null;
+                    boolean pulseForeground = isForeground && (activeNow != null && activeNow.id == targetTabIdRef[0]);
+                    if (overlay != null && pulseForeground) {
+                        overlay.showClickPulse(fromViewX, fromViewY, "DRAG", true);
                     }
                     MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, fromViewX, fromViewY, 0);
                     view.dispatchTouchEvent(down);

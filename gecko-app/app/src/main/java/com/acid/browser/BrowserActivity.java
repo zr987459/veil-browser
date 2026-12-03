@@ -171,6 +171,18 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private String mDetectedStoreExtId = null;
     private String mDismissedStoreExtId = null;
     private static final int REQUEST_CODE_SITE_PERMISSIONS = 102;
+    private static final int REQUEST_CODE_POST_NOTIFICATIONS = 103;
+    private static final String PREF_UI_FLAGS = "veil_ui_flags";
+    private static final String PREF_MCP_NOTIF_PROMPTED = "mcp_notif_prompted_v1";
+    private BroadcastReceiver mMcpStopReceiver;
+    private final Runnable mMcpStopHandler = new Runnable() {
+        @Override
+        public void run() {
+            if (!isFinishing() && !isDestroyed()) {
+                stopMcpServerInternal();
+            }
+        }
+    };
     private BrowserController.RuntimePermissionCallback mPendingRuntimePermissionCallback = null;
     private String[] mPendingRuntimePermissions = null;
     private android.app.Dialog mActiveSitePermissionDialog = null;
@@ -274,10 +286,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
 
         if (mLockBorderOverlay != null) {
-            mLockBorderOverlay.setLockBorderVisible(locked && !overviewOpen);
-            if (locked && !overviewOpen) {
-                mLockBorderOverlay.invalidateOutlineGeometry();
-            }
+            mLockBorderOverlay.setLockBorderVisible(false);
         }
 
         AgentLockChromeOverlay.applyUrlBarLockStyle(
@@ -419,7 +428,28 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         );
         mController.setWindowPixelCopyCapturer(mWindowPixelCopyCapturer);
 
+        VeilKeepAliveService.setMcpStopHandler(mMcpStopHandler);
+        mMcpStopReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (VeilKeepAliveService.ACTION_BROADCAST_STOP_MCP.equals(intent != null ? intent.getAction() : null)) {
+                    stopMcpServerInternal();
+                }
+            }
+        };
+        IntentFilter mcpStopFilter = new IntentFilter(VeilKeepAliveService.ACTION_BROADCAST_STOP_MCP);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(mMcpStopReceiver, mcpStopFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(mMcpStopReceiver, mcpStopFilter);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to register MCP stop receiver", t);
+        }
+
         if (mDataStore.isMcpServerEnabled()) {
+            maybeRequestPostNotificationsForMcp();
             mHttpServer.start();
         }
 
@@ -1746,7 +1776,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         mCenterFrame = new WindowPixelCopyCapturer.MaskingFrameLayout(this);
         mWebViewContainer = new FrameLayout(this);
         mOverlayView = new AgentOverlayView(this);
-        mOverlayView.setDelegateAgentBorderToChromeOverlay(true);
+        mOverlayView.setDelegateAgentBorderToChromeOverlay(false);
         mCenterFrame.addView(mWebViewContainer, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
@@ -2611,8 +2641,30 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         }
     }
 
+    private void maybeRequestPostNotificationsForMcp() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        try {
+            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            android.content.SharedPreferences prefs = getSharedPreferences(PREF_UI_FLAGS, MODE_PRIVATE);
+            if (prefs.getBoolean(PREF_MCP_NOTIF_PROMPTED, false)) {
+                return;
+            }
+            prefs.edit().putBoolean(PREF_MCP_NOTIF_PROMPTED, true).apply();
+            requestPermissions(
+                new String[]{ android.Manifest.permission.POST_NOTIFICATIONS },
+                REQUEST_CODE_POST_NOTIFICATIONS
+            );
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed requesting POST_NOTIFICATIONS permission", t);
+        }
+    }
+
     private void startMcpServerInternal() {
         if (mHttpServer == null) return;
+        maybeRequestPostNotificationsForMcp();
         final boolean lan = mDataStore.isMcpLanEnabled();
         mHttpServer.start(new HttpControlServer.StartCallback() {
             @Override
@@ -3370,6 +3422,21 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 AcidFeedback.warn(this, "系统权限未授予，已拒绝本次网站请求");
             }
             cb.onResult(granted);
+        } else if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                if (mHttpServer != null && mHttpServer.isRunning()) {
+                    VeilKeepAliveService.syncMcpState(
+                        this,
+                        true,
+                        mHttpServer.getPort(),
+                        mHttpServer.isLanBound() ? "0.0.0.0" : "127.0.0.1"
+                    );
+                }
+            } else {
+                AcidFeedback.info(this, "未授予通知权限，保活通知将不显示（MCP 服务仍正常运行）");
+            }
         }
     }
 
@@ -4453,6 +4520,15 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
             }
             mDataStore.clearBrowsingData(mController, true, true, false, true, false);
             mDataStore.clearTabSession();
+        }
+        VeilKeepAliveService.setMcpStopHandler(null);
+        if (mMcpStopReceiver != null) {
+            try {
+                unregisterReceiver(mMcpStopReceiver);
+            } catch (Exception e) {
+                Log.w(TAG, "MCP stop receiver was not registered at teardown", e);
+            }
+            mMcpStopReceiver = null;
         }
         if (mDownloadReceiver != null) {
             try {

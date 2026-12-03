@@ -613,13 +613,59 @@ public class AcidSandboxTools {
                 driver.setTargetTabOverride(explicitTab);
             }
         }
+        final int trackedTabId = resolveExternalAiTrackedTabId(action, args, explicitTab, mController);
+        final boolean trackExternalAi = (source == ToolSource.MCP && mController != null);
+        if (trackExternalAi) {
+            mController.onExternalAiActionStart(trackedTabId, action);
+        }
         try {
             return executeBrowserToolInternal(action, args, source, driver, explicitTab);
         } finally {
+            if (trackExternalAi) {
+                mController.onExternalAiActionEnd(trackedTabId);
+            }
             if (driver != null) {
                 driver.clearTargetTabOverride();
             }
         }
+    }
+
+    private static int resolveExternalAiTrackedTabId(
+        String action,
+        JSONObject args,
+        BrowserController.TabSession explicitTab,
+        BrowserController controller
+    ) {
+        if (explicitTab != null) {
+            return explicitTab.id;
+        }
+        if (controller == null) {
+            return -1;
+        }
+        if ("tabs".equals(action)) {
+            int reqTabId = args != null ? args.optInt("tab_id", -1) : -1;
+            if (reqTabId > 0) {
+                return reqTabId;
+            }
+            String sub = args != null ? args.optString("tab_action", "list").toLowerCase(Locale.ROOT).trim() : "list";
+            if ((args != null && args.optBoolean("background", false)) || "list".equals(sub)) {
+                return -2;
+            }
+            BrowserController.TabSession active = controller.getActiveTab();
+            return active != null ? active.id : -1;
+        }
+        if ("containers".equals(action) || "container_create".equals(action) || "container_update".equals(action)) {
+            return -2;
+        }
+        if ("cookies".equals(action) && args != null && args.has("container_id")) {
+            String cid = args.optString("container_id", "").trim();
+            BrowserController.TabSession active = controller.getActiveTab();
+            if (!cid.isEmpty() && active != null && !cid.equals(active.containerId)) {
+                return -2;
+            }
+        }
+        BrowserController.TabSession target = controller.getTargetTab();
+        return target != null ? target.id : -1;
     }
 
     private ToolExecResult executeBrowserToolInternal(

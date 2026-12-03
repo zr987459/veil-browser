@@ -19,6 +19,7 @@ import com.acid.browser.UserscriptManager;
 import com.acid.browser.VeilContainerManager;
 import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilKeepAliveManager;
+import com.acid.browser.VeilKeepAliveService;
 import com.acid.browser.VeilMihomoEngine;
 import com.acid.browser.VeilNodeProbeManager;
 import com.acid.browser.VeilPinchZoom;
@@ -40,6 +41,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -527,8 +529,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void proxyNodePickerReturnsToParentContainerSheetAndGeckoPortDisplay() throws Exception {
-    assertEquals(20016, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.15", BuildInfo.VERSION_NAME);
+    assertEquals(20017, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.16", BuildInfo.VERSION_NAME);
 
     // 1. Verify OverlayStackManager modal lifecycle ordering with pure AcidOverlay mocks
     OverlayStackManager stack = new OverlayStackManager();
@@ -942,8 +944,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void geckoAutomationBridgeAndMcpSchemaContract() throws Exception {
-    assertEquals(20016, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.15", BuildInfo.VERSION_NAME);
+    assertEquals(20017, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.16", BuildInfo.VERSION_NAME);
 
     // 1. MCP tools/list excludes bash while internal OpenAI schema keeps bash
     JSONArray openAiTools = AcidSandboxTools.buildToolsSchema();
@@ -1332,8 +1334,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta15AutoplayBackgroundParallelSpeedAndAccuracyContracts() throws Exception {
-    assertEquals(20016, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.15", BuildInfo.VERSION_NAME);
+    assertEquals(20017, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.16", BuildInfo.VERSION_NAME);
 
     // A. Autoplay permissions must be checked BEFORE MODE_AGENT deny gate
     File ctrlFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
@@ -1413,6 +1415,152 @@ public class VeilGeckoUnitTest {
     assertTrue(bridgeSrc.contains("el-select"));
     assertTrue(bridgeSrc.contains("van-field"));
     assertTrue(bridgeSrc.contains("ui-checkbox"));
+  }
+
+  @Test
+  public void beta16McpKeepAliveAndAmbientGlowContracts() throws Exception {
+    assertEquals(20017, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.16", BuildInfo.VERSION_NAME);
+
+    // 1. VeilKeepAliveService combined state machine & notification strings
+    VeilKeepAliveService.resetStateForTests();
+    try {
+      assertFalse(VeilKeepAliveService.shouldServiceRun(false, false));
+      assertTrue(VeilKeepAliveService.shouldServiceRun(true, false));
+      assertTrue(VeilKeepAliveService.shouldServiceRun(false, true));
+      assertTrue(VeilKeepAliveService.shouldServiceRun(true, true));
+
+      assertEquals("Veil MCP 服务运行中", VeilKeepAliveService.buildNotificationTitle(false, true));
+      assertEquals(
+          "本地端口 3090 · 后台多容器保活中",
+          VeilKeepAliveService.buildNotificationText(false, 0, true, 3090));
+
+      assertEquals("Veil 后台保活运行中", VeilKeepAliveService.buildNotificationTitle(true, true));
+      assertEquals(
+          "MCP :3090 运行中 · 4 条保活规则活跃",
+          VeilKeepAliveService.buildNotificationText(true, 4, true, 3090));
+
+      assertEquals("Veil 登录态保活运行中", VeilKeepAliveService.buildNotificationTitle(true, false));
+      assertEquals(
+          "正在守护 2 条站点心跳规则",
+          VeilKeepAliveService.buildNotificationText(true, 2, false, 3090));
+      assertEquals(
+          "低功耗后台保活已就绪，点击返回浏览器",
+          VeilKeepAliveService.buildNotificationText(true, 0, false, 3090));
+
+      // Combined state transitions do not stomp on each other
+      VeilKeepAliveService.syncMcpState(null, true, 3090);
+      assertTrue(VeilKeepAliveService.isMcpKeepAliveActive());
+      assertFalse(VeilKeepAliveService.isRuleKeepAliveActive());
+
+      VeilKeepAliveService.syncServiceState(null, true, 2);
+      assertTrue(VeilKeepAliveService.isMcpKeepAliveActive());
+      assertTrue(VeilKeepAliveService.isRuleKeepAliveActive());
+
+      VeilKeepAliveService.syncMcpState(null, false, 3090);
+      assertFalse(VeilKeepAliveService.isMcpKeepAliveActive());
+      assertTrue(VeilKeepAliveService.isRuleKeepAliveActive());
+
+      VeilKeepAliveService.syncServiceState(null, false, 0);
+      assertFalse(VeilKeepAliveService.isMcpKeepAliveActive());
+      assertFalse(VeilKeepAliveService.isRuleKeepAliveActive());
+    } finally {
+      VeilKeepAliveService.resetStateForTests();
+    }
+
+    // 2. AgentOverlayView ambient edge glow state machine & zero-obstruction logic
+    assertEquals(
+        AgentOverlayView.GLOW_NONE,
+        AgentOverlayView.resolveDesiredGlowMode(
+            AgentOverlayView.MODE_HUMAN, false, false, false, false));
+    assertEquals(
+        AgentOverlayView.GLOW_AI_FOREGROUND,
+        AgentOverlayView.resolveDesiredGlowMode(
+            AgentOverlayView.MODE_HUMAN, false, false, true, true));
+    assertEquals(
+        AgentOverlayView.GLOW_AI_BACKGROUND,
+        AgentOverlayView.resolveDesiredGlowMode(
+            AgentOverlayView.MODE_HUMAN, false, false, true, false));
+    assertEquals(
+        AgentOverlayView.GLOW_AI_FOREGROUND,
+        AgentOverlayView.resolveDesiredGlowMode(
+            AgentOverlayView.MODE_AGENT, false, true, false, false));
+    assertEquals(
+        AgentOverlayView.GLOW_TAKEOVER,
+        AgentOverlayView.resolveDesiredGlowMode(
+            AgentOverlayView.MODE_TAKEOVER_REQUESTED, false, true, false, false));
+    assertEquals(
+        AgentOverlayView.GLOW_NONE,
+        AgentOverlayView.resolveDesiredGlowMode(
+            AgentOverlayView.MODE_AGENT, true, true, true, true));
+
+    // Fade-in, 1800ms linger, 350ms fade-out curve
+    assertEquals(0f, AgentOverlayView.computeGlowAlpha(true, 0L, 0L, 0L, 350L, 0f), 0.01f);
+    assertEquals(0.5f, AgentOverlayView.computeGlowAlpha(true, 110L, 0L, 0L, 350L, 0f), 0.01f);
+    assertEquals(1.0f, AgentOverlayView.computeGlowAlpha(true, 220L, 0L, 0L, 350L, 0f), 0.01f);
+    assertEquals(
+        1.0f,
+        AgentOverlayView.computeGlowAlpha(false, 0L, 1799L, 1800L, 350L, 1.0f),
+        0.01f);
+    assertEquals(
+        0.5f,
+        AgentOverlayView.computeGlowAlpha(false, 0L, 1975L, 1800L, 350L, 1.0f),
+        0.01f);
+    assertEquals(
+        0.0f,
+        AgentOverlayView.computeGlowAlpha(false, 0L, 2150L, 1800L, 350L, 1.0f),
+        0.001f);
+
+    // ConditionalVisualOverlay HUD visibility check
+    assertFalse(
+        AgentOverlayView.shouldDrawHudOverlay(
+            AgentOverlayView.MODE_HUMAN, false, false, false, false, 0f, false));
+    assertTrue(
+        AgentOverlayView.shouldDrawHudOverlay(
+            AgentOverlayView.MODE_HUMAN, false, false, true, true, 0f, false));
+    assertTrue(
+        AgentOverlayView.shouldDrawHudOverlay(
+            AgentOverlayView.MODE_HUMAN, false, false, true, false, 0f, false));
+    assertTrue(
+        AgentOverlayView.shouldDrawHudOverlay(
+            AgentOverlayView.MODE_HUMAN, false, false, false, false, 0.4f, false));
+    assertFalse(
+        AgentOverlayView.shouldDrawHudOverlay(
+            AgentOverlayView.MODE_HUMAN, true, true, true, true, 1.0f, true));
+
+    // 3. Multi-container concurrent external MCP tab targeting
+    ConcurrentHashMap<Integer, AtomicInteger> tabCounts = new ConcurrentHashMap<>();
+    tabCounts.put(1, new AtomicInteger(1));
+    tabCounts.put(2, new AtomicInteger(1));
+    assertTrue(BrowserController.isForegroundExternalAiTarget(1, tabCounts));
+    assertTrue(BrowserController.isForegroundExternalAiTarget(2, tabCounts));
+    assertFalse(BrowserController.isForegroundExternalAiTarget(3, tabCounts));
+    tabCounts.remove(1);
+    assertFalse(BrowserController.isForegroundExternalAiTarget(1, tabCounts));
+    assertTrue(BrowserController.isForegroundExternalAiTarget(2, tabCounts));
+
+    // 4. Source contracts: zero dim filter / zero blocking card / touch pass-through / wiring
+    File overlayFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AgentOverlayView.java");
+    String overlaySrc = new String(Files.readAllBytes(overlayFile.toPath()), StandardCharsets.UTF_8);
+    assertFalse("AgentOverlayView must remove mDimFilterPaint", overlaySrc.contains("mDimFilterPaint"));
+    assertFalse("AgentOverlayView must remove mTipCardBgPaint", overlaySrc.contains("mTipCardBgPaint"));
+    assertTrue("AgentOverlayView must use SweepGradient aurora glow", overlaySrc.contains("SweepGradient"));
+    assertTrue("AgentOverlayView must use LinearGradient edge feathering", overlaySrc.contains("LinearGradient"));
+    assertTrue("AgentOverlayView.onTouchEvent must return false", overlaySrc.contains("return false;"));
+
+    File httpFile = resolveGeckoAppFile("src/main/java/com/acid/browser/HttpControlServer.java");
+    String httpSrc = new String(Files.readAllBytes(httpFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("HttpControlServer must sync VeilKeepAliveService", httpSrc.contains("VeilKeepAliveService.syncMcpState"));
+
+    File toolsFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AcidSandboxTools.java");
+    String toolsSrc = new String(Files.readAllBytes(toolsFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("AcidSandboxTools must notify onExternalAiActionStart", toolsSrc.contains("onExternalAiActionStart("));
+    assertTrue("AcidSandboxTools must notify onExternalAiActionEnd", toolsSrc.contains("onExternalAiActionEnd("));
+
+    File activityFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserActivity.java");
+    String activitySrc = new String(Files.readAllBytes(activityFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("BrowserActivity must request POST_NOTIFICATIONS for MCP", activitySrc.contains("POST_NOTIFICATIONS"));
+    assertTrue("BrowserActivity must listen for ACTION_BROADCAST_STOP_MCP", activitySrc.contains("ACTION_BROADCAST_STOP_MCP"));
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

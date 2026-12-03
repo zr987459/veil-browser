@@ -62,7 +62,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Core controller managing Tab sessions, WebView lifecycle, Mobile/Desktop identity,
@@ -222,6 +224,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
      */
     private volatile boolean mAgentTargetLost = false;
     private boolean mOverviewShowing = false;
+    private final AtomicInteger mExternalAiActiveCount = new AtomicInteger(0);
+    private final ConcurrentHashMap<Integer, AtomicInteger> mExternalAiTabCounts = new ConcurrentHashMap<Integer, AtomicInteger>();
 
     private boolean mIsDesktopMode = false;
     private boolean mIncognitoMode = false;
@@ -2640,6 +2644,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             // here or tab switches will hoist the lock overlay on top of the open Agent drawer.
             mOverlayView.postInvalidateOnAnimation();
         }
+        syncExternalAiGlowOnMain();
 
         if (mListener != null) {
             mListener.onTabsChanged(mTabs.size(), mActiveTab.id);
@@ -3333,6 +3338,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
     public void setOverviewShowing(boolean showing) {
         mOverviewShowing = showing;
+        syncExternalAiGlowOnMain();
         if (mOverlayView != null) {
             mOverlayView.postInvalidateOnAnimation();
         }
@@ -5829,6 +5835,82 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return mOverlayView.getControlMode();
     }
 
+    /**
+     * Pure helper determining whether any active external MCP action targets the currently visible
+     * foreground tab (so UI renders full foreground intensity vs gentle background edge glow).
+     */
+    public static boolean isForegroundExternalAiTarget(
+        int activeTabId,
+        Map<Integer, AtomicInteger> tabCounts
+    ) {
+        if (tabCounts == null || tabCounts.isEmpty()) return false;
+        if (activeTabId > 0) {
+            AtomicInteger cnt = tabCounts.get(activeTabId);
+            if (cnt != null && cnt.get() > 0) {
+                return true;
+            }
+        }
+        AtomicInteger unknownTabCnt = tabCounts.get(-1);
+        return unknownTabCnt != null && unknownTabCnt.get() > 0;
+    }
+
+    public void onExternalAiActionStart(int targetTabId, String actionName) {
+        int key = targetTabId == 0 ? -1 : targetTabId;
+        AtomicInteger tabCounter = mExternalAiTabCounts.get(key);
+        if (tabCounter == null) {
+            AtomicInteger fresh = new AtomicInteger(0);
+            AtomicInteger existing = mExternalAiTabCounts.putIfAbsent(key, fresh);
+            tabCounter = existing != null ? existing : fresh;
+        }
+        tabCounter.incrementAndGet();
+        mExternalAiActiveCount.incrementAndGet();
+        postSyncExternalAiGlow();
+    }
+
+    public void onExternalAiActionEnd(int targetTabId) {
+        int key = targetTabId == 0 ? -1 : targetTabId;
+        AtomicInteger tabCounter = mExternalAiTabCounts.get(key);
+        if (tabCounter != null) {
+            while (true) {
+                int cur = tabCounter.get();
+                if (cur <= 0) break;
+                if (tabCounter.compareAndSet(cur, cur - 1)) {
+                    if (cur - 1 <= 0) {
+                        mExternalAiTabCounts.remove(key, tabCounter);
+                    }
+                    break;
+                }
+            }
+        }
+        while (true) {
+            int curTotal = mExternalAiActiveCount.get();
+            if (curTotal <= 0) break;
+            if (mExternalAiActiveCount.compareAndSet(curTotal, curTotal - 1)) break;
+        }
+        postSyncExternalAiGlow();
+    }
+
+    private void postSyncExternalAiGlow() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            syncExternalAiGlowOnMain();
+        } else {
+            mMainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    syncExternalAiGlowOnMain();
+                }
+            });
+        }
+    }
+
+    public void syncExternalAiGlowOnMain() {
+        if (mOverlayView == null) return;
+        boolean active = mExternalAiActiveCount.get() > 0;
+        int activeTabId = mActiveTab != null ? mActiveTab.id : -1;
+        boolean onForeground = active && isForegroundExternalAiTarget(activeTabId, mExternalAiTabCounts);
+        mOverlayView.setExternalAiActivity(active, onForeground);
+    }
+
     public String getTakeoverReason() {
         return mTakeoverReason;
     }
@@ -6785,6 +6867,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     public void destroy() {
         flushTabSessionNow();
         mSuppressTabSessionPersistence = true;
+        mExternalAiActiveCount.set(0);
+        mExternalAiTabCounts.clear();
         mWindowPixelCopyCapturer = null;
         cancelPendingFileChooser("destroy");
         mUploadManager.cancelAll("destroy");
