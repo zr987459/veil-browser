@@ -1391,7 +1391,7 @@ public class WebAutomationDriver {
     private static final long ASYNC_CLICK_POLL_MAX_MS = 1400L;
     private static final long ASYNC_CLICK_POLL_INTERVAL_MS = 100L;
 
-    static boolean isButtonLinkOrCardForAsyncPoll(JSONObject prep, JSONObject hit) {
+    public static boolean isButtonLinkOrCardForAsyncPoll(JSONObject prep, JSONObject hit) {
         String tag = prep != null ? prep.optString("tag", "") : "";
         if (tag.isEmpty() && hit != null) {
             tag = hit.optString("tag", "");

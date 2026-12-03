@@ -1558,7 +1558,7 @@ public class AcidSandboxTools {
         return new ToolExecResult("Error: Unknown browser action: " + action, false, null);
     }
 
-    static String optFillTextArg(JSONObject obj) {
+    public static String optFillTextArg(JSONObject obj) {
         if (obj == null) return "";
         if (obj.has("text") && !obj.isNull("text")) {
             String t = obj.optString("text", "");
@@ -1572,7 +1572,7 @@ public class AcidSandboxTools {
         return "";
     }
 
-    static String optEvalCodeArg(JSONObject obj) {
+    public static String optEvalCodeArg(JSONObject obj) {
         if (obj == null) return "";
         if (obj.has("code") && !obj.isNull("code")) {
             String c = obj.optString("code", "");
