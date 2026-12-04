@@ -858,20 +858,38 @@ public final class VeilContainerEnv {
         try {
             out.put("isolated", isolated);
             out.put("preset", p.preset);
-            out.put("seed", p.seed);
+            long normSeed = isolated ? normalizeSeed(p.seed) : 0L;
+            long canvasSeed = 0L;
+            long audioSeed = 0L;
+            if (isolated) {
+                canvasSeed = ((normSeed * 0x45d9f3bL) ^ 0x9e3779b9L) & 0xffffffffL;
+                if (canvasSeed == 0L) canvasSeed = 1337L;
+                audioSeed = ((normSeed * 0x27d4eb2dL) ^ 0x85ebca6bL) & 0xffffffffL;
+                if (audioSeed == 0L) audioSeed = 7331L;
+            }
+            out.put("seed", normSeed);
+            out.put("canvasSeed", canvasSeed);
+            out.put("audioSeed", audioSeed);
             out.put("timezone", p.timezone != null ? p.timezone : "");
             out.put("locale", p.locale != null ? p.locale : "");
             JSONArray langs = new JSONArray();
+            String primaryLang = "";
             if (p.languages != null) {
                 for (String lang : p.languages) {
                     if (lang != null && !lang.isEmpty()) {
+                        if (primaryLang.isEmpty()) primaryLang = lang;
                         langs.put(lang);
                     }
                 }
             }
             out.put("languages", langs);
+            out.put("language", primaryLang);
             out.put("acceptLanguage", p.acceptLanguage != null ? p.acceptLanguage : "");
-            out.put("webrtc", p.webrtcMode != null ? p.webrtcMode : (isolated ? WEBRTC_SANITIZE : WEBRTC_OFF));
+            String rtc = p.webrtcMode != null && !p.webrtcMode.isEmpty()
+                ? p.webrtcMode
+                : (isolated ? WEBRTC_SANITIZE : WEBRTC_OFF);
+            out.put("webrtc", rtc);
+            out.put("webrtcMode", rtc);
             out.put("gpc", gpcEnabled);
             out.put("desktop", p.desktop);
 
@@ -881,7 +899,10 @@ public final class VeilContainerEnv {
                 JSONObject mobSpec = new JSONObject();
                 mobSpec.put("screenW", mob.screenW);
                 mobSpec.put("screenH", mob.screenH);
+                mobSpec.put("availW", mob.screenW);
+                mobSpec.put("availH", mob.screenH);
                 mobSpec.put("dpr", mob.dpr);
+                mobSpec.put("colorDepth", 24);
                 mobSpec.put("hardwareConcurrency", mob.hardwareConcurrency);
                 mobSpec.put("glVendor", mob.glVendor);
                 mobSpec.put("glRenderer", mob.glRenderer);
@@ -889,6 +910,7 @@ public final class VeilContainerEnv {
                 mobSpec.put("oscpu", "Linux aarch64");
                 mobSpec.put("appVersion", "5.0 (Android 10)");
                 mobSpec.put("maxTouchPoints", 5);
+                mobSpec.put("ua", buildEffectiveUa(ctx, p, false, null));
                 out.put("mobileSpec", mobSpec);
 
                 DeviceSpec desk;
@@ -903,7 +925,10 @@ public final class VeilContainerEnv {
                 JSONObject deskSpec = new JSONObject();
                 deskSpec.put("screenW", desk.screenW);
                 deskSpec.put("screenH", desk.screenH);
+                deskSpec.put("availW", desk.screenW);
+                deskSpec.put("availH", desk.screenH - (isMac ? 25 : 40));
                 deskSpec.put("dpr", desk.dpr);
+                deskSpec.put("colorDepth", 24);
                 deskSpec.put("hardwareConcurrency", desk.hardwareConcurrency);
                 deskSpec.put("glVendor", desk.glVendor);
                 deskSpec.put("glRenderer", desk.glRenderer);
@@ -911,6 +936,7 @@ public final class VeilContainerEnv {
                 deskSpec.put("oscpu", isMac ? "Intel Mac OS X 10.15" : "Windows NT 10.0; Win64; x64");
                 deskSpec.put("appVersion", isMac ? "5.0 (Macintosh)" : "5.0 (Windows)");
                 deskSpec.put("maxTouchPoints", 0);
+                deskSpec.put("ua", buildEffectiveUa(ctx, p, true, null));
                 out.put("desktopSpec", deskSpec);
             }
         } catch (Throwable ignored) {}

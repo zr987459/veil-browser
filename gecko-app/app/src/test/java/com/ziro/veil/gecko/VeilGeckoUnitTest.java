@@ -2844,7 +2844,8 @@ public class VeilGeckoUnitTest {
     assertEquals("161", VeilContainerEnv.resolveFirefoxMajorFromUa(null));
     assertEquals("161", VeilContainerEnv.resolveFirefoxMajorFromUa("Mozilla/5.0 Chrome/130.0"));
 
-    VeilContainerEnv.Profile usProfile = VeilContainerEnv.createPreset("us", "pixel8");
+    // Even seed (424242L) resolves desktop to WIN_FIREFOX; odd seed (424243L) resolves to MAC_FIREFOX
+    VeilContainerEnv.Profile usProfile = VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_US_EN, 424242L);
     String mobileUa = VeilContainerEnv.buildEffectiveUa(null, usProfile, false);
     assertTrue(mobileUa.contains("Android 10; Mobile; rv:161.0"));
     assertTrue(mobileUa.contains("Gecko/161.0 Firefox/161.0"));
@@ -2856,10 +2857,28 @@ public class VeilGeckoUnitTest {
     assertTrue(desktopWinUa.contains("Windows NT 10.0; Win64; x64; rv:161.0"));
     assertTrue(desktopWinUa.contains("Firefox/161.0"));
     assertFalse(desktopWinUa.contains("Chrome/"));
+    VeilContainerEnv.DeviceSpec resolvedWin = VeilContainerEnv.resolveEffectiveDevice(usProfile, true);
+    assertNotNull(resolvedWin);
+    assertEquals("win-firefox", resolvedWin.id);
+
+    VeilContainerEnv.Profile oddSeedProfile = VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_US_EN, 424243L);
+    VeilContainerEnv.DeviceSpec resolvedOddMac = VeilContainerEnv.resolveEffectiveDevice(oddSeedProfile, true);
+    assertNotNull(resolvedOddMac);
+    assertEquals("mac-firefox", resolvedOddMac.id);
 
     VeilContainerEnv.Profile macProfile = new VeilContainerEnv.Profile(
-        "us", "mac-chrome", false, "en-US,en;q=0.9", "America/New_York",
-        -300, 0, 0, true, 123L, false);
+        "c_mac",
+        VeilContainerEnv.PRESET_US_EN,
+        "America/New_York",
+        "en-US",
+        Arrays.asList("en-US", "en"),
+        "en-US,en;q=0.9",
+        "mac-chrome",
+        123L,
+        VeilContainerEnv.WEBRTC_SANITIZE,
+        true,
+        ""
+    );
     VeilContainerEnv.DeviceSpec resolvedMac = VeilContainerEnv.resolveEffectiveDevice(macProfile, true);
     assertNotNull(resolvedMac);
     assertEquals("mac-firefox", resolvedMac.id);
@@ -2883,22 +2902,63 @@ public class VeilGeckoUnitTest {
     assertEquals(mobileUa, VeilContainerEnv.buildGeckoSessionUaOverride(null, usProfile, false));
 
     VeilContainerEnv.Profile proxyProfile = new VeilContainerEnv.Profile(
-        "us", "pixel8", false, "en-US,en;q=0.9", "America/New_York",
-        -300, 0, 0, true, 424242L, false);
+        "c_us",
+        VeilContainerEnv.PRESET_US_EN,
+        "America/New_York",
+        "en-US",
+        Arrays.asList("en-US", "en"),
+        "en-US,en;q=0.9",
+        "pixel-8",
+        424242L,
+        VeilContainerEnv.WEBRTC_SANITIZE,
+        false,
+        "socks5://127.0.0.1:1080"
+    );
     JSONObject envSanitize = VeilContainerEnv.toGeckoEnvJson(null, proxyProfile, true);
     assertTrue(envSanitize.getBoolean("isolated"));
     assertTrue(envSanitize.getBoolean("gpc"));
+    assertFalse(envSanitize.getBoolean("desktop"));
+    assertEquals("sanitize", envSanitize.getString("webrtc"));
     assertEquals("sanitize", envSanitize.getString("webrtcMode"));
     assertEquals("America/New_York", envSanitize.getString("timezone"));
+    assertEquals("en-US", envSanitize.getString("language"));
+    assertEquals(424242L, envSanitize.getLong("seed"));
     assertTrue(envSanitize.getLong("canvasSeed") != 0L);
     assertTrue(envSanitize.getLong("audioSeed") != 0L);
+    assertTrue(envSanitize.has("mobileSpec"));
+    assertTrue(envSanitize.has("desktopSpec"));
+    assertEquals("Linux aarch64", envSanitize.getJSONObject("mobileSpec").getString("platform"));
+    assertEquals("Win32", envSanitize.getJSONObject("desktopSpec").getString("platform"));
 
     VeilContainerEnv.Profile blockRtcProfile = new VeilContainerEnv.Profile(
-        "us", "pixel8", false, "en-US,en;q=0.9", "America/New_York",
-        -300, 0, 0, false, 424242L, true);
+        "c_blk",
+        VeilContainerEnv.PRESET_US_EN,
+        "America/New_York",
+        "en-US",
+        Arrays.asList("en-US", "en"),
+        "en-US,en;q=0.9",
+        "pixel-8",
+        424242L,
+        VeilContainerEnv.WEBRTC_BLOCK,
+        true,
+        ""
+    );
     JSONObject envBlock = VeilContainerEnv.toGeckoEnvJson(null, blockRtcProfile, false);
     assertFalse(envBlock.getBoolean("gpc"));
+    assertTrue(envBlock.getBoolean("desktop"));
+    assertEquals("block", envBlock.getString("webrtc"));
     assertEquals("block", envBlock.getString("webrtcMode"));
+
+    // PRESET_AUTO preserves empty timezone & languages (never forces America/New_York or en-US)
+    VeilContainerEnv.Profile autoProfile = VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_AUTO, 1337L);
+    JSONObject envAuto = VeilContainerEnv.toGeckoEnvJson(null, autoProfile, true);
+    assertTrue(envAuto.getBoolean("isolated"));
+    assertEquals("", envAuto.getString("timezone"));
+    assertEquals("", envAuto.getString("language"));
+    assertEquals(0, envAuto.getJSONArray("languages").length());
+    assertEquals("", envAuto.getString("acceptLanguage"));
+    assertTrue(envAuto.getLong("canvasSeed") != 0L);
+    assertTrue(envAuto.getLong("audioSeed") != 0L);
 
     assertEquals(20024, BuildInfo.VERSION_CODE);
     assertEquals("0.2.0-beta.23", BuildInfo.VERSION_NAME);

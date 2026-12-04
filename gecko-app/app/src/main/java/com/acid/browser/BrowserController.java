@@ -6697,6 +6697,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             } else {
                 VeilContainerEnv.saveDefaultProfile(mContext, updated);
             }
+            if (mGeckoRuntime != null) {
+                mGeckoRuntime.syncProxyRoutesAsync(mContainerManager, mSubscriptionManager, mMihomoEngine, null);
+            }
         }
         for (TabSession t : mTabs) {
             if (t != mActiveTab && isTabDrivenByAgent(t.id)) {

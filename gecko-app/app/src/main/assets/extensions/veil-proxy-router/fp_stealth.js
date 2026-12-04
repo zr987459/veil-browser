@@ -2,7 +2,6 @@
   "use strict";
 
   var EXEMPT_PREFIXES = [
-    "about:",
     "moz-extension:",
     "resource:",
     "chrome:",
@@ -11,11 +10,58 @@
     "javascript:"
   ];
 
-  function isExemptHref(href) {
+  function extractHostname(href) {
+    try {
+      var m = /^https?:\/\/([^/:?#]+)/i.exec(String(href).trim());
+      return m ? m[1].toLowerCase() : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function isExemptHref(href, win) {
     if (!href || typeof href !== "string") return true;
     var low = href.trim().toLowerCase();
     for (var i = 0; i < EXEMPT_PREFIXES.length; i++) {
       if (low.indexOf(EXEMPT_PREFIXES[i]) === 0) return true;
+    }
+    if (low.indexOf("about:") === 0) {
+      var isBlankOrSrcdoc =
+        low === "about:blank" ||
+        low === "about:srcdoc" ||
+        low.indexOf("about:blank#") === 0 ||
+        low.indexOf("about:blank?") === 0 ||
+        low.indexOf("about:srcdoc#") === 0 ||
+        low.indexOf("about:srcdoc?") === 0;
+      if (!isBlankOrSrcdoc) return true;
+      var hasParentOrOpener = false;
+      if (win) {
+        try {
+          if (win.top && win !== win.top) hasParentOrOpener = true;
+        } catch (e) {
+          hasParentOrOpener = true;
+        }
+        try {
+          if (win.opener) hasParentOrOpener = true;
+        } catch (e2) {
+          hasParentOrOpener = true;
+        }
+      }
+      return !hasParentOrOpener;
+    }
+    var host = "";
+    try {
+      if (win && win.location && win.location.hostname) {
+        host = String(win.location.hostname).toLowerCase();
+      }
+    } catch (e3) {}
+    if (!host) host = extractHostname(low);
+    var TURNSTILE_SUFFIX = ".challenges.cloudflare.com";
+    if (
+      host === "challenges.cloudflare.com" ||
+      (host.length > TURNSTILE_SUFFIX.length && host.slice(-TURNSTILE_SUFFIX.length) === TURNSTILE_SUFFIX)
+    ) {
+      return true;
     }
     return false;
   }
@@ -72,7 +118,7 @@
 
   function loadEnvSync(win) {
     try {
-      var XHR = (win && win.XMLHttpRequest) || (typeof XMLHttpRequest !== "undefined" ? XMLHttpRequest : null);
+      var XHR = (typeof XMLHttpRequest !== "undefined" ? XMLHttpRequest : null) || (win && win.XMLHttpRequest);
       if (!XHR) return { isolated: false };
       var xhr = new XHR();
       xhr.open("GET", "https://__veil_fp__.invalid/cfg?t=" + Date.now(), false);
@@ -239,36 +285,60 @@
       return false;
     }
 
+    function deriveSeed32(baseSeed, mul, xorVal, fallback) {
+      var s = (Number(baseSeed) || 0) & 0x7fffffff;
+      if (!s) s = 1337;
+      var v = (Math.imul(s, mul) ^ xorVal) >>> 0;
+      return v === 0 ? fallback : v;
+    }
+
     function resolveEffectiveSpec(W, env) {
       var nativeUa = "";
       try {
         nativeUa = W.navigator && W.navigator.userAgent ? String(W.navigator.userAgent) : "";
       } catch (e) {}
 
-      var isEnvMobile = env.mobile !== false;
       var uaIndicatesWindows = nativeUa.indexOf("Windows NT") >= 0;
       var uaIndicatesMac = nativeUa.indexOf("Macintosh") >= 0;
-      var useDesktop = !isEnvMobile || uaIndicatesWindows || uaIndicatesMac;
+      var wantDesktop = !!(env.desktop || env.mobile === false || uaIndicatesWindows || uaIndicatesMac);
+      var spec = wantDesktop
+        ? (env.desktopSpec && typeof env.desktopSpec === "object" ? env.desktopSpec : null)
+        : (env.mobileSpec && typeof env.mobileSpec === "object" ? env.mobileSpec : null);
+      var allowFlatFallback = !wantDesktop || env.mobile === false;
 
-      var ua = env.ua || nativeUa;
-      var platform = env.platform || (useDesktop ? (uaIndicatesMac ? "MacIntel" : "Win32") : "Linux aarch64");
-      var oscpu = env.oscpu || (useDesktop ? (uaIndicatesMac ? "Intel Mac OS X 10.15" : "Windows NT 10.0; Win64; x64") : "Linux aarch64");
-      var screenW = typeof env.screenW === "number" && env.screenW > 0 ? env.screenW : (useDesktop ? (uaIndicatesMac ? 1440 : 1920) : 412);
-      var screenH = typeof env.screenH === "number" && env.screenH > 0 ? env.screenH : (useDesktop ? (uaIndicatesMac ? 900 : 1080) : 915);
-      var availW = typeof env.availW === "number" && env.availW > 0 ? env.availW : screenW;
-      var availH = typeof env.availH === "number" && env.availH > 0 ? env.availH : (useDesktop ? screenH - (uaIndicatesMac ? 25 : 40) : screenH);
-      var dpr = typeof env.dpr === "number" && env.dpr > 0 ? env.dpr : (useDesktop ? (uaIndicatesMac ? 2 : 1) : 2.625);
-      var maxTouchPoints = typeof env.maxTouchPoints === "number" ? env.maxTouchPoints : (useDesktop ? 0 : 5);
-      var hardwareConcurrency = typeof env.hardwareConcurrency === "number" && env.hardwareConcurrency > 0 ? env.hardwareConcurrency : 8;
-      var glVendor = env.glVendor || (useDesktop ? (uaIndicatesMac ? "Apple" : "NVIDIA Corporation") : "ARM");
-      var glRenderer = env.glRenderer || (useDesktop ? (uaIndicatesMac ? "Apple M2" : "NVIDIA GeForce RTX 3060/PCIe/SSE2") : "Mali-G715");
+      var ua = (spec && spec.ua) || (allowFlatFallback ? env.ua : "") || nativeUa;
+      var platform = (spec && spec.platform) || (allowFlatFallback ? env.platform : "");
+      var oscpu = (spec && spec.oscpu) || (allowFlatFallback ? env.oscpu : "");
+      var screenW = (spec && typeof spec.screenW === "number" && spec.screenW > 0) ? spec.screenW : (allowFlatFallback && typeof env.screenW === "number" && env.screenW > 0 ? env.screenW : 0);
+      var screenH = (spec && typeof spec.screenH === "number" && spec.screenH > 0) ? spec.screenH : (allowFlatFallback && typeof env.screenH === "number" && env.screenH > 0 ? env.screenH : 0);
+      var availW = (spec && typeof spec.availW === "number" && spec.availW > 0) ? spec.availW : (allowFlatFallback && typeof env.availW === "number" && env.availW > 0 ? env.availW : 0);
+      var availH = (spec && typeof spec.availH === "number" && spec.availH > 0) ? spec.availH : (allowFlatFallback && typeof env.availH === "number" && env.availH > 0 ? env.availH : 0);
+      var dpr = (spec && typeof spec.dpr === "number" && spec.dpr > 0) ? spec.dpr : (allowFlatFallback && typeof env.dpr === "number" && env.dpr > 0 ? env.dpr : 0);
+      var maxTouchPoints = (spec && typeof spec.maxTouchPoints === "number") ? spec.maxTouchPoints : (allowFlatFallback && typeof env.maxTouchPoints === "number" ? env.maxTouchPoints : (wantDesktop ? 0 : 5));
+      var hardwareConcurrency = (spec && typeof spec.hardwareConcurrency === "number" && spec.hardwareConcurrency > 0) ? spec.hardwareConcurrency : (typeof env.hardwareConcurrency === "number" && env.hardwareConcurrency > 0 ? env.hardwareConcurrency : 8);
+      var glVendor = (spec && spec.glVendor) || (allowFlatFallback ? env.glVendor : "");
+      var glRenderer = (spec && spec.glRenderer) || (allowFlatFallback ? env.glRenderer : "");
+      var appVersion = (spec && spec.appVersion) || "";
 
-      // Handle per-tab desktop toggle when env was originally mobile
-      if (isEnvMobile && (uaIndicatesWindows || uaIndicatesMac)) {
-        ua = nativeUa || ua;
-        if (uaIndicatesMac) {
+      if (wantDesktop) {
+        if (!platform) platform = uaIndicatesMac ? "MacIntel" : "Win32";
+        var isMac = platform === "MacIntel";
+        if (!oscpu) oscpu = isMac ? "Intel Mac OS X 10.15" : "Windows NT 10.0; Win64; x64";
+        if (!screenW) screenW = isMac ? 1440 : 1920;
+        if (!screenH) screenH = isMac ? 900 : 1080;
+        if (!availW) availW = screenW;
+        if (!availH) availH = screenH - (isMac ? 25 : 40);
+        if (!dpr) dpr = isMac ? 2 : 1;
+        if (!glVendor) glVendor = isMac ? "Apple" : "Google Inc. (NVIDIA)";
+        if (!glRenderer) glRenderer = isMac ? "Apple M2" : "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)";
+        maxTouchPoints = 0;
+
+        // Align only if a per-tab desktop UA explicitly conflicts with desktopSpec OS
+        if (uaIndicatesMac && platform !== "MacIntel") {
+          ua = nativeUa || ua;
           platform = "MacIntel";
           oscpu = "Intel Mac OS X 10.15";
+          appVersion = "5.0 (Macintosh)";
           screenW = 1440;
           screenH = 900;
           availW = 1440;
@@ -276,37 +346,60 @@
           dpr = 2;
           glVendor = "Apple";
           glRenderer = "Apple M2";
-        } else {
+          maxTouchPoints = 0;
+        } else if (uaIndicatesWindows && platform !== "Win32") {
+          ua = nativeUa || ua;
           platform = "Win32";
           oscpu = "Windows NT 10.0; Win64; x64";
+          appVersion = "5.0 (Windows)";
           screenW = 1920;
           screenH = 1080;
           availW = 1920;
           availH = 1040;
           dpr = 1;
-          glVendor = "NVIDIA Corporation";
-          glRenderer = "NVIDIA GeForce RTX 3060/PCIe/SSE2";
+          glVendor = "Google Inc. (NVIDIA)";
+          glRenderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)";
+          maxTouchPoints = 0;
         }
-        maxTouchPoints = 0;
-        hardwareConcurrency = 8;
+      } else {
+        if (!platform) platform = "Linux aarch64";
+        if (!oscpu) oscpu = "Linux aarch64";
+        if (!screenW) screenW = 412;
+        if (!screenH) screenH = 915;
+        if (!availW) availW = screenW;
+        if (!availH) availH = screenH;
+        if (!dpr) dpr = 2.625;
+        if (!glVendor) glVendor = "ARM";
+        if (!glRenderer) glRenderer = "Mali-G715";
       }
 
-      var langs = Array.isArray(env.languages) && env.languages.length > 0 ? env.languages.slice() : ["en-US", "en"];
-      var language = env.language || langs[0] || "en-US";
-      var colorDepth = typeof env.colorDepth === "number" && env.colorDepth > 0 ? env.colorDepth : 24;
+      var langs = Array.isArray(env.languages) && env.languages.length > 0 ? env.languages.slice() : null;
+      var language = (typeof env.language === "string" && env.language.trim())
+        ? env.language.trim()
+        : (langs ? langs[0] : "");
+      var colorDepth = (spec && typeof spec.colorDepth === "number" && spec.colorDepth > 0)
+        ? spec.colorDepth
+        : (typeof env.colorDepth === "number" && env.colorDepth > 0 ? env.colorDepth : 24);
 
-      var appVersion = "5.0";
-      if (platform === "Win32") {
-        appVersion = "5.0 (Windows)";
-      } else if (platform === "MacIntel") {
-        appVersion = "5.0 (Macintosh)";
-      } else if (ua.indexOf("Mozilla/") === 0) {
-        var semi = ua.indexOf(")");
-        appVersion = semi > 8 ? ua.slice(8, semi + 1) : ua.slice(8);
+      if (!appVersion) {
+        if (platform === "Win32") {
+          appVersion = "5.0 (Windows)";
+        } else if (platform === "MacIntel") {
+          appVersion = "5.0 (Macintosh)";
+        } else if (ua && ua.indexOf("Mozilla/") === 0) {
+          var semi = ua.indexOf(")");
+          appVersion = semi > 8 ? ua.slice(8, semi + 1) : ua.slice(8);
+        } else {
+          appVersion = "5.0 (Android 10)";
+        }
       }
+
+      var tz = (typeof env.timezone === "string" && env.timezone.trim()) ? env.timezone.trim() : "";
+      var canvasSeed = (env.canvasSeed >>> 0) || (env.isolated ? deriveSeed32(env.seed, 0x45d9f3b, 0x9e3779b9, 1337) : 0);
+      var audioSeed = (env.audioSeed >>> 0) || (env.isolated ? deriveSeed32(env.seed, 0x27d4eb2d, 0x85ebca6b, 7331) : 0);
 
       return {
-        mobile: !useDesktop,
+        mobile: !wantDesktop,
         ua: ua,
         appVersion: appVersion,
         platform: platform,
@@ -323,10 +416,10 @@
         colorDepth: colorDepth,
         glVendor: glVendor,
         glRenderer: glRenderer,
-        timezone: env.timezone || "America/New_York",
-        timezoneOffsetMin: typeof env.timezoneOffsetMin === "number" ? env.timezoneOffsetMin : 300,
-        canvasSeed: (env.canvasSeed >>> 0) || 0,
-        audioSeed: (env.audioSeed >>> 0) || 0
+        timezone: tz,
+        timezoneOffsetMin: typeof env.timezoneOffsetMin === "number" ? env.timezoneOffsetMin : 0,
+        canvasSeed: canvasSeed,
+        audioSeed: audioSeed
       };
     }
 
@@ -368,25 +461,30 @@
 
       if (!env.isolated) return;
 
-      var frozenLangs = makePageObj(eff.languages.slice(), W, false);
-      try {
-        (W.Object || Object).freeze(frozenLangs);
-      } catch (e) {}
-
       var navGetters = {
-        userAgent: function () { return eff.ua; },
         appVersion: function () { return eff.appVersion; },
         platform: function () { return eff.platform; },
         oscpu: function () { return eff.oscpu; },
         vendor: function () { return ""; },
         product: function () { return "Gecko"; },
         productSub: function () { return "20100101"; },
-        language: function () { return eff.language; },
-        languages: function () { return frozenLangs; },
         hardwareConcurrency: function () { return eff.hardwareConcurrency; },
         maxTouchPoints: function () { return eff.maxTouchPoints; },
         webdriver: function () { return false; }
       };
+      if (eff.ua) {
+        navGetters.userAgent = function () { return eff.ua; };
+      }
+      if (eff.language) {
+        navGetters.language = function () { return eff.language; };
+      }
+      if (eff.languages && eff.languages.length > 0) {
+        var frozenLangs = makePageObj(eff.languages.slice(), W, false);
+        try {
+          (W.Object || Object).freeze(frozenLangs);
+        } catch (e) {}
+        navGetters.languages = function () { return frozenLangs; };
+      }
 
       var keys = Object.keys(navGetters);
       for (var i = 0; i < keys.length; i++) {
@@ -585,7 +683,7 @@
               get: function (target, prop) {
                 if (prop === "matches") return override;
                 var val = target[prop];
-                return typeof val === "function" ? val.bind(target) : val;
+                return typeof val === "function" ? exportFn(val.bind(target), W) : val;
               }
             }, W, true));
           } catch (e) {
@@ -1309,9 +1407,10 @@
           var ReflectObj = W.Reflect || Reflect;
           var makeInst = function (cArgs) {
             if (newTarget && newTarget !== proxiedDate && newTarget !== target && ReflectObj && typeof ReflectObj.construct === "function") {
-              return ReflectObj.construct(target, cArgs, newTarget);
+              return ReflectObj.construct(target, makePageObj(cArgs, W, false), newTarget);
             }
-            return new (Function.prototype.bind.apply(target, [null].concat(cArgs)))();
+            if (cArgs.length === 0) return new target();
+            return new target(cArgs[0]);
           };
           if (args.length === 0) {
             return makeInst([]);
@@ -1391,10 +1490,11 @@
       if (!cand || typeof cand !== "string") return false;
       var low = cand.trim().toLowerCase();
       if (!low) return false;
-      if (/\btyp\s+host\b/.test(low)) return true;
+      if (/\btyp\s+(host|srflx|prflx)\b/.test(low)) return true;
 
       // Parse SDP candidate: [a=]candidate:<foundation> <component> <proto> <priority> <ip> <port> typ <type> ...
       if (low.indexOf("candidate:") >= 0 || /\btyp\s+/.test(low)) {
+        if (!/\btyp\s+relay\b/.test(low)) return true;
         var tokens = low.split(/\s+/);
         if (tokens.length >= 5) {
           return isPrivateIpOrMdns(tokens[4]);
@@ -1418,8 +1518,25 @@
       return out.join(sep);
     }
 
+    function buildSanitizedRtcConfig(rawCfg, W) {
+      var ObjCtor = (W && W.Object) || Object;
+      var out = new ObjCtor();
+      if (rawCfg && typeof rawCfg === "object") {
+        var keys = Object.keys(rawCfg);
+        for (var i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          try {
+            out[k] = rawCfg[k];
+          } catch (e) {}
+        }
+      }
+      out.iceTransportPolicy = "relay";
+      return out;
+    }
+
     function patchWebRTC(W, env, origToString, nativeBody) {
-      var mode = env.webrtcMode ? String(env.webrtcMode).toLowerCase() : "off";
+      var rawMode = env.webrtcMode || env.webrtc;
+      var mode = rawMode ? String(rawMode).toLowerCase() : "off";
       if (mode !== "block" && mode !== "sanitize") return;
 
       var ProxyCtor = W.Proxy;
@@ -1620,6 +1737,18 @@
           }
         }
 
+        var origSetConfig = proto.setConfiguration;
+        if (typeof origSetConfig === "function") {
+          defineProp(W, proto, "setConfiguration", {
+            value: function setConfiguration(cfg) {
+              return origSetConfig.call(this, buildSanitizedRtcConfig(cfg, W));
+            },
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "setConfiguration");
+        }
+
         var origGetStats = proto.getStats;
         if (typeof origGetStats === "function") {
           defineProp(W, proto, "getStats", {
@@ -1630,14 +1759,14 @@
                   if (!report || typeof report.forEach !== "function") return report;
                   var MapCtor = W.Map || Map;
                   var filtered = new MapCtor();
-                  report.forEach(function (stat, id) {
+                  report.forEach(exportFn(function (stat, id) {
                     if (stat && stat.type === "local-candidate") {
-                      if (stat.candidateType === "host") return;
+                      if (stat.candidateType !== "relay") return;
                       var addr = stat.address || stat.ip || "";
-                      if (addr && isPrivateOrHostCandidate(addr)) return;
+                      if (addr && isPrivateIpOrMdns(addr)) return;
                     }
                     filtered.set(id, stat);
-                  });
+                  }, W));
                   return filtered;
                 }, W));
               }
@@ -1655,18 +1784,26 @@
           var name = rtcNames[j];
           var Ctor = W[name];
           if (typeof Ctor !== "function") continue;
-          var sanProxy = new ProxyCtor(Ctor, makePageObj({
-            construct: function (target, args, newTarget) {
-              return new target(args[0], args[1]);
-            }
-          }, W, true));
-          registerNativeTemplate(sanProxy, name, Ctor, origToString, nativeBody);
-          defineProp(W, W, name, {
-            value: sanProxy,
-            writable: true,
-            enumerable: false,
-            configurable: true
-          }, origToString, nativeBody, name);
+          (function (rName, BaseCtor) {
+            var sanProxy = new ProxyCtor(BaseCtor, makePageObj({
+              construct: function (target, args, newTarget) {
+                var sanCfg = buildSanitizedRtcConfig(args && args[0], W);
+                var ReflectObj = W.Reflect || Reflect;
+                if (newTarget && newTarget !== sanProxy && newTarget !== target && ReflectObj && typeof ReflectObj.construct === "function") {
+                  var cArgs = args && args.length > 1 ? [sanCfg, args[1]] : [sanCfg];
+                  return ReflectObj.construct(target, makePageObj(cArgs, W, false), newTarget);
+                }
+                return args && args.length > 1 ? new target(sanCfg, args[1]) : new target(sanCfg);
+              }
+            }, W, true));
+            registerNativeTemplate(sanProxy, rName, BaseCtor, origToString, nativeBody);
+            defineProp(W, W, rName, {
+              value: sanProxy,
+              writable: true,
+              enumerable: false,
+              configurable: true
+            }, origToString, nativeBody, rName);
+          })(name, Ctor);
         }
       }
     }
@@ -1768,7 +1905,7 @@
 
       // Capture native Date timezone offset BEFORE patching Date.prototype
       var nativeOffsetAtMs = null;
-      if (env.isolated && env.timezone && W.Date && typeof W.Date.prototype.getTimezoneOffset === "function") {
+      if (env.isolated && eff.timezone && W.Date && typeof W.Date.prototype.getTimezoneOffset === "function") {
         var capturedOrigGTO = W.Date.prototype.getTimezoneOffset;
         var CapturedOrigDate = W.Date;
         nativeOffsetAtMs = function (ms) {
@@ -1783,7 +1920,9 @@
         patchWebGL(W, eff, origToString, nativeBody);
         patchCanvas(W, eff, origToString, nativeBody);
         patchAudio(W, eff, origToString, nativeBody);
-        patchTimezone(W, eff, origToString, nativeBody, nativeOffsetAtMs);
+        if (eff.timezone) {
+          patchTimezone(W, eff, origToString, nativeBody, nativeOffsetAtMs);
+        }
       }
 
       patchWebRTC(W, env, origToString, nativeBody);
@@ -1825,18 +1964,18 @@
     return;
   }
 
+  var curWin = typeof window !== "undefined" ? window : null;
   var href = "";
   try {
     href = typeof location !== "undefined" && location && location.href ? String(location.href) : "";
   } catch (e) {}
 
-  if (isExemptHref(href)) return;
-
-  var curWin = typeof window !== "undefined" ? window : null;
+  if (isExemptHref(href, curWin)) return;
   if (!curWin) return;
 
   var env = loadEnvSync(curWin);
-  if (!env || (!env.isolated && !env.gpc && (!env.webrtcMode || env.webrtcMode === "off"))) {
+  var rtcMode = env ? String(env.webrtcMode || env.webrtc || "off").toLowerCase() : "off";
+  if (!env || (!env.isolated && !env.gpc && rtcMode !== "block" && rtcMode !== "sanitize")) {
     return;
   }
 

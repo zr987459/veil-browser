@@ -109,6 +109,10 @@ function createMockWindow(options) {
       globalThis.MediaQueryList = function MediaQueryList(q, m) {
         this.media = q;
         this.matches = !!m;
+        this._listeners = [];
+      };
+      MediaQueryList.prototype.addEventListener = function addEventListener(t, fn) {
+        this._listeners.push(fn);
       };
       globalThis.matchMedia = function matchMedia(q) {
         return new MediaQueryList(q, false);
@@ -256,6 +260,12 @@ function createMockWindow(options) {
         var list = this._listeners['icecandidate'] || [];
         for (var i = 0; i < list.length; i++) list[i].call(this, ev);
       };
+      RTCPeerConnection.prototype.setConfiguration = function setConfiguration(cfg) {
+        this._cfg = cfg;
+      };
+      RTCPeerConnection.prototype.getConfiguration = function getConfiguration() {
+        return this._cfg;
+      };
       RTCPeerConnection.prototype.createOffer = function createOffer() {
         return Promise.resolve(this._localDesc);
       };
@@ -271,6 +281,8 @@ function createMockWindow(options) {
         var m = new Map();
         m.set('cand1', { type: 'local-candidate', candidateType: 'host', ip: '192.168.1.55' });
         m.set('cand2', { type: 'local-candidate', candidateType: 'srflx', ip: '198.51.100.42' });
+        m.set('cand3', { type: 'local-candidate', candidateType: 'prflx', ip: '198.51.100.43' });
+        m.set('cand4', { type: 'local-candidate', candidateType: 'relay', ip: '203.0.113.9' });
         m.set('pair1', { type: 'candidate-pair', state: 'succeeded' });
         return Promise.resolve(m);
       };
@@ -296,7 +308,29 @@ function createMockWindow(options) {
 }
 
 function testExemptionsAndUrlDecoding() {
-  assert.strictEqual(isExemptHref('about:blank'), true);
+  // Top-level about:blank / about:srcdoc without opener -> exempt
+  const topWin = { opener: null };
+  topWin.top = topWin;
+  assert.strictEqual(isExemptHref('about:blank', topWin), true);
+  assert.strictEqual(isExemptHref('about:srcdoc', topWin), true);
+  assert.strictEqual(isExemptHref('about:config', topWin), true);
+  assert.strictEqual(isExemptHref('about:addons', topWin), true);
+
+  // Sub-frame about:blank / about:srcdoc -> NOT exempt (must patch)
+  const subFrameWin = { top: topWin, opener: null };
+  assert.strictEqual(isExemptHref('about:blank', subFrameWin), false);
+  assert.strictEqual(isExemptHref('about:srcdoc', subFrameWin), false);
+  assert.strictEqual(isExemptHref('about:blank#hash', subFrameWin), false);
+
+  // Window with opener about:blank -> NOT exempt (must patch)
+  const popupWin = { opener: topWin };
+  popupWin.top = popupWin;
+  assert.strictEqual(isExemptHref('about:blank', popupWin), false);
+
+  // Cloudflare Turnstile exemptions
+  assert.strictEqual(isExemptHref('https://challenges.cloudflare.com/turnstile/v0/api.js'), true);
+  assert.strictEqual(isExemptHref('https://foo.challenges.cloudflare.com/cdn-cgi/challenge'), true);
+
   assert.strictEqual(isExemptHref('moz-extension://uuid/popup.html'), true);
   assert.strictEqual(isExemptHref('resource://gre/modules/Foo.jsm'), true);
   assert.strictEqual(isExemptHref('chrome://browser/content/browser.xhtml'), true);
@@ -314,6 +348,29 @@ function testExemptionsAndUrlDecoding() {
     .replace(/=+$/, '');
   const decoded = decodeEnvFromUrl('moz-extension://abc/cfg.json?p=' + b64);
   assert.deepStrictEqual(decoded, sample);
+}
+
+function testLoadEnvSyncPrefersSandboxXhrOverPageCsp() {
+  const { loadEnvSync } = require(stealthPath);
+  const origGlobalXhr = global.XMLHttpRequest;
+  try {
+    global.XMLHttpRequest = function SandboxXHR() {
+      this.open = function () {};
+      this.send = function () {};
+      this.responseText = JSON.stringify({ isolated: true, webrtc: 'sanitize', seed: 999 });
+    };
+    const cspBlockedWin = {
+      XMLHttpRequest: function PageBlockedXHR() {
+        throw new Error('Blocked by connect-src CSP');
+      },
+    };
+    const loaded = loadEnvSync(cspBlockedWin);
+    assert.strictEqual(loaded.isolated, true);
+    assert.strictEqual(loaded.webrtc, 'sanitize');
+    assert.strictEqual(loaded.seed, 999);
+  } finally {
+    global.XMLHttpRequest = origGlobalXhr;
+  }
 }
 
 async function testPureFirefoxNavigatorMetricsToStringAndZeroLeaks() {
@@ -376,7 +433,9 @@ async function testPureFirefoxNavigatorMetricsToStringAndZeroLeaks() {
   assert.strictEqual(W.screen.width, 412);
   assert.strictEqual(W.screen.height, 915);
   assert.strictEqual(W.devicePixelRatio, 2.625);
-  assert.strictEqual(W.matchMedia('(device-width: 412px)').matches, true);
+  const mql = W.matchMedia('(device-width: 412px)');
+  assert.strictEqual(mql.matches, true);
+  mql.addEventListener('change', () => {});
   assert.strictEqual(W.matchMedia('(min-resolution: 2dppx)').matches, true);
   assert.strictEqual(W.matchMedia('(pointer: coarse)').matches, true);
   assert.strictEqual(W.matchMedia('(hover: none)').matches, true);
@@ -408,7 +467,104 @@ async function testPureFirefoxNavigatorMetricsToStringAndZeroLeaks() {
   assert.strictEqual(WDesktop.navigator.maxTouchPoints, 0);
   assert.strictEqual(WDesktop.screen.width, 1920);
   assert.strictEqual(WDesktop.matchMedia('(pointer: fine)').matches, true);
-  assert.strictEqual(new WDesktop.WebGL2RenderingContext().getParameter(0x9245), 'NVIDIA Corporation');
+  assert.strictEqual(new WDesktop.WebGL2RenderingContext().getParameter(0x9245), 'Google Inc. (NVIDIA)');
+}
+
+async function testJavaToGeckoEnvJsonEndToEndAndAutoPreset() {
+  const engine = createStealthEngine();
+
+  // 1. Exact toGeckoEnvJson() structure with desktopSpec/mobileSpec, webrtc, seed (no canvasSeed/audioSeed passed -> derived)
+  const geckoEnvDesktop = {
+    isolated: true,
+    preset: 'us-en',
+    seed: 424242,
+    timezone: 'America/New_York',
+    locale: 'en-US',
+    languages: ['en-US', 'en'],
+    language: 'en-US',
+    acceptLanguage: 'en-US,en;q=0.9',
+    webrtc: 'sanitize',
+    gpc: true,
+    desktop: true,
+    mobileSpec: {
+      screenW: 412,
+      screenH: 915,
+      availW: 412,
+      availH: 915,
+      dpr: 2.625,
+      colorDepth: 24,
+      hardwareConcurrency: 8,
+      glVendor: 'ARM',
+      glRenderer: 'Mali-G715',
+      platform: 'Linux aarch64',
+      oscpu: 'Linux aarch64',
+      appVersion: '5.0 (Android 10)',
+      maxTouchPoints: 5,
+      ua: 'Mozilla/5.0 (Android 10; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0',
+    },
+    desktopSpec: {
+      screenW: 1440,
+      screenH: 900,
+      availW: 1440,
+      availH: 875,
+      dpr: 2,
+      colorDepth: 24,
+      hardwareConcurrency: 8,
+      glVendor: 'Apple',
+      glRenderer: 'Apple M2',
+      platform: 'MacIntel',
+      oscpu: 'Intel Mac OS X 10.15',
+      appVersion: '5.0 (Macintosh)',
+      maxTouchPoints: 0,
+      ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.0) Gecko/20100101 Firefox/161.0',
+    },
+  };
+
+  const WMac = createMockWindow({ spiderMonkeyToString: true });
+  engine.patchWindow(WMac, geckoEnvDesktop);
+  assert.strictEqual(WMac.navigator.platform, 'MacIntel');
+  assert.strictEqual(WMac.navigator.oscpu, 'Intel Mac OS X 10.15');
+  assert.strictEqual(WMac.navigator.maxTouchPoints, 0);
+  assert.strictEqual(WMac.screen.width, 1440);
+  assert.strictEqual(WMac.screen.availHeight, 875);
+  assert.strictEqual(WMac.devicePixelRatio, 2);
+  assert.strictEqual(new WMac.WebGLRenderingContext().getParameter(0x9245), 'Apple');
+  assert.strictEqual(new WMac.WebGLRenderingContext().getParameter(0x9246), 'Apple M2');
+  // Seed derived deterministically so Canvas/Audio perturbation still applies even without explicit canvasSeed
+  const cMac1 = new WMac.HTMLCanvasElement();
+  const cMac2 = new WMac.HTMLCanvasElement();
+  assert.strictEqual(cMac1.toDataURL(), cMac2.toDataURL());
+  // And differs from mobile/native unpatched pixel output
+  const WNative = createMockWindow();
+  assert.notStrictEqual(cMac1.toDataURL(), new WNative.HTMLCanvasElement().toDataURL());
+
+  // 2. PRESET_AUTO: empty timezone & empty languages MUST NOT override Date/Intl or navigator.language/languages
+  const WAuto = createMockWindow({ spiderMonkeyToString: true });
+  const origDateCtor = WAuto.Date;
+  const origDtfCtor = WAuto.Intl.DateTimeFormat;
+  const autoEnv = {
+    isolated: true,
+    preset: 'auto',
+    seed: 424242,
+    timezone: '',
+    locale: '',
+    languages: [],
+    language: '',
+    acceptLanguage: '',
+    webrtc: 'sanitize',
+    gpc: true,
+    desktop: false,
+    mobileSpec: geckoEnvDesktop.mobileSpec,
+    desktopSpec: geckoEnvDesktop.desktopSpec,
+  };
+  engine.patchWindow(WAuto, autoEnv);
+  assert.strictEqual(WAuto.Date, origDateCtor, 'PRESET_AUTO must skip patchTimezone when timezone is empty');
+  assert.strictEqual(WAuto.Intl.DateTimeFormat, origDtfCtor, 'PRESET_AUTO must skip Intl.DateTimeFormat wrap when timezone is empty');
+  assert.strictEqual(WAuto.navigator.language, 'zh-CN', 'PRESET_AUTO must preserve native navigator.language when empty');
+  assert.deepStrictEqual(Array.from(WAuto.navigator.languages), ['zh-CN'], 'PRESET_AUTO must preserve native navigator.languages when empty');
+  assert.strictEqual(WAuto.navigator.platform, 'Linux aarch64');
+  assert.strictEqual(WAuto.screen.width, 412);
+  assert.strictEqual(new WAuto.RTCPeerConnection().getConfiguration().iceTransportPolicy, 'relay');
 }
 
 async function testCanvasAndAudioDeterminism() {
@@ -532,11 +688,16 @@ async function testWebRtcModesAndIframeSync() {
   assert.deepStrictEqual(devs, []);
   await assert.rejects(() => WBlock.navigator.mediaDevices.getUserMedia({ audio: true }), /Permission denied/);
 
-  // 3. sanitize: strips host/mDNS/private candidates, keeps srflx/relay & null end-of-gathering
+  // 3. sanitize: enforces iceTransportPolicy="relay", strips host/srflx/prflx/mDNS/private candidates, keeps ONLY relay & null end-of-gathering
   const WSan = createMockWindow();
-  engine.patchWindow(WSan, { isolated: true, webrtcMode: 'sanitize', timezone: 'UTC' });
-  const pc = new WSan.RTCPeerConnection();
+  engine.patchWindow(WSan, { isolated: true, webrtc: 'sanitize', timezone: 'UTC' });
+  const pc = new WSan.RTCPeerConnection({ iceTransportPolicy: 'all', iceServers: [{ urls: 'turn:turn.example.com' }] });
   assert.strictEqual(pc instanceof WSan.RTCPeerConnection, true);
+  assert.strictEqual(pc.getConfiguration().iceTransportPolicy, 'relay');
+  assert.strictEqual(pc.getConfiguration().iceServers.length, 1);
+
+  pc.setConfiguration({ iceTransportPolicy: 'all' });
+  assert.strictEqual(pc.getConfiguration().iceTransportPolicy, 'relay');
 
   const seenOnIce = [];
   const seenListener = [];
@@ -546,24 +707,27 @@ async function testWebRtcModesAndIframeSync() {
   pc._emitCandidate('candidate:1 1 udp 2122260223 192.168.1.55 54321 typ host');
   pc._emitCandidate('candidate:2 1 udp 2122194687 abcdef.local 54322 typ host');
   pc._emitCandidate('candidate:3 1 udp 1686052607 198.51.100.42 40001 typ srflx raddr 0.0.0.0 rport 0');
+  pc._emitCandidate('candidate:5 1 udp 1686052607 198.51.100.43 40002 typ prflx raddr 0.0.0.0 rport 0');
   pc._emitCandidate('candidate:4 1 udp 41885439 203.0.113.9 50002 typ relay');
   pc._emitCandidate(null);
 
-  assert.strictEqual(seenOnIce.length, 3);
-  assert.ok(seenOnIce[0].includes('typ srflx'));
-  assert.ok(seenOnIce[1].includes('typ relay'));
-  assert.strictEqual(seenOnIce[2], null);
+  assert.strictEqual(seenOnIce.length, 2);
+  assert.ok(seenOnIce[0].includes('typ relay'));
+  assert.strictEqual(seenOnIce[1], null);
   assert.deepStrictEqual(seenListener, seenOnIce);
 
   const offer = await pc.createOffer();
   assert.ok(!offer.sdp.includes('192.168.1.55'));
   assert.ok(!offer.sdp.includes('abcdef.local'));
-  assert.ok(offer.sdp.includes('198.51.100.42'));
+  assert.ok(!offer.sdp.includes('198.51.100.42'));
   assert.ok(offer.sdp.includes('203.0.113.9'));
 
   const stats = await pc.getStats();
   assert.strictEqual(stats.has('cand1'), false, 'host local-candidate must be stripped from getStats');
-  assert.strictEqual(stats.has('cand2'), true, 'srflx local-candidate must remain in getStats');
+  assert.strictEqual(stats.has('cand2'), false, 'srflx local-candidate must be stripped from getStats');
+  assert.strictEqual(stats.has('cand3'), false, 'prflx local-candidate must be stripped from getStats');
+  assert.strictEqual(stats.has('cand4'), true, 'relay local-candidate must remain in getStats');
+  assert.strictEqual(stats.has('pair1'), true, 'non-local-candidate stats must remain');
 
   // 4. Dynamic iframe sync hook
   const parentWin = createMockWindow();
@@ -588,7 +752,9 @@ async function run() {
   // Syntax check of raw file via vm.Script
   new vm.Script(stealthCode, { filename: 'fp_stealth.js' });
   testExemptionsAndUrlDecoding();
+  testLoadEnvSyncPrefersSandboxXhrOverPageCsp();
   await testPureFirefoxNavigatorMetricsToStringAndZeroLeaks();
+  await testJavaToGeckoEnvJsonEndToEndAndAutoPreset();
   await testCanvasAndAudioDeterminism();
   testTimezoneDstProxyAndInstanceof();
   await testWebRtcModesAndIframeSync();
