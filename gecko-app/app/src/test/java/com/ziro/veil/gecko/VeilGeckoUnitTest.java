@@ -3017,14 +3017,16 @@ public class VeilGeckoUnitTest {
 
     // 3. Pure Java behavioral verification for resolveContainerForProfileAction / applyProfileOverrides / buildContainerProfileJson
     File tmpDir = Files.createTempDirectory("veil_beta24_profile_test").toFile();
+    File containersFile = new File(tmpDir, "veil_containers.json");
+    File legacyFile = new File(tmpDir, "veil_container_env.json");
+    VeilContainerManager cm = new VeilContainerManager(containersFile, legacyFile);
     try {
-      VeilContainerManager cm = new VeilContainerManager(tmpDir);
-      VeilContainerManager.Container c = cm.createContainer(
+      VeilContainerManager.Container c = cm.createContainerWithProfileAndColor(
           "SurveyUS",
-          "http://127.0.0.1:7890",
           "#3B82F6",
-          true,
-          VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_AUTO, 12345L)
+          VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_AUTO, 12345L),
+          "http://127.0.0.1:7890",
+          true
       );
       assertNotNull(c);
 
@@ -3084,6 +3086,7 @@ public class VeilGeckoUnitTest {
       assertNotNull(AcidSandboxTools.applyProfileOverrides(
           c.profile, new JSONObject().put("preset", "no-such-preset"), c.id, c.proxyUrl).error);
     } finally {
+      cm.shutdown();
       deleteDirRecursive(tmpDir);
     }
   }
