@@ -25,6 +25,7 @@ import com.acid.browser.VeilContainerManager;
 import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilKeepAliveManager;
 import com.acid.browser.VeilKeepAliveService;
+import com.acid.browser.VeilMcpRelayClient;
 import com.acid.browser.VeilMihomoEngine;
 import com.acid.browser.VeilNodeProbeManager;
 import com.acid.browser.VeilPinchZoom;
@@ -35,9 +36,17 @@ import com.acid.browser.VeilSitePrivacyManager;
 import com.acid.browser.WebAppShortcutManager;
 import com.acid.browser.WebAutomationDriver;
 import com.acid.browser.download.DownloadCoordinator;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -2112,8 +2121,7 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta20AntiSelectionPopupAndMainThreadTabCreationContracts() throws Exception {
-    assertEquals(20021, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.20", BuildInfo.VERSION_NAME);
+    assertTrue(BuildInfo.VERSION_CODE >= 20021);
 
     // 1. AI/MCP selection floating toolbar suppression matrix
     assertTrue("AI active + non-editable target must suppress selection popup",
@@ -2230,6 +2238,430 @@ public class VeilGeckoUnitTest {
     String geckoAutoSrc = new String(Files.readAllBytes(geckoAutoFile.toPath()), StandardCharsets.UTF_8);
     assertTrue("gecko_automation.js must also clear accidental selection on click",
         geckoAutoSrc.contains("sel.removeAllRanges()"));
+  }
+
+  @Test
+  public void beta21NativeMcpRelayClientAndKeepAliveContracts() throws Exception {
+    assertEquals(20022, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.21", BuildInfo.VERSION_NAME);
+
+    // 1. BrowserDataStore persistence & secret isolation (never exported to settings.json)
+    final Map<String, Object> memStore = new LinkedHashMap<>();
+    android.content.SharedPreferences memPrefs = new android.content.SharedPreferences() {
+      @Override public Map<String, ?> getAll() { return new LinkedHashMap<>(memStore); }
+      @Override public String getString(String key, String defValue) {
+        Object v = memStore.get(key);
+        return v instanceof String ? (String) v : defValue;
+      }
+      @SuppressWarnings("unchecked")
+      @Override public Set<String> getStringSet(String key, Set<String> defValues) {
+        Object v = memStore.get(key);
+        return v instanceof Set ? (Set<String>) v : defValues;
+      }
+      @Override public int getInt(String key, int defValue) {
+        Object v = memStore.get(key);
+        return v instanceof Integer ? (Integer) v : defValue;
+      }
+      @Override public long getLong(String key, long defValue) {
+        Object v = memStore.get(key);
+        return v instanceof Long ? (Long) v : defValue;
+      }
+      @Override public float getFloat(String key, float defValue) {
+        Object v = memStore.get(key);
+        return v instanceof Float ? (Float) v : defValue;
+      }
+      @Override public boolean getBoolean(String key, boolean defValue) {
+        Object v = memStore.get(key);
+        return v instanceof Boolean ? (Boolean) v : defValue;
+      }
+      @Override public boolean contains(String key) { return memStore.containsKey(key); }
+      @Override public Editor edit() {
+        return new Editor() {
+          private final Map<String, Object> pending = new LinkedHashMap<>();
+          private final Set<String> removals = new HashSet<>();
+          private boolean clearAll = false;
+          @Override public Editor putString(String key, String value) { pending.put(key, value); return this; }
+          @Override public Editor putStringSet(String key, Set<String> values) { pending.put(key, values); return this; }
+          @Override public Editor putInt(String key, int value) { pending.put(key, value); return this; }
+          @Override public Editor putLong(String key, long value) { pending.put(key, value); return this; }
+          @Override public Editor putFloat(String key, float value) { pending.put(key, value); return this; }
+          @Override public Editor putBoolean(String key, boolean value) { pending.put(key, value); return this; }
+          @Override public Editor remove(String key) { removals.add(key); return this; }
+          @Override public Editor clear() { clearAll = true; return this; }
+          @Override public boolean commit() { apply(); return true; }
+          @Override public void apply() {
+            if (clearAll) memStore.clear();
+            for (String r : removals) memStore.remove(r);
+            memStore.putAll(pending);
+          }
+        };
+      }
+      @Override public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) {}
+      @Override public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) {}
+    };
+
+    BrowserDataStore store = BrowserDataStore.createInMemoryForTest(memPrefs);
+    assertFalse(store.isMcpRelayEnabled());
+    assertEquals("", store.getMcpRelayUrl());
+    assertEquals("", store.getMcpRelayToken());
+    assertEquals("auto", store.getMcpRelayProxyMode());
+    assertEquals("", store.getMcpRelayProxyUrl());
+
+    store.setMcpRelayEnabled(true);
+    store.setMcpRelayUrl("wss://relay.example.com/_veil_mcp_agent");
+    store.setMcpRelayToken("secret-token-sample");
+    store.setMcpRelayProxyMode("CUSTOM");
+    store.setMcpRelayProxyUrl("http://127.0.0.1:7890");
+
+    assertTrue(store.isMcpRelayEnabled());
+    assertEquals("wss://relay.example.com/_veil_mcp_agent", store.getMcpRelayUrl());
+    assertEquals("secret-token-sample", store.getMcpRelayToken());
+    assertEquals("custom", store.getMcpRelayProxyMode());
+    assertEquals("http://127.0.0.1:7890", store.getMcpRelayProxyUrl());
+
+    store.setMcpRelayProxyMode("unknown_mode");
+    assertEquals("auto", store.getMcpRelayProxyMode());
+
+    String exportedJson = store.exportToJson().toString();
+    assertFalse("exportToJson must never leak relay token", exportedJson.contains("secret-token-sample"));
+    assertFalse("exportToJson must never leak relay url", exportedJson.contains("relay.example.com"));
+
+    // 2. RFC6455 frame encode/decode round-trip (<126, 5000 bytes, 70000 bytes, PING/PONG)
+    byte[] shortData = "hello-veil-relay".getBytes(StandardCharsets.UTF_8);
+    byte[] shortFrame = VeilMcpRelayClient.encodeClientFrame(0x1, shortData);
+    assertTrue("Client frame must set MASK bit", (shortFrame[1] & 0x80) != 0);
+    VeilMcpRelayClient.WsFrame shortDecoded = VeilMcpRelayClient.readFrame(
+        new ByteArrayInputStream(shortFrame), VeilMcpRelayClient.MAX_WS_FRAME_BYTES);
+    assertTrue(shortDecoded.fin);
+    assertEquals(0x1, shortDecoded.opcode);
+    assertTrue(shortDecoded.masked);
+    assertEquals("hello-veil-relay", new String(shortDecoded.payload, StandardCharsets.UTF_8));
+
+    byte[] medData = new byte[5000];
+    for (int i = 0; i < medData.length; i++) medData[i] = (byte) ('A' + (i % 26));
+    byte[] medFrame = VeilMcpRelayClient.encodeClientFrame(0x1, medData);
+    assertEquals(126, medFrame[1] & 0x7F);
+    VeilMcpRelayClient.WsFrame medDecoded = VeilMcpRelayClient.readFrame(
+        new ByteArrayInputStream(medFrame), VeilMcpRelayClient.MAX_WS_FRAME_BYTES);
+    assertTrue(Arrays.equals(medData, medDecoded.payload));
+
+    byte[] bigData = new byte[70_000];
+    for (int i = 0; i < bigData.length; i++) bigData[i] = (byte) (i & 0xFF);
+    byte[] bigFrame = VeilMcpRelayClient.encodeClientFrame(0x2, bigData);
+    assertEquals(127, bigFrame[1] & 0x7F);
+    VeilMcpRelayClient.WsFrame bigDecoded = VeilMcpRelayClient.readFrame(
+        new ByteArrayInputStream(bigFrame), VeilMcpRelayClient.MAX_WS_FRAME_BYTES);
+    assertEquals(0x2, bigDecoded.opcode);
+    assertTrue(Arrays.equals(bigData, bigDecoded.payload));
+
+    byte[] pingFrame = VeilMcpRelayClient.encodeClientFrame(0x9, "hb".getBytes(StandardCharsets.UTF_8));
+    VeilMcpRelayClient.WsFrame pingDecoded = VeilMcpRelayClient.readFrame(
+        new ByteArrayInputStream(pingFrame), VeilMcpRelayClient.MAX_WS_FRAME_BYTES);
+    assertEquals(0x9, pingDecoded.opcode);
+    assertEquals("hb", new String(pingDecoded.payload, StandardCharsets.UTF_8));
+
+    // 3. Proxy URL parsing & auto/custom/direct strategy
+    VeilMcpRelayClient.ProxyTarget customAuth =
+        VeilMcpRelayClient.parseCustomProxy("http://user%401:p%40ss@127.0.0.1:8888");
+    assertNotNull(customAuth);
+    assertEquals("127.0.0.1", customAuth.host);
+    assertEquals(8888, customAuth.port);
+    assertEquals("user@1", customAuth.username);
+    assertEquals("p@ss", customAuth.password);
+
+    VeilMcpRelayClient.ProxyTarget hostPortOnly = VeilMcpRelayClient.parseCustomProxy("127.0.0.1:7890");
+    assertNotNull(hostPortOnly);
+    assertEquals("127.0.0.1", hostPortOnly.host);
+    assertEquals(7890, hostPortOnly.port);
+    assertNull(VeilMcpRelayClient.parseCustomProxy("not-a-valid-proxy"));
+
+    List<VeilMcpRelayClient.ProxyTarget> autoWithBuiltin =
+        VeilMcpRelayClient.buildProxyCandidates("auto", "", 28101);
+    assertEquals(3, autoWithBuiltin.size());
+    assertEquals(28101, autoWithBuiltin.get(0).port);
+    assertEquals(7890, autoWithBuiltin.get(1).port);
+    assertTrue(autoWithBuiltin.get(2).isDirect());
+
+    List<VeilMcpRelayClient.ProxyTarget> autoWith7890 =
+        VeilMcpRelayClient.buildProxyCandidates("auto", "", 7890);
+    assertEquals(2, autoWith7890.size());
+    assertEquals(7890, autoWith7890.get(0).port);
+    assertTrue(autoWith7890.get(1).isDirect());
+
+    List<VeilMcpRelayClient.ProxyTarget> customOnly =
+        VeilMcpRelayClient.buildProxyCandidates("custom", "http://127.0.0.1:8888", 28101);
+    assertEquals(1, customOnly.size());
+    assertEquals(8888, customOnly.get(0).port);
+
+    List<VeilMcpRelayClient.ProxyTarget> directOnly =
+        VeilMcpRelayClient.buildProxyCandidates("direct", "http://127.0.0.1:8888", 28101);
+    assertEquals(1, directOnly.size());
+    assertTrue(directOnly.get(0).isDirect());
+
+    // 4. Loopback E2E test: fake Relay ServerSocket + fake local MCP ServerSocket
+    final String expectedRelayToken = "unit-test-relay-token-01";
+    final String mcpReqPayload = "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/list\"}";
+    final String mcpRespPayload = "{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"tools\":[]}}";
+    final java.util.concurrent.atomic.AtomicReference<String> seenRelayToken =
+        new java.util.concurrent.atomic.AtomicReference<>("");
+    final java.util.concurrent.atomic.AtomicReference<String> seenMcpSessionHeader =
+        new java.util.concurrent.atomic.AtomicReference<>("");
+    final java.util.concurrent.atomic.AtomicReference<String> seenMcpBody =
+        new java.util.concurrent.atomic.AtomicReference<>("");
+    final java.util.concurrent.atomic.AtomicReference<JSONObject> seenHttpRes =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    final java.util.concurrent.atomic.AtomicBoolean sawPong =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    final CountDownLatch httpResLatch = new CountDownLatch(1);
+    final CountDownLatch connectedLatch = new CountDownLatch(1);
+    final CountDownLatch stoppedLatch = new CountDownLatch(1);
+
+    try (
+        ServerSocket fakeMcpServer = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+        ServerSocket fakeRelayServer = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+    ) {
+      final int mcpPort = fakeMcpServer.getLocalPort();
+      final int relayPort = fakeRelayServer.getLocalPort();
+
+      Thread mcpThread = new Thread(() -> {
+        try (Socket s = fakeMcpServer.accept()) {
+          InputStream in = s.getInputStream();
+          ByteArrayOutputStream hdrBuf = new ByteArrayOutputStream();
+          int state = 0;
+          while (hdrBuf.size() < 16_384) {
+            int b = in.read();
+            if (b < 0) break;
+            hdrBuf.write(b);
+            if (state == 0 && b == '\r') state = 1;
+            else if (state == 1 && b == '\n') state = 2;
+            else if (state == 2 && b == '\r') state = 3;
+            else if (state == 3 && b == '\n') break;
+            else state = (b == '\r') ? 1 : 0;
+          }
+          String hdrText = hdrBuf.toString(StandardCharsets.ISO_8859_1.name());
+          int contentLen = 0;
+          for (String line : hdrText.split("\r\n")) {
+            int colon = line.indexOf(':');
+            if (colon > 0) {
+              String k = line.substring(0, colon).trim().toLowerCase();
+              String v = line.substring(colon + 1).trim();
+              if ("content-length".equals(k)) contentLen = Integer.parseInt(v);
+              if ("mcp-session-id".equals(k)) seenMcpSessionHeader.set(v);
+            }
+          }
+          byte[] body = new byte[contentLen];
+          int off = 0;
+          while (off < contentLen) {
+            int n = in.read(body, off, contentLen - off);
+            if (n < 0) break;
+            off += n;
+          }
+          seenMcpBody.set(new String(body, StandardCharsets.UTF_8));
+          byte[] respBytes = mcpRespPayload.getBytes(StandardCharsets.UTF_8);
+          String httpResp =
+              "HTTP/1.1 200 OK\r\n"
+                  + "Content-Type: application/json; charset=utf-8\r\n"
+                  + "Mcp-Session-Id: sess-beta21\r\n"
+                  + "Content-Length: " + respBytes.length + "\r\n"
+                  + "Connection: close\r\n\r\n";
+          OutputStream os = s.getOutputStream();
+          os.write(httpResp.getBytes(StandardCharsets.ISO_8859_1));
+          os.write(respBytes);
+          os.flush();
+        } catch (Throwable ignored) {}
+      });
+      mcpThread.setDaemon(true);
+      mcpThread.start();
+
+      Thread relayThread = new Thread(() -> {
+        try (Socket s = fakeRelayServer.accept()) {
+          InputStream in = s.getInputStream();
+          OutputStream out = s.getOutputStream();
+          ByteArrayOutputStream hdrBuf = new ByteArrayOutputStream();
+          int state = 0;
+          while (hdrBuf.size() < 16_384) {
+            int b = in.read();
+            if (b < 0) break;
+            hdrBuf.write(b);
+            if (state == 0 && b == '\r') state = 1;
+            else if (state == 1 && b == '\n') state = 2;
+            else if (state == 2 && b == '\r') state = 3;
+            else if (state == 3 && b == '\n') break;
+            else state = (b == '\r') ? 1 : 0;
+          }
+          String hdrText = hdrBuf.toString(StandardCharsets.ISO_8859_1.name());
+          String wsKey = "";
+          for (String line : hdrText.split("\r\n")) {
+            int colon = line.indexOf(':');
+            if (colon > 0) {
+              String k = line.substring(0, colon).trim().toLowerCase();
+              String v = line.substring(colon + 1).trim();
+              if ("sec-websocket-key".equals(k)) wsKey = v;
+              if ("x-relay-token".equals(k)) seenRelayToken.set(v);
+            }
+          }
+          String accept = VeilMcpRelayClient.computeWebSocketAccept(wsKey);
+          String handshakeResp =
+              "HTTP/1.1 101 Switching Protocols\r\n"
+                  + "Upgrade: websocket\r\n"
+                  + "Connection: Upgrade\r\n"
+                  + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+          out.write(handshakeResp.getBytes(StandardCharsets.ISO_8859_1));
+          out.flush();
+
+          // Read initial {"type":"ping"} from client
+          VeilMcpRelayClient.WsFrame initPing = VeilMcpRelayClient.readFrame(in, 1024 * 1024);
+          JSONObject initJson = new JSONObject(new String(initPing.payload, StandardCharsets.UTF_8));
+          assertEquals("ping", initJson.getString("type"));
+
+          // Send server-initiated unmasked WS PING(0x9) and verify PONG(0xA)
+          byte[] pingPayload = "srv-hb".getBytes(StandardCharsets.UTF_8);
+          byte[] srvPing = new byte[2 + pingPayload.length];
+          srvPing[0] = (byte) 0x89;
+          srvPing[1] = (byte) pingPayload.length;
+          System.arraycopy(pingPayload, 0, srvPing, 2, pingPayload.length);
+          out.write(srvPing);
+          out.flush();
+
+          VeilMcpRelayClient.WsFrame pongFrame = VeilMcpRelayClient.readFrame(in, 1024 * 1024);
+          if (pongFrame.opcode == 0xA
+              && "srv-hb".equals(new String(pongFrame.payload, StandardCharsets.UTF_8))) {
+            sawPong.set(true);
+          }
+
+          // Send fragmented http_req across 2 WS frames (opcode 0x1 FIN=0, then 0x0 FIN=1)
+          JSONObject reqHeaders = new JSONObject();
+          reqHeaders.put("Content-Type", "application/json");
+          reqHeaders.put("Mcp-Session-Id", "req-sess-1");
+          JSONObject reqMsg = new JSONObject();
+          reqMsg.put("type", "http_req");
+          reqMsg.put("id", "req-beta21-1");
+          reqMsg.put("method", "POST");
+          reqMsg.put("path", "/mcp");
+          reqMsg.put("headers", reqHeaders);
+          reqMsg.put("bodyB64",
+              Base64.getEncoder().encodeToString(mcpReqPayload.getBytes(StandardCharsets.UTF_8)));
+
+          byte[] fullBytes = reqMsg.toString().getBytes(StandardCharsets.UTF_8);
+          int split = fullBytes.length / 2;
+          byte[] part1 = Arrays.copyOfRange(fullBytes, 0, split);
+          byte[] part2 = Arrays.copyOfRange(fullBytes, split, fullBytes.length);
+
+          // Unmasked server frames
+          out.write(buildUnmaskedServerFrame(false, 0x1, part1));
+          out.write(buildUnmaskedServerFrame(true, 0x0, part2));
+          out.flush();
+
+          // Wait for http_res frame
+          while (true) {
+            VeilMcpRelayClient.WsFrame f = VeilMcpRelayClient.readFrame(in, 4 * 1024 * 1024);
+            if (f.opcode == 0x1) {
+              JSONObject j = new JSONObject(new String(f.payload, StandardCharsets.UTF_8));
+              if ("http_res".equals(j.optString("type"))) {
+                seenHttpRes.set(j);
+                httpResLatch.countDown();
+                break;
+              }
+            }
+          }
+        } catch (Throwable ignored) {}
+      });
+      relayThread.setDaemon(true);
+      relayThread.start();
+
+      VeilMcpRelayClient client = new VeilMcpRelayClient();
+      client.addStatusListener(snapshot -> {
+        if (snapshot.status == VeilMcpRelayClient.Status.CONNECTED) {
+          connectedLatch.countDown();
+        } else if (snapshot.status == VeilMcpRelayClient.Status.STOPPED) {
+          stoppedLatch.countDown();
+        }
+      });
+
+      client.start(
+          "ws://127.0.0.1:" + relayPort + "/_veil_mcp_agent",
+          expectedRelayToken,
+          VeilMcpRelayClient.PROXY_MODE_DIRECT,
+          "",
+          mcpPort
+      );
+
+      assertTrue("Relay client must reach CONNECTED", connectedLatch.await(5, TimeUnit.SECONDS));
+      assertTrue("Relay client must reply http_res", httpResLatch.await(5, TimeUnit.SECONDS));
+      assertEquals(expectedRelayToken, seenRelayToken.get());
+      assertTrue("Relay client must answer WS PING with PONG", sawPong.get());
+      assertEquals("req-sess-1", seenMcpSessionHeader.get());
+      assertEquals(mcpReqPayload, seenMcpBody.get());
+
+      JSONObject res = seenHttpRes.get();
+      assertNotNull(res);
+      assertEquals("req-beta21-1", res.getString("id"));
+      assertEquals(200, res.getInt("status"));
+      String decodedBody = new String(
+          Base64.getDecoder().decode(res.getString("bodyB64")), StandardCharsets.UTF_8);
+      assertEquals(mcpRespPayload, decodedBody);
+      assertEquals("sess-beta21", res.getJSONObject("headers").optString("Mcp-Session-Id"));
+
+      client.stop();
+      assertTrue("Relay client must reach STOPPED", stoppedLatch.await(3, TimeUnit.SECONDS));
+      assertFalse(client.isStarted());
+      client.shutdown();
+    }
+
+    // 5. VeilKeepAliveService relay state & notification text contracts
+    VeilKeepAliveService.resetStateForTests();
+    try {
+      assertFalse(VeilKeepAliveService.shouldServiceRun(false, false, false));
+      assertTrue(VeilKeepAliveService.shouldServiceRun(false, false, true));
+      assertTrue(VeilKeepAliveService.shouldServiceRun(false, true, true));
+
+      assertEquals(
+          "Veil MCP + 远程中继在线",
+          VeilKeepAliveService.buildNotificationTitle(false, true, true, true));
+      assertEquals(
+          "MCP + 远程中继在线 · 端口 3090",
+          VeilKeepAliveService.buildNotificationText(false, 0, true, 3090, "127.0.0.1", true, true));
+      assertEquals(
+          "MCP 在线 · 远程中继重连中",
+          VeilKeepAliveService.buildNotificationText(false, 0, true, 3090, "127.0.0.1", true, false));
+      assertEquals(
+          "Veil 远程中继运行中",
+          VeilKeepAliveService.buildNotificationTitle(false, false, true, false));
+
+      VeilKeepAliveService.syncMcpRelayState(null, true, true);
+      assertTrue(VeilKeepAliveService.isMcpRelayActive());
+      assertTrue(VeilKeepAliveService.isMcpRelayConnected());
+      VeilKeepAliveService.syncMcpRelayState(null, false, false);
+      assertFalse(VeilKeepAliveService.isMcpRelayActive());
+      assertFalse(VeilKeepAliveService.isMcpRelayConnected());
+    } finally {
+      VeilKeepAliveService.resetStateForTests();
+    }
+
+    // 6. Security contract: zero hardcoded real relay domains or tokens
+    File relayClientFile = resolveGeckoAppFile("src/main/java/com/acid/browser/VeilMcpRelayClient.java");
+    String relaySrc = new String(Files.readAllBytes(relayClientFile.toPath()), StandardCharsets.UTF_8);
+    File mcpSheetFile = resolveGeckoAppFile("src/main/java/com/acid/browser/McpSheet.java");
+    String mcpSheetSrc = new String(Files.readAllBytes(mcpSheetFile.toPath()), StandardCharsets.UTF_8);
+    assertFalse("No real relay domain in VeilMcpRelayClient", relaySrc.contains("ziro.eu.cc"));
+    assertFalse("No real relay domain in McpSheet", mcpSheetSrc.contains("ziro.eu.cc"));
+    assertTrue("McpSheet must use example placeholder", mcpSheetSrc.contains("wss://relay.example.com/_veil_mcp_agent"));
+  }
+
+  private static byte[] buildUnmaskedServerFrame(boolean fin, int opcode, byte[] payload) {
+    int len = payload.length;
+    int hdrLen = len < 126 ? 2 : 4;
+    byte[] out = new byte[hdrLen + len];
+    out[0] = (byte) ((fin ? 0x80 : 0x00) | (opcode & 0x0F));
+    if (len < 126) {
+      out[1] = (byte) len;
+    } else {
+      out[1] = 126;
+      out[2] = (byte) ((len >>> 8) & 0xFF);
+      out[3] = (byte) (len & 0xFF);
+    }
+    System.arraycopy(payload, 0, out, hdrLen, len);
+    return out;
   }
 
   private static File resolveGeckoAppFile(String relativeToApp) {

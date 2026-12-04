@@ -455,6 +455,26 @@ public final class AcidSettings {
         "mcp_auth_token", null, "", "MCP 访问令牌", false, true
     ));
 
+    public static final BoolKey MCP_RELAY_ENABLED = register(new BoolKey(
+        "mcp_relay_enabled", null, false, "MCP 远程中继开关", false, false
+    ));
+
+    public static final StringKey MCP_RELAY_URL = register(new StringKey(
+        "mcp_relay_url", null, "", "MCP 远程中继地址", false, true
+    ));
+
+    public static final StringKey MCP_RELAY_TOKEN = register(new StringKey(
+        "mcp_relay_token", null, "", "MCP 远程中继令牌", false, true
+    ));
+
+    public static final StringKey MCP_RELAY_PROXY_MODE = register(new StringKey(
+        "mcp_relay_proxy_mode", null, "auto", "MCP 远程中继出口通道", false, true
+    ));
+
+    public static final StringKey MCP_RELAY_PROXY_URL = register(new StringKey(
+        "mcp_relay_proxy_url", null, "", "MCP 远程中继自定义代理", false, true
+    ));
+
     // Internal persisted state (not exported to settings.json)
     public static final IntKey ADBLOCK_BLOCKED_COUNT = register(new IntKey(
         "adblock_blocked_count", null, 0, "累计拦截次数", false

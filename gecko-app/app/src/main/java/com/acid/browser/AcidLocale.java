@@ -821,6 +821,14 @@ public final class AcidLocale {
                     .replace(" 运行中 · ", " running · ")
                     .replace(" 条保活规则活跃", " keep-alive rules active");
         }
+        if (s.startsWith("MCP + 远程中继在线 · 端口 ")) {
+            return s.replace("MCP + 远程中继在线 · 端口 ", "MCP + Remote Relay Online · Port ")
+                    .replace(" 条保活规则", " keep-alive rules");
+        }
+        if (s.startsWith("MCP :") && s.contains("远程中继重连中")) {
+            return s.replace(" 在线 · 远程中继重连中 · ", " online · Relay reconnecting · ")
+                    .replace(" 条规则", " rules");
+        }
         if (s.startsWith("已复制") && s.endsWith("到剪贴板")) {
             return "Copied to clipboard";
         }
@@ -2040,5 +2048,35 @@ public final class AcidLocale {
         EN_MAP.put("」吗？其本地存储也会被一并删除。", "\"? Local storage will also be removed.");
         EN_MAP.put("已卸载扩展", "Extension uninstalled");
         EN_MAP.put(" · 当前为受保护页面，请在普通网页使用", " · Protected page; use on normal websites");
+
+        // Beta.21: Native Remote MCP Relay
+        EN_MAP.put("远程中继 (云端连控)", "Remote Relay (Cloud Control)");
+        EN_MAP.put("远程中继", "Remote Relay");
+        EN_MAP.put("中继地址", "Relay URL");
+        EN_MAP.put("访问令牌", "Access Token");
+        EN_MAP.put("输入 Relay Token", "Enter Relay Token");
+        EN_MAP.put("出口通道", "Exit Proxy");
+        EN_MAP.put("自动", "Auto");
+        EN_MAP.put("自定义代理", "Custom Proxy");
+        EN_MAP.put("直连", "Direct");
+        EN_MAP.put("保存并连接", "Save & Connect");
+        EN_MAP.put("未开启", "Off");
+        EN_MAP.put("连接中...", "Connecting...");
+        EN_MAP.put("重连中...", "Reconnecting...");
+        EN_MAP.put("重连中: ", "Reconnecting: ");
+        EN_MAP.put("连接错误", "Connection Error");
+        EN_MAP.put("已连接", "Connected");
+        EN_MAP.put("经 ", "via ");
+        EN_MAP.put(" 次请求", " reqs");
+        EN_MAP.put("远程中继正在连接...", "Connecting remote relay...");
+        EN_MAP.put("已停止远程中继", "Remote relay stopped");
+        EN_MAP.put("请填写有效的中继地址 (wss:// 或 ws://)", "Enter a valid relay URL (wss:// or ws://)");
+        EN_MAP.put("请填写远程中继访问令牌", "Enter remote relay access token");
+        EN_MAP.put("请填写有效的自定义代理地址 (如 http://127.0.0.1:7890)", "Enter a valid proxy URL (e.g. http://127.0.0.1:7890)");
+        EN_MAP.put("Veil MCP + 远程中继在线", "Veil MCP + Remote Relay Online");
+        EN_MAP.put("Veil 远程中继运行中", "Veil Remote Relay Running");
+        EN_MAP.put("MCP 在线 · 远程中继重连中", "MCP Online · Relay Reconnecting");
+        EN_MAP.put("远程中继在线 · 等待本地 MCP", "Remote Relay Online · Waiting for Local MCP");
+        EN_MAP.put("远程中继重连中 · 点击返回浏览器", "Remote Relay Reconnecting · Tap to return");
     }
 }

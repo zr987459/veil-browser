@@ -64,6 +64,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     private BrowserDataStore mDataStore;
     private BrowserController mController;
     private HttpControlServer mHttpServer;
+    private VeilMcpRelayClient mMcpRelayClient;
     private AcidAgentLoop mAgentLoop;
     private final OverlayStackManager mOverlayStack = new OverlayStackManager();
 
@@ -591,6 +592,29 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
         initViewportOverlays();
         mHttpServer = new HttpControlServer(mController, HttpControlServer.DEFAULT_PORT);
+        mMcpRelayClient = new VeilMcpRelayClient(new VeilMcpRelayClient.LocalProxyPortProvider() {
+            @Override
+            public int getActiveProxyPort() {
+                return mController != null ? mController.getLiveLocalProxyPort() : 0;
+            }
+        });
+        mMcpRelayClient.addStatusListener(new VeilMcpRelayClient.StatusListener() {
+            @Override
+            public void onStatusChanged(final VeilMcpRelayClient.StatusSnapshot snapshot) {
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        boolean relayActive = mMcpRelayClient != null && mMcpRelayClient.isStarted();
+                        boolean relayConn = snapshot != null
+                            && snapshot.status == VeilMcpRelayClient.Status.CONNECTED;
+                        VeilKeepAliveService.syncMcpRelayState(
+                            BrowserActivity.this, relayActive, relayConn
+                        );
+                    }
+                });
+            }
+        });
         initModalSheets();
         updateContainerBadge();
 
@@ -647,6 +671,9 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                         updateMenuSheetCards();
                         if (mSettingsSheet != null) {
                             mSettingsSheet.setMcpRunning(success);
+                        }
+                        if (success) {
+                            maybeAutoStartMcpRelay();
                         }
                     }
                 }
@@ -1251,7 +1278,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
 
         // 10. MCP Control Gateway & Security Sheet
         mMcpSheet = new McpSheet(
-            this, mDataStore, mHttpServer,
+            this, mDataStore, mHttpServer, mMcpRelayClient,
             new McpSheet.OnMcpActionListener() {
                 @Override
                 public void onToggleMcpServer(boolean enable) {
@@ -1265,6 +1292,20 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 @Override
                 public void onRestartMcpServer() {
                     restartMcpServerInternal();
+                }
+
+                @Override
+                public void onStartMcpRelay(String url, String token, String proxyMode, String proxyUrl) {
+                    startMcpRelayInternal(url, token, proxyMode, proxyUrl, true);
+                }
+
+                @Override
+                public void onStopMcpRelay() {
+                    if (mDataStore != null) {
+                        mDataStore.setMcpRelayEnabled(false);
+                    }
+                    stopMcpRelayInternal();
+                    AcidFeedback.info(BrowserActivity.this, "已停止远程中继");
                 }
             }
         );
@@ -3123,6 +3164,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                     mDataStore.setMcpServerEnabled(true);
                     AcidFeedback.ok(BrowserActivity.this,
                         "MCP 服务已启动 (" + (lan ? "0.0.0.0:3090 局域网模式" : "127.0.0.1:3090 本机模式") + ")");
+                    maybeAutoStartMcpRelay();
                 } else {
                     mDataStore.setMcpServerEnabled(false);
                     AcidFeedback.error(BrowserActivity.this,
@@ -3141,6 +3183,7 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
     }
 
     private void stopMcpServerInternal() {
+        stopMcpRelayInternal();
         if (mHttpServer == null) return;
         if (mHttpServer.isRunning()) {
             mHttpServer.stop();
@@ -3155,6 +3198,95 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         if (mMcpSheet != null) {
             mMcpSheet.renderContent();
         }
+    }
+
+    private void maybeAutoStartMcpRelay() {
+        if (mDataStore == null || mMcpRelayClient == null) return;
+        if (!mDataStore.isMcpRelayEnabled()) return;
+        String url = mDataStore.getMcpRelayUrl();
+        String token = mDataStore.getMcpRelayToken();
+        if (VeilMcpRelayClient.normalizeRelayUrl(url) == null || token == null || token.trim().isEmpty()) {
+            return;
+        }
+        startMcpRelayInternal(
+            url,
+            token,
+            mDataStore.getMcpRelayProxyMode(),
+            mDataStore.getMcpRelayProxyUrl(),
+            false
+        );
+    }
+
+    private void startMcpRelayInternal(
+        final String url,
+        final String token,
+        final String proxyMode,
+        final String proxyUrl,
+        final boolean userInitiated
+    ) {
+        if (mMcpRelayClient == null || mDataStore == null) return;
+        final String cleanMode = VeilMcpRelayClient.normalizeProxyMode(proxyMode);
+        mDataStore.setMcpRelayUrl(url);
+        mDataStore.setMcpRelayToken(token);
+        mDataStore.setMcpRelayProxyMode(cleanMode);
+        mDataStore.setMcpRelayProxyUrl(proxyUrl);
+        mDataStore.setMcpRelayEnabled(true);
+
+        if (mHttpServer != null && !mHttpServer.isRunning()) {
+            maybeRequestPostNotificationsForMcp();
+            final boolean lan = mDataStore.isMcpLanEnabled();
+            mHttpServer.start(new HttpControlServer.StartCallback() {
+                @Override
+                public void onStartResult(boolean success, String errorMessage) {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (success) {
+                        mDataStore.setMcpServerEnabled(true);
+                        updateMenuSheetCards();
+                        if (mSettingsSheet != null) {
+                            mSettingsSheet.setMcpRunning(true);
+                            mSettingsSheet.refresh();
+                        }
+                        mMcpRelayClient.start(
+                            url, token, cleanMode, proxyUrl, mHttpServer.getPort()
+                        );
+                        VeilKeepAliveService.syncMcpRelayState(
+                            BrowserActivity.this, true, mMcpRelayClient.isConnected()
+                        );
+                        if (mMcpSheet != null) {
+                            mMcpSheet.renderContent();
+                        }
+                        if (userInitiated) {
+                            AcidFeedback.ok(BrowserActivity.this,
+                                "MCP 服务已启动 (" + (lan ? "0.0.0.0:3090 局域网模式" : "127.0.0.1:3090 本机模式") + ")");
+                        }
+                    } else {
+                        mDataStore.setMcpServerEnabled(false);
+                        mDataStore.setMcpRelayEnabled(false);
+                        VeilKeepAliveService.syncMcpRelayState(BrowserActivity.this, false, false);
+                        if (mMcpSheet != null) {
+                            mMcpSheet.renderContent();
+                        }
+                        AcidFeedback.error(BrowserActivity.this,
+                            "MCP 服务启动失败" + (errorMessage != null && !errorMessage.isEmpty() ? ": " + errorMessage : ""));
+                    }
+                }
+            });
+            return;
+        }
+
+        int port = mHttpServer != null ? mHttpServer.getPort() : HttpControlServer.DEFAULT_PORT;
+        mMcpRelayClient.start(url, token, cleanMode, proxyUrl, port);
+        VeilKeepAliveService.syncMcpRelayState(this, true, mMcpRelayClient.isConnected());
+        if (userInitiated) {
+            AcidFeedback.info(this, "远程中继正在连接...");
+        }
+    }
+
+    private void stopMcpRelayInternal() {
+        if (mMcpRelayClient != null) {
+            mMcpRelayClient.stop();
+        }
+        VeilKeepAliveService.syncMcpRelayState(this, false, false);
     }
 
     private void restartMcpServerInternal() {
@@ -3881,6 +4013,11 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                         true,
                         mHttpServer.getPort(),
                         mHttpServer.isLanBound() ? "0.0.0.0" : "127.0.0.1"
+                    );
+                }
+                if (mMcpRelayClient != null && mMcpRelayClient.isStarted()) {
+                    VeilKeepAliveService.syncMcpRelayState(
+                        this, true, mMcpRelayClient.isConnected()
                     );
                 }
             } else {
@@ -5340,8 +5477,14 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
         if (mAgentLoop != null) {
             mAgentLoop.stopLoop();
         }
+        if (mMcpRelayClient != null) {
+            mMcpRelayClient.shutdown();
+        }
         if (mHttpServer != null) {
             mHttpServer.stop();
+        }
+        if (mMcpSheet != null) {
+            mMcpSheet.detach();
         }
         if (mWindowPixelCopyCapturer != null) {
             mWindowPixelCopyCapturer.shutdown();

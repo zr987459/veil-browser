@@ -41,6 +41,8 @@ public class VeilKeepAliveService extends Service {
     public static final String EXTRA_MCP_RUNNING = "mcp_running";
     public static final String EXTRA_MCP_PORT = "mcp_port";
     public static final String EXTRA_MCP_HOST = "mcp_host";
+    public static final String EXTRA_MCP_RELAY_ENABLED = "mcp_relay_enabled";
+    public static final String EXTRA_MCP_RELAY_CONNECTED = "mcp_relay_connected";
 
     private static final Object STATE_LOCK = new Object();
     private static boolean sRuleKeepAliveEnabled = false;
@@ -48,6 +50,8 @@ public class VeilKeepAliveService extends Service {
     private static boolean sMcpRunning = false;
     private static int sMcpPort = HttpControlServer.DEFAULT_PORT;
     private static String sMcpHost = "127.0.0.1";
+    private static boolean sMcpRelayEnabled = false;
+    private static boolean sMcpRelayConnected = false;
     private static WeakReference<Runnable> sMcpStopHandlerRef = new WeakReference<Runnable>(null);
 
     private static volatile boolean sRunning = false;
@@ -68,8 +72,28 @@ public class VeilKeepAliveService extends Service {
         }
     }
 
+    public static boolean isMcpRelayActive() {
+        synchronized (STATE_LOCK) {
+            return sMcpRelayEnabled;
+        }
+    }
+
+    public static boolean isMcpRelayConnected() {
+        synchronized (STATE_LOCK) {
+            return sMcpRelayEnabled && sMcpRelayConnected;
+        }
+    }
+
     public static boolean shouldServiceRun(boolean ruleKeepAliveEnabled, boolean mcpRunning) {
         return ruleKeepAliveEnabled || mcpRunning;
+    }
+
+    public static boolean shouldServiceRun(
+        boolean ruleKeepAliveEnabled,
+        boolean mcpRunning,
+        boolean mcpRelayEnabled
+    ) {
+        return ruleKeepAliveEnabled || mcpRunning || mcpRelayEnabled;
     }
 
     public static String buildNotificationTitle(boolean ruleKeepAliveEnabled, boolean mcpRunning) {
@@ -80,6 +104,27 @@ public class VeilKeepAliveService extends Service {
             return AcidLocale.tr("Veil MCP 服务运行中");
         }
         return AcidLocale.tr("Veil 登录态保活运行中");
+    }
+
+    public static String buildNotificationTitle(
+        boolean ruleKeepAliveEnabled,
+        boolean mcpRunning,
+        boolean mcpRelayEnabled,
+        boolean mcpRelayConnected
+    ) {
+        if (!mcpRelayEnabled) {
+            return buildNotificationTitle(ruleKeepAliveEnabled, mcpRunning);
+        }
+        if (ruleKeepAliveEnabled) {
+            return AcidLocale.tr("Veil 后台保活运行中");
+        }
+        if (mcpRunning && mcpRelayConnected) {
+            return AcidLocale.tr("Veil MCP + 远程中继在线");
+        }
+        if (mcpRunning) {
+            return AcidLocale.tr("Veil MCP 服务运行中");
+        }
+        return AcidLocale.tr("Veil 远程中继运行中");
     }
 
     public static String buildNotificationText(
@@ -111,6 +156,35 @@ public class VeilKeepAliveService extends Service {
             : AcidLocale.tr("低功耗后台保活已就绪，点击返回浏览器");
     }
 
+    public static String buildNotificationText(
+        boolean ruleKeepAliveEnabled,
+        int activeRuleCount,
+        boolean mcpRunning,
+        int mcpPort,
+        String mcpHost,
+        boolean mcpRelayEnabled,
+        boolean mcpRelayConnected
+    ) {
+        if (!mcpRelayEnabled) {
+            return buildNotificationText(ruleKeepAliveEnabled, activeRuleCount, mcpRunning, mcpPort, mcpHost);
+        }
+        int resolvedPort = mcpPort > 0 ? mcpPort : HttpControlServer.DEFAULT_PORT;
+        int safeCount = Math.max(0, activeRuleCount);
+        if (mcpRunning && mcpRelayConnected) {
+            if (ruleKeepAliveEnabled) {
+                return AcidLocale.tr("MCP + 远程中继在线 · 端口 " + resolvedPort + " · " + safeCount + " 条保活规则");
+            }
+            return AcidLocale.tr("MCP + 远程中继在线 · 端口 " + resolvedPort);
+        }
+        if (mcpRunning) {
+            if (ruleKeepAliveEnabled) {
+                return AcidLocale.tr("MCP :" + resolvedPort + " 在线 · 远程中继重连中 · " + safeCount + " 条规则");
+            }
+            return AcidLocale.tr("MCP 在线 · 远程中继重连中");
+        }
+        return AcidLocale.tr(mcpRelayConnected ? "远程中继在线 · 等待本地 MCP" : "远程中继重连中 · 点击返回浏览器");
+    }
+
     public static void setMcpStopHandler(Runnable handler) {
         synchronized (STATE_LOCK) {
             sMcpStopHandlerRef = new WeakReference<Runnable>(handler);
@@ -124,6 +198,8 @@ public class VeilKeepAliveService extends Service {
             sMcpRunning = false;
             sMcpPort = HttpControlServer.DEFAULT_PORT;
             sMcpHost = "127.0.0.1";
+            sMcpRelayEnabled = false;
+            sMcpRelayConnected = false;
             sMcpStopHandlerRef = new WeakReference<Runnable>(null);
         }
         sRunning = false;
@@ -154,6 +230,14 @@ public class VeilKeepAliveService extends Service {
         applyCombinedServiceState(context);
     }
 
+    public static void syncMcpRelayState(Context context, boolean enabled, boolean connected) {
+        synchronized (STATE_LOCK) {
+            sMcpRelayEnabled = enabled;
+            sMcpRelayConnected = enabled && connected;
+        }
+        applyCombinedServiceState(context);
+    }
+
     private static void applyCombinedServiceState(Context context) {
         if (context == null) return;
         final boolean ruleEnabled;
@@ -161,12 +245,16 @@ public class VeilKeepAliveService extends Service {
         final boolean mcpRunning;
         final int mcpPort;
         final String mcpHost;
+        final boolean relayEnabled;
+        final boolean relayConnected;
         synchronized (STATE_LOCK) {
             ruleEnabled = sRuleKeepAliveEnabled;
             ruleCount = sActiveRuleCount;
             mcpRunning = sMcpRunning;
             mcpPort = sMcpPort;
             mcpHost = sMcpHost;
+            relayEnabled = sMcpRelayEnabled;
+            relayConnected = sMcpRelayConnected;
         }
         Context app;
         try {
@@ -176,7 +264,7 @@ public class VeilKeepAliveService extends Service {
             app = context;
         }
 
-        if (shouldServiceRun(ruleEnabled, mcpRunning)) {
+        if (shouldServiceRun(ruleEnabled, mcpRunning, relayEnabled)) {
             try {
                 Intent intent = new Intent(app, VeilKeepAliveService.class);
                 intent.setAction(ACTION_START);
@@ -185,6 +273,8 @@ public class VeilKeepAliveService extends Service {
                 intent.putExtra(EXTRA_MCP_RUNNING, mcpRunning);
                 intent.putExtra(EXTRA_MCP_PORT, mcpPort);
                 intent.putExtra(EXTRA_MCP_HOST, mcpHost);
+                intent.putExtra(EXTRA_MCP_RELAY_ENABLED, relayEnabled);
+                intent.putExtra(EXTRA_MCP_RELAY_CONNECTED, relayConnected);
                 if (Build.VERSION.SDK_INT >= 26) {
                     app.startForegroundService(intent);
                 } else {
@@ -207,6 +297,8 @@ public class VeilKeepAliveService extends Service {
             sRuleKeepAliveEnabled = false;
             sActiveRuleCount = 0;
             sMcpRunning = false;
+            sMcpRelayEnabled = false;
+            sMcpRelayConnected = false;
         }
         if (context == null) return;
         Context app;
@@ -246,6 +338,8 @@ public class VeilKeepAliveService extends Service {
             final Runnable handler;
             synchronized (STATE_LOCK) {
                 sMcpRunning = false;
+                sMcpRelayEnabled = false;
+                sMcpRelayConnected = false;
                 ruleEnabled = sRuleKeepAliveEnabled;
                 ruleCount = sActiveRuleCount;
                 mcpPort = sMcpPort;
@@ -253,8 +347,8 @@ public class VeilKeepAliveService extends Service {
                 handler = sMcpStopHandlerRef.get();
             }
             dispatchMcpStopRequested(handler);
-            if (shouldServiceRun(ruleEnabled, false)) {
-                enterForegroundSafely(ruleEnabled, ruleCount, false, mcpPort, mcpHost);
+            if (shouldServiceRun(ruleEnabled, false, false)) {
+                enterForegroundSafely(ruleEnabled, ruleCount, false, mcpPort, mcpHost, false, false);
                 return START_STICKY;
             }
             stopForegroundCompat();
@@ -267,6 +361,8 @@ public class VeilKeepAliveService extends Service {
         final boolean mcpRunning;
         final int mcpPort;
         final String mcpHost;
+        final boolean relayEnabled;
+        final boolean relayConnected;
         synchronized (STATE_LOCK) {
             if (intent != null && intent.hasExtra(EXTRA_RULE_ENABLED)) {
                 sRuleKeepAliveEnabled = intent.getBooleanExtra(EXTRA_RULE_ENABLED, sRuleKeepAliveEnabled);
@@ -285,21 +381,29 @@ public class VeilKeepAliveService extends Service {
                 String h = intent.getStringExtra(EXTRA_MCP_HOST);
                 if (h != null && !h.trim().isEmpty()) sMcpHost = h.trim();
             }
+            if (intent != null && intent.hasExtra(EXTRA_MCP_RELAY_ENABLED)) {
+                sMcpRelayEnabled = intent.getBooleanExtra(EXTRA_MCP_RELAY_ENABLED, sMcpRelayEnabled);
+            }
+            if (intent != null && intent.hasExtra(EXTRA_MCP_RELAY_CONNECTED)) {
+                sMcpRelayConnected = intent.getBooleanExtra(EXTRA_MCP_RELAY_CONNECTED, sMcpRelayConnected);
+            }
             ruleEnabled = sRuleKeepAliveEnabled;
             ruleCount = sActiveRuleCount;
             mcpRunning = sMcpRunning;
             mcpPort = sMcpPort;
             mcpHost = sMcpHost;
+            relayEnabled = sMcpRelayEnabled;
+            relayConnected = sMcpRelayConnected;
         }
 
-        boolean shouldRun = shouldServiceRun(ruleEnabled, mcpRunning);
+        boolean shouldRun = shouldServiceRun(ruleEnabled, mcpRunning, relayEnabled);
         if (!shouldRun && intent == null) {
             stopForegroundCompat();
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        enterForegroundSafely(ruleEnabled, ruleCount, mcpRunning, mcpPort, mcpHost);
+        enterForegroundSafely(ruleEnabled, ruleCount, mcpRunning, mcpPort, mcpHost, relayEnabled, relayConnected);
         if (!shouldRun) {
             stopForegroundCompat();
             stopSelf();
@@ -335,10 +439,14 @@ public class VeilKeepAliveService extends Service {
         int ruleCount,
         boolean mcpRunning,
         int mcpPort,
-        String mcpHost
+        String mcpHost,
+        boolean relayEnabled,
+        boolean relayConnected
     ) {
         try {
-            Notification notification = buildNotification(ruleEnabled, ruleCount, mcpRunning, mcpPort, mcpHost);
+            Notification notification = buildNotification(
+                ruleEnabled, ruleCount, mcpRunning, mcpPort, mcpHost, relayEnabled, relayConnected
+            );
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -380,7 +488,9 @@ public class VeilKeepAliveService extends Service {
         int ruleCount,
         boolean mcpRunning,
         int mcpPort,
-        String mcpHost
+        String mcpHost,
+        boolean relayEnabled,
+        boolean relayConnected
     ) {
         ensureNotificationChannel();
 
@@ -393,8 +503,10 @@ public class VeilKeepAliveService extends Service {
         }
         PendingIntent pi = PendingIntent.getActivity(this, 0, launch, piFlags);
 
-        String title = buildNotificationTitle(ruleEnabled, mcpRunning);
-        String body = buildNotificationText(ruleEnabled, ruleCount, mcpRunning, mcpPort, mcpHost);
+        String title = buildNotificationTitle(ruleEnabled, mcpRunning, relayEnabled, relayConnected);
+        String body = buildNotificationText(
+            ruleEnabled, ruleCount, mcpRunning, mcpPort, mcpHost, relayEnabled, relayConnected
+        );
 
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= 26) {
@@ -410,7 +522,7 @@ public class VeilKeepAliveService extends Service {
             .setOnlyAlertOnce(true)
             .setContentIntent(pi);
 
-        if (mcpRunning) {
+        if (mcpRunning || relayEnabled) {
             Intent stopMcpIntent = new Intent(this, VeilKeepAliveService.class);
             stopMcpIntent.setAction(ACTION_STOP_MCP);
             PendingIntent stopMcpPi = PendingIntent.getService(this, 1, stopMcpIntent, piFlags);

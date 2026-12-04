@@ -936,6 +936,55 @@ public class BrowserDataStore {
         set(AcidSettings.MCP_AUTH_TOKEN, token != null ? token.trim() : "");
     }
 
+    public boolean isMcpRelayEnabled() {
+        return get(AcidSettings.MCP_RELAY_ENABLED).booleanValue();
+    }
+
+    public void setMcpRelayEnabled(boolean enabled) {
+        set(AcidSettings.MCP_RELAY_ENABLED, Boolean.valueOf(enabled));
+    }
+
+    public String getMcpRelayUrl() {
+        return get(AcidSettings.MCP_RELAY_URL);
+    }
+
+    public void setMcpRelayUrl(String url) {
+        set(AcidSettings.MCP_RELAY_URL, url != null ? url.trim() : "");
+    }
+
+    public String getMcpRelayToken() {
+        return get(AcidSettings.MCP_RELAY_TOKEN);
+    }
+
+    public void setMcpRelayToken(String token) {
+        set(AcidSettings.MCP_RELAY_TOKEN, token != null ? token.trim() : "");
+    }
+
+    public static String normalizeMcpRelayProxyMode(String mode) {
+        if (mode == null) return "auto";
+        String m = mode.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("custom".equals(m) || "direct".equals(m) || "auto".equals(m)) {
+            return m;
+        }
+        return "auto";
+    }
+
+    public String getMcpRelayProxyMode() {
+        return normalizeMcpRelayProxyMode(get(AcidSettings.MCP_RELAY_PROXY_MODE));
+    }
+
+    public void setMcpRelayProxyMode(String mode) {
+        set(AcidSettings.MCP_RELAY_PROXY_MODE, normalizeMcpRelayProxyMode(mode));
+    }
+
+    public String getMcpRelayProxyUrl() {
+        return get(AcidSettings.MCP_RELAY_PROXY_URL);
+    }
+
+    public void setMcpRelayProxyUrl(String proxyUrl) {
+        set(AcidSettings.MCP_RELAY_PROXY_URL, proxyUrl != null ? proxyUrl.trim() : "");
+    }
+
     // =========================================================================
     // Workspace & Browsing Data Cleanup Service
     // =========================================================================
