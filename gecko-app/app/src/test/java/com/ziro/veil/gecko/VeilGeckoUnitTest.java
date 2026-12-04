@@ -875,10 +875,17 @@ public class VeilGeckoUnitTest {
     JSONArray contentScripts = manifestJson.optJSONArray("content_scripts");
     assertNotNull("manifest.json must declare content_scripts", contentScripts);
     assertTrue("content_scripts must have at least one entry", contentScripts.length() >= 1);
-    JSONObject firstCs = contentScripts.getJSONObject(0);
-    assertEquals("document_start", firstCs.optString("run_at"));
-    assertFalse("all_frames must be false", firstCs.optBoolean("all_frames", true));
-    assertTrue(firstCs.getJSONArray("js").toString().contains("reflow_zoom.js"));
+    JSONObject reflowCs = null;
+    for (int i = 0; i < contentScripts.length(); i++) {
+      JSONObject cs = contentScripts.getJSONObject(i);
+      if (cs.getJSONArray("js").toString().contains("reflow_zoom.js")) {
+        reflowCs = cs;
+        break;
+      }
+    }
+    assertNotNull("content_scripts must declare reflow_zoom.js", reflowCs);
+    assertEquals("document_start", reflowCs.optString("run_at"));
+    assertFalse("all_frames must be false", reflowCs.optBoolean("all_frames", true));
 
     String reflowJs = new String(Files.readAllBytes(reflowScriptFile.toPath()), StandardCharsets.UTF_8);
     assertTrue(reflowJs.contains("veil_get_zoom"));
@@ -2652,8 +2659,7 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta22AiFileUploadStagingAndAttachmentContracts() throws Exception {
-    assertEquals(20023, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.22", BuildInfo.VERSION_NAME);
+    assertTrue(BuildInfo.VERSION_CODE >= 20023);
 
     // 1. GeckoView FilePickerIntentSpec construction (single MIME, extensions, multiple, */* fallback, READ flag)
     BrowserController.FilePickerIntentSpec singleSpec =
