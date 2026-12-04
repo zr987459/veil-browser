@@ -1,0 +1,1845 @@
+(function () {
+  "use strict";
+
+  var EXEMPT_PREFIXES = [
+    "about:",
+    "moz-extension:",
+    "resource:",
+    "chrome:",
+    "data:",
+    "blob:",
+    "javascript:"
+  ];
+
+  function isExemptHref(href) {
+    if (!href || typeof href !== "string") return true;
+    var low = href.trim().toLowerCase();
+    for (var i = 0; i < EXEMPT_PREFIXES.length; i++) {
+      if (low.indexOf(EXEMPT_PREFIXES[i]) === 0) return true;
+    }
+    return false;
+  }
+
+  function decodeBase64UrlUtf8(b64) {
+    if (!b64 || typeof b64 !== "string") return "";
+    var s = b64.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4 !== 0) s += "=";
+    var bin = typeof atob === "function"
+      ? atob(s)
+      : Buffer.from(s, "base64").toString("binary");
+    var bytes = [];
+    for (var i = 0; i < bin.length; i++) {
+      bytes.push(bin.charCodeAt(i) & 0xff);
+    }
+    if (typeof TextDecoder === "function") {
+      return new TextDecoder("utf-8").decode(new Uint8Array(bytes));
+    }
+    var out = "";
+    for (var j = 0; j < bytes.length; j++) {
+      var b0 = bytes[j];
+      if (b0 < 0x80) {
+        out += String.fromCharCode(b0);
+      } else if ((b0 & 0xe0) === 0xc0 && j + 1 < bytes.length) {
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | (bytes[++j] & 0x3f));
+      } else if ((b0 & 0xf0) === 0xe0 && j + 2 < bytes.length) {
+        out += String.fromCharCode(((b0 & 0x0f) << 12) | ((bytes[++j] & 0x3f) << 6) | (bytes[++j] & 0x3f));
+      } else if ((b0 & 0xf8) === 0xf0 && j + 3 < bytes.length) {
+        var cp = ((b0 & 0x07) << 18) | ((bytes[++j] & 0x3f) << 12) | ((bytes[++j] & 0x3f) << 6) | (bytes[++j] & 0x3f);
+        cp -= 0x10000;
+        out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+      }
+    }
+    return out;
+  }
+
+  function decodeEnvFromUrl(url) {
+    try {
+      if (!url || typeof url !== "string") return null;
+      var qIdx = url.indexOf("?p=");
+      if (qIdx < 0) qIdx = url.indexOf("&p=");
+      if (qIdx < 0) return null;
+      var pVal = url.slice(qIdx + 3);
+      var amp = pVal.indexOf("&");
+      if (amp >= 0) pVal = pVal.slice(0, amp);
+      if (!pVal) return null;
+      var json = decodeBase64UrlUtf8(pVal);
+      var parsed = JSON.parse(json);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function loadEnvSync(win) {
+    try {
+      var XHR = (win && win.XMLHttpRequest) || (typeof XMLHttpRequest !== "undefined" ? XMLHttpRequest : null);
+      if (!XHR) return { isolated: false };
+      var xhr = new XHR();
+      xhr.open("GET", "https://__veil_fp__.invalid/cfg?t=" + Date.now(), false);
+      xhr.send(null);
+      var fromUrl = xhr.responseURL ? decodeEnvFromUrl(xhr.responseURL) : null;
+      if (fromUrl) return fromUrl;
+      if (xhr.responseText) {
+        var parsed = JSON.parse(xhr.responseText);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch (e) {}
+    return { isolated: false };
+  }
+
+  function createStealthEngine() {
+    var patchedWindows = new WeakSet();
+    var nativeSpoofTemplates = new WeakMap();
+    var processedAudioArrays = new WeakSet();
+    var rtcListenerWrappers = new WeakMap();
+
+    function getPageWin(win) {
+      try {
+        if (win && win.wrappedJSObject) return win.wrappedJSObject;
+      } catch (e) {}
+      return win;
+    }
+
+    function getXrayWin(win) {
+      try {
+        if (win && win.wrappedJSObject && win.wrappedJSObject !== win) return win;
+      } catch (e) {}
+      return null;
+    }
+
+    function makePageObj(obj, W, cloneFuncs) {
+      if (typeof cloneInto === "function") {
+        try {
+          return cloneInto(obj, W, cloneFuncs ? { cloneFunctions: true } : undefined);
+        } catch (e) {}
+      }
+      return obj;
+    }
+
+    function exportFn(fn, W) {
+      if (typeof exportFunction === "function") {
+        try {
+          return exportFunction(fn, W);
+        } catch (e) {}
+      }
+      if (fn && typeof fn === "function" && W && W.Function && W.Function.prototype) {
+        try {
+          if (Object.getPrototypeOf(fn) !== W.Function.prototype) {
+            Object.setPrototypeOf(fn, W.Function.prototype);
+          }
+        } catch (e) {}
+      }
+      return fn;
+    }
+
+    function computeNativeBody(W, origToString) {
+      try {
+        var sample = origToString.call(W.Object || Object);
+        var rp = sample.indexOf(")");
+        if (rp >= 0) {
+          return sample.slice(rp + 1);
+        }
+      } catch (e) {}
+      return " {\n    [native code]\n}";
+    }
+
+    function registerNativeTemplate(fn, name, origFn, origToString, nativeBody) {
+      if (!fn) return;
+      if (origFn && typeof origFn === "function") {
+        try {
+          var origStr = origToString.call(origFn);
+          if (origStr && origStr.indexOf("[native code]") >= 0) {
+            nativeSpoofTemplates.set(fn, origStr);
+            return;
+          }
+        } catch (e) {}
+      }
+      nativeSpoofTemplates.set(fn, "function " + (name || "") + "()" + nativeBody);
+    }
+
+    function defineProp(W, target, prop, desc, origToString, nativeBody, spoofName) {
+      if (!target) return false;
+      try {
+        var Obj = W.Object || Object;
+        var prevDesc = null;
+        try {
+          prevDesc = Obj.getOwnPropertyDescriptor(target, prop);
+        } catch (e) {}
+
+        var d = {};
+        if ("value" in desc) {
+          if (typeof desc.value === "function") {
+            var expVal = exportFn(desc.value, W);
+            registerNativeTemplate(
+              expVal,
+              spoofName || prop,
+              prevDesc && typeof prevDesc.value === "function" ? prevDesc.value : null,
+              origToString,
+              nativeBody
+            );
+            d.value = expVal;
+          } else {
+            d.value = desc.value;
+          }
+        }
+        if ("writable" in desc) d.writable = !!desc.writable;
+        if ("get" in desc) {
+          if (desc.get) {
+            var expGet = exportFn(desc.get, W);
+            registerNativeTemplate(
+              expGet,
+              "get " + (spoofName || prop),
+              prevDesc && typeof prevDesc.get === "function" ? prevDesc.get : null,
+              origToString,
+              nativeBody
+            );
+            d.get = expGet;
+          } else {
+            d.get = undefined;
+          }
+        }
+        if ("set" in desc) {
+          if (desc.set) {
+            var expSet = exportFn(desc.set, W);
+            registerNativeTemplate(
+              expSet,
+              "set " + (spoofName || prop),
+              prevDesc && typeof prevDesc.set === "function" ? prevDesc.set : null,
+              origToString,
+              nativeBody
+            );
+            d.set = expSet;
+          } else {
+            d.set = undefined;
+          }
+        }
+        if ("enumerable" in desc) d.enumerable = !!desc.enumerable;
+        if ("configurable" in desc) d.configurable = !!desc.configurable;
+        Obj.defineProperty(target, prop, makePageObj(d, W, true));
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function isAlreadyPatchedAcrossSandboxes(win, W, env) {
+      if (patchedWindows.has(W)) return true;
+      var xray = getXrayWin(win);
+      if (!xray) return false;
+      try {
+        var Obj = Object;
+        if (env && env.isolated && xray.Navigator && W.Navigator) {
+          var xDesc = Obj.getOwnPropertyDescriptor(xray.Navigator.prototype, "hardwareConcurrency");
+          var pDesc = Obj.getOwnPropertyDescriptor(W.Navigator.prototype, "hardwareConcurrency");
+          if (xDesc && pDesc && xDesc.get && pDesc.get && xDesc.get !== pDesc.get) {
+            return true;
+          }
+        }
+      } catch (e) {}
+      return false;
+    }
+
+    function resolveEffectiveSpec(W, env) {
+      var nativeUa = "";
+      try {
+        nativeUa = W.navigator && W.navigator.userAgent ? String(W.navigator.userAgent) : "";
+      } catch (e) {}
+
+      var isEnvMobile = env.mobile !== false;
+      var uaIndicatesWindows = nativeUa.indexOf("Windows NT") >= 0;
+      var uaIndicatesMac = nativeUa.indexOf("Macintosh") >= 0;
+      var useDesktop = !isEnvMobile || uaIndicatesWindows || uaIndicatesMac;
+
+      var ua = env.ua || nativeUa;
+      var platform = env.platform || (useDesktop ? (uaIndicatesMac ? "MacIntel" : "Win32") : "Linux aarch64");
+      var oscpu = env.oscpu || (useDesktop ? (uaIndicatesMac ? "Intel Mac OS X 10.15" : "Windows NT 10.0; Win64; x64") : "Linux aarch64");
+      var screenW = typeof env.screenW === "number" && env.screenW > 0 ? env.screenW : (useDesktop ? (uaIndicatesMac ? 1440 : 1920) : 412);
+      var screenH = typeof env.screenH === "number" && env.screenH > 0 ? env.screenH : (useDesktop ? (uaIndicatesMac ? 900 : 1080) : 915);
+      var availW = typeof env.availW === "number" && env.availW > 0 ? env.availW : screenW;
+      var availH = typeof env.availH === "number" && env.availH > 0 ? env.availH : (useDesktop ? screenH - (uaIndicatesMac ? 25 : 40) : screenH);
+      var dpr = typeof env.dpr === "number" && env.dpr > 0 ? env.dpr : (useDesktop ? (uaIndicatesMac ? 2 : 1) : 2.625);
+      var maxTouchPoints = typeof env.maxTouchPoints === "number" ? env.maxTouchPoints : (useDesktop ? 0 : 5);
+      var hardwareConcurrency = typeof env.hardwareConcurrency === "number" && env.hardwareConcurrency > 0 ? env.hardwareConcurrency : 8;
+      var glVendor = env.glVendor || (useDesktop ? (uaIndicatesMac ? "Apple" : "NVIDIA Corporation") : "ARM");
+      var glRenderer = env.glRenderer || (useDesktop ? (uaIndicatesMac ? "Apple M2" : "NVIDIA GeForce RTX 3060/PCIe/SSE2") : "Mali-G715");
+
+      // Handle per-tab desktop toggle when env was originally mobile
+      if (isEnvMobile && (uaIndicatesWindows || uaIndicatesMac)) {
+        ua = nativeUa || ua;
+        if (uaIndicatesMac) {
+          platform = "MacIntel";
+          oscpu = "Intel Mac OS X 10.15";
+          screenW = 1440;
+          screenH = 900;
+          availW = 1440;
+          availH = 875;
+          dpr = 2;
+          glVendor = "Apple";
+          glRenderer = "Apple M2";
+        } else {
+          platform = "Win32";
+          oscpu = "Windows NT 10.0; Win64; x64";
+          screenW = 1920;
+          screenH = 1080;
+          availW = 1920;
+          availH = 1040;
+          dpr = 1;
+          glVendor = "NVIDIA Corporation";
+          glRenderer = "NVIDIA GeForce RTX 3060/PCIe/SSE2";
+        }
+        maxTouchPoints = 0;
+        hardwareConcurrency = 8;
+      }
+
+      var langs = Array.isArray(env.languages) && env.languages.length > 0 ? env.languages.slice() : ["en-US", "en"];
+      var language = env.language || langs[0] || "en-US";
+      var colorDepth = typeof env.colorDepth === "number" && env.colorDepth > 0 ? env.colorDepth : 24;
+
+      var appVersion = "5.0";
+      if (platform === "Win32") {
+        appVersion = "5.0 (Windows)";
+      } else if (platform === "MacIntel") {
+        appVersion = "5.0 (Macintosh)";
+      } else if (ua.indexOf("Mozilla/") === 0) {
+        var semi = ua.indexOf(")");
+        appVersion = semi > 8 ? ua.slice(8, semi + 1) : ua.slice(8);
+      }
+
+      return {
+        mobile: !useDesktop,
+        ua: ua,
+        appVersion: appVersion,
+        platform: platform,
+        oscpu: oscpu,
+        languages: langs,
+        language: language,
+        hardwareConcurrency: hardwareConcurrency,
+        maxTouchPoints: maxTouchPoints,
+        screenW: screenW,
+        screenH: screenH,
+        availW: availW,
+        availH: availH,
+        dpr: dpr,
+        colorDepth: colorDepth,
+        glVendor: glVendor,
+        glRenderer: glRenderer,
+        timezone: env.timezone || "America/New_York",
+        timezoneOffsetMin: typeof env.timezoneOffsetMin === "number" ? env.timezoneOffsetMin : 300,
+        canvasSeed: (env.canvasSeed >>> 0) || 0,
+        audioSeed: (env.audioSeed >>> 0) || 0
+      };
+    }
+
+    function installToStringHook(W, origToString, nativeBody) {
+      if (!W.Function || !W.Function.prototype) return;
+      defineProp(
+        W,
+        W.Function.prototype,
+        "toString",
+        {
+          value: function toString() {
+            if (nativeSpoofTemplates.has(this)) {
+              return nativeSpoofTemplates.get(this);
+            }
+            return origToString.call(this);
+          },
+          writable: true,
+          enumerable: false,
+          configurable: true
+        },
+        origToString,
+        nativeBody,
+        "toString"
+      );
+    }
+
+    function patchNavigator(W, env, eff, origToString, nativeBody) {
+      var navProto = W.Navigator && W.Navigator.prototype;
+      var navTarget = navProto || W.navigator;
+      if (!navTarget) return;
+
+      if ("globalPrivacyControl" in navTarget || env.gpc) {
+        defineProp(W, navTarget, "globalPrivacyControl", {
+          get: function () { return !!env.gpc; },
+          enumerable: true,
+          configurable: true
+        }, origToString, nativeBody, "globalPrivacyControl");
+      }
+
+      if (!env.isolated) return;
+
+      var frozenLangs = makePageObj(eff.languages.slice(), W, false);
+      try {
+        (W.Object || Object).freeze(frozenLangs);
+      } catch (e) {}
+
+      var navGetters = {
+        userAgent: function () { return eff.ua; },
+        appVersion: function () { return eff.appVersion; },
+        platform: function () { return eff.platform; },
+        oscpu: function () { return eff.oscpu; },
+        vendor: function () { return ""; },
+        product: function () { return "Gecko"; },
+        productSub: function () { return "20100101"; },
+        language: function () { return eff.language; },
+        languages: function () { return frozenLangs; },
+        hardwareConcurrency: function () { return eff.hardwareConcurrency; },
+        maxTouchPoints: function () { return eff.maxTouchPoints; },
+        webdriver: function () { return false; }
+      };
+
+      var keys = Object.keys(navGetters);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        defineProp(W, navTarget, k, {
+          get: navGetters[k],
+          enumerable: true,
+          configurable: true
+        }, origToString, nativeBody, k);
+      }
+    }
+
+    function evaluateSingleMediaQuery(cond, eff) {
+      var c = cond.trim().toLowerCase();
+      if (!c) return null;
+      var negated = false;
+      if (c.indexOf("not ") === 0) {
+        negated = true;
+        c = c.slice(4).trim();
+      }
+      if (c.indexOf("only ") === 0) {
+        c = c.slice(5).trim();
+      }
+      if (c === "all" || c === "screen") return negated ? false : true;
+      if (c === "print") return negated ? true : false;
+
+      var parts = c.split(/\s+and\s+/);
+      var touched = false;
+      var matched = true;
+
+      for (var i = 0; i < parts.length; i++) {
+        var p = parts[i].trim();
+        if (!p || p === "screen" || p === "all") continue;
+        if (p.charAt(0) === "(" && p.charAt(p.length - 1) === ")") {
+          p = p.slice(1, -1).trim();
+        }
+        var colon = p.indexOf(":");
+        if (colon < 0) {
+          if (p === "hover") {
+            touched = true;
+            if (eff.mobile) matched = false;
+          }
+          continue;
+        }
+        var feat = p.slice(0, colon).trim();
+        var val = p.slice(colon + 1).trim();
+        var num = parseFloat(val);
+
+        if (feat === "device-width") {
+          touched = true;
+          if (eff.screenW !== num) matched = false;
+        } else if (feat === "min-device-width") {
+          touched = true;
+          if (eff.screenW < num) matched = false;
+        } else if (feat === "max-device-width") {
+          touched = true;
+          if (eff.screenW > num) matched = false;
+        } else if (feat === "device-height") {
+          touched = true;
+          if (eff.screenH !== num) matched = false;
+        } else if (feat === "min-device-height") {
+          touched = true;
+          if (eff.screenH < num) matched = false;
+        } else if (feat === "max-device-height") {
+          touched = true;
+          if (eff.screenH > num) matched = false;
+        } else if (
+          feat === "-webkit-device-pixel-ratio" ||
+          feat === "min--webkit-device-pixel-ratio" ||
+          feat === "max--webkit-device-pixel-ratio" ||
+          feat === "resolution" ||
+          feat === "min-resolution" ||
+          feat === "max-resolution"
+        ) {
+          var targetDpr = eff.dpr;
+          var cmp = num;
+          if (val.indexOf("dpi") >= 0 && val.indexOf("dppx") < 0) {
+            cmp = num / 96;
+          } else if (val.indexOf("dpcm") >= 0) {
+            cmp = num / (96 / 2.54);
+          }
+          touched = true;
+          if (feat.indexOf("min-") === 0) {
+            if (targetDpr < cmp - 1e-6) matched = false;
+          } else if (feat.indexOf("max-") === 0) {
+            if (targetDpr > cmp + 1e-6) matched = false;
+          } else {
+            if (Math.abs(targetDpr - cmp) > 1e-3) matched = false;
+          }
+        } else if (feat === "pointer" || feat === "any-pointer") {
+          touched = true;
+          var wantPtr = eff.mobile ? "coarse" : "fine";
+          if (val !== wantPtr) matched = false;
+        } else if (feat === "hover" || feat === "any-hover") {
+          touched = true;
+          var wantHover = eff.mobile ? "none" : "hover";
+          if (val !== wantHover) matched = false;
+        } else if (feat === "color") {
+          touched = true;
+          if (eff.colorDepth / 3 !== num && num !== 8) matched = false;
+        } else if (feat === "min-color") {
+          touched = true;
+          if (8 < num) matched = false;
+        } else if (feat === "max-color") {
+          touched = true;
+          if (8 > num) matched = false;
+        } else if (feat === "orientation") {
+          touched = true;
+          var orient = eff.screenW >= eff.screenH ? "landscape" : "portrait";
+          if (val !== orient) matched = false;
+        }
+      }
+
+      if (!touched) return null;
+      return negated ? !matched : matched;
+    }
+
+    function evaluateMediaQueryList(query, eff) {
+      if (!query || typeof query !== "string") return null;
+      var list = query.split(",");
+      var anyTouched = false;
+      var anyMatch = false;
+      for (var i = 0; i < list.length; i++) {
+        var r = evaluateSingleMediaQuery(list[i], eff);
+        if (r !== null) {
+          anyTouched = true;
+          if (r) anyMatch = true;
+        }
+      }
+      return anyTouched ? anyMatch : null;
+    }
+
+    function patchScreenAndMetrics(W, eff, origToString, nativeBody) {
+      var scrTarget = (W.Screen && W.Screen.prototype) || W.screen;
+      if (scrTarget) {
+        var scrGetters = {
+          width: function () { return eff.screenW; },
+          height: function () { return eff.screenH; },
+          availWidth: function () { return eff.availW; },
+          availHeight: function () { return eff.availH; },
+          colorDepth: function () { return eff.colorDepth; },
+          pixelDepth: function () { return eff.colorDepth; }
+        };
+        var sKeys = Object.keys(scrGetters);
+        for (var i = 0; i < sKeys.length; i++) {
+          defineProp(W, scrTarget, sKeys[i], {
+            get: scrGetters[sKeys[i]],
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, sKeys[i]);
+        }
+      }
+
+      var winProto = (W.Window && W.Window.prototype) || W;
+      var winGetters = {
+        devicePixelRatio: function () { return eff.dpr; },
+        outerWidth: function () { return eff.screenW; },
+        outerHeight: function () { return eff.availH; },
+        screenX: function () { return 0; },
+        screenY: function () { return 0; },
+        screenLeft: function () { return 0; },
+        screenTop: function () { return 0; }
+      };
+      var wKeys = Object.keys(winGetters);
+      for (var j = 0; j < wKeys.length; j++) {
+        defineProp(W, winProto, wKeys[j], {
+          get: winGetters[wKeys[j]],
+          enumerable: true,
+          configurable: true
+        }, origToString, nativeBody, wKeys[j]);
+        if (winProto !== W) {
+          try {
+            var ownDesc = (W.Object || Object).getOwnPropertyDescriptor(W, wKeys[j]);
+            if (ownDesc && ownDesc.configurable) {
+              defineProp(W, W, wKeys[j], {
+                get: winGetters[wKeys[j]],
+                enumerable: true,
+                configurable: true
+              }, origToString, nativeBody, wKeys[j]);
+            }
+          } catch (e) {}
+        }
+      }
+
+      var origMatchMedia = W.matchMedia;
+      if (typeof origMatchMedia === "function") {
+        var ProxyCtor = W.Proxy || Proxy;
+        var wrappedMatchMedia = function matchMedia(query) {
+          var mql = origMatchMedia.call(W, query);
+          var override = evaluateMediaQueryList(query, eff);
+          if (override === null || !mql || typeof ProxyCtor !== "function") {
+            return mql;
+          }
+          try {
+            return new ProxyCtor(mql, makePageObj({
+              get: function (target, prop) {
+                if (prop === "matches") return override;
+                var val = target[prop];
+                return typeof val === "function" ? val.bind(target) : val;
+              }
+            }, W, true));
+          } catch (e) {
+            return mql;
+          }
+        };
+        defineProp(W, winProto, "matchMedia", {
+          value: wrappedMatchMedia,
+          writable: true,
+          enumerable: true,
+          configurable: true
+        }, origToString, nativeBody, "matchMedia");
+        if (winProto !== W) {
+          defineProp(W, W, "matchMedia", {
+            value: wrappedMatchMedia,
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "matchMedia");
+        }
+      }
+    }
+
+    function patchWebGL(W, eff, origToString, nativeBody) {
+      var ctors = [W.WebGLRenderingContext, W.WebGL2RenderingContext];
+      for (var i = 0; i < ctors.length; i++) {
+        var Ctor = ctors[i];
+        if (!Ctor || !Ctor.prototype) continue;
+        var proto = Ctor.prototype;
+        var origGetParam = proto.getParameter;
+        if (typeof origGetParam === "function") {
+          (function (baseFn) {
+            defineProp(W, proto, "getParameter", {
+              value: function getParameter(pname) {
+                if (pname === 0x9245) return eff.glVendor;
+                if (pname === 0x9246) return eff.glRenderer;
+                return baseFn.apply(this, arguments);
+              },
+              writable: true,
+              enumerable: true,
+              configurable: true
+            }, origToString, nativeBody, "getParameter");
+          })(origGetParam);
+        }
+        var origGetExt = proto.getExtension;
+        if (typeof origGetExt === "function") {
+          (function (baseExt) {
+            defineProp(W, proto, "getExtension", {
+              value: function getExtension(name) {
+                var res = baseExt.apply(this, arguments);
+                if (!res && name === "WEBGL_debug_renderer_info") {
+                  return makePageObj({
+                    UNMASKED_VENDOR_WEBGL: 0x9245,
+                    UNMASKED_RENDERER_WEBGL: 0x9246
+                  }, W, false);
+                }
+                return res;
+              },
+              writable: true,
+              enumerable: true,
+              configurable: true
+            }, origToString, nativeBody, "getExtension");
+          })(origGetExt);
+        }
+      }
+    }
+
+    function mulberry32(seed) {
+      var a = seed >>> 0;
+      return function () {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        var t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function applyDeterministicImageNoise(data, w, h, seed) {
+      if (!data || !data.length || w <= 0 || h <= 0 || !seed) return false;
+      var rng = mulberry32((seed ^ ((w & 0xffff) << 16) ^ (h & 0xffff)) >>> 0);
+      var totalPixels = Math.floor(data.length / 4);
+      if (totalPixels <= 0) return false;
+
+      var modified = false;
+      var samples = Math.min(8, totalPixels);
+      for (var s = 0; s < samples; s++) {
+        var idx = Math.floor(rng() * totalPixels) * 4;
+        var alpha = data[idx + 3];
+        if (alpha === 0 && data[idx] === 0 && data[idx + 1] === 0 && data[idx + 2] === 0) {
+          continue;
+        }
+        var ch = Math.floor(rng() * 3);
+        var delta = rng() < 0.5 ? -1 : 1;
+        var v = data[idx + ch] + delta;
+        if (v < 0) v = 1;
+        if (v > 255) v = 254;
+        data[idx + ch] = v;
+        modified = true;
+      }
+      if (!modified) {
+        var fbIdx = Math.floor(rng() * totalPixels) * 4;
+        var fbCh = Math.floor(rng() * 3);
+        var cur = data[fbIdx + fbCh];
+        data[fbIdx + fbCh] = cur < 255 ? cur + 1 : 254;
+      }
+      return true;
+    }
+
+    function patchCanvas(W, eff, origToString, nativeBody) {
+      var seed = eff.canvasSeed;
+      if (!seed) return;
+
+      var ctxProto = W.CanvasRenderingContext2D && W.CanvasRenderingContext2D.prototype;
+      var origGetImageData = ctxProto && ctxProto.getImageData;
+      if (ctxProto && typeof origGetImageData === "function") {
+        defineProp(W, ctxProto, "getImageData", {
+          value: function getImageData() {
+            var imgData = origGetImageData.apply(this, arguments);
+            try {
+              if (imgData && imgData.data) {
+                applyDeterministicImageNoise(imgData.data, imgData.width || 0, imgData.height || 0, seed);
+              }
+            } catch (e) {}
+            return imgData;
+          },
+          writable: true,
+          enumerable: true,
+          configurable: true
+        }, origToString, nativeBody, "getImageData");
+      }
+
+      function cloneCanvasWithNoise(srcCanvas) {
+        if (!srcCanvas || !origGetImageData) return null;
+        var w = srcCanvas.width | 0;
+        var h = srcCanvas.height | 0;
+        if (w <= 0 || h <= 0) return null;
+        var origGetCtx = W.HTMLCanvasElement && W.HTMLCanvasElement.prototype && W.HTMLCanvasElement.prototype.getContext;
+        var ctx = null;
+        try {
+          ctx = srcCanvas.getContext("2d");
+        } catch (e) {
+          return null;
+        }
+        if (!ctx) return null;
+        var imgData = null;
+        try {
+          imgData = origGetImageData.call(ctx, 0, 0, w, h);
+        } catch (e) {
+          return null;
+        }
+        if (!imgData || !imgData.data) return null;
+        applyDeterministicImageNoise(imgData.data, w, h, seed);
+
+        if (W.document && typeof W.document.createElement === "function") {
+          try {
+            var tmp = W.document.createElement("canvas");
+            if (tmp) {
+              tmp.width = w;
+              tmp.height = h;
+              var tCtx = origGetCtx ? origGetCtx.call(tmp, "2d") : tmp.getContext("2d");
+              if (tCtx && typeof tCtx.putImageData === "function") {
+                tCtx.putImageData(imgData, 0, 0);
+                return tmp;
+              }
+            }
+          } catch (e) {}
+        }
+        return null;
+      }
+
+      var htmlCanvasProto = W.HTMLCanvasElement && W.HTMLCanvasElement.prototype;
+      if (htmlCanvasProto) {
+        var origToDataURL = htmlCanvasProto.toDataURL;
+        if (typeof origToDataURL === "function") {
+          defineProp(W, htmlCanvasProto, "toDataURL", {
+            value: function toDataURL() {
+              var clone = cloneCanvasWithNoise(this);
+              if (clone) {
+                return origToDataURL.apply(clone, arguments);
+              }
+              return origToDataURL.apply(this, arguments);
+            },
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "toDataURL");
+        }
+
+        var origToBlob = htmlCanvasProto.toBlob;
+        if (typeof origToBlob === "function") {
+          defineProp(W, htmlCanvasProto, "toBlob", {
+            value: function toBlob() {
+              var clone = cloneCanvasWithNoise(this);
+              if (clone) {
+                return origToBlob.apply(clone, arguments);
+              }
+              return origToBlob.apply(this, arguments);
+            },
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "toBlob");
+        }
+      }
+
+      var offProto = W.OffscreenCanvas && W.OffscreenCanvas.prototype;
+      if (offProto) {
+        var origConvertToBlob = offProto.convertToBlob;
+        if (typeof origConvertToBlob === "function") {
+          defineProp(W, offProto, "convertToBlob", {
+            value: function convertToBlob() {
+              try {
+                var w = this.width | 0;
+                var h = this.height | 0;
+                if (w > 0 && h > 0 && origGetImageData) {
+                  var ctx = this.getContext("2d");
+                  if (ctx) {
+                    var imgData = origGetImageData.call(ctx, 0, 0, w, h);
+                    if (imgData && imgData.data) {
+                      applyDeterministicImageNoise(imgData.data, w, h, seed);
+                      var tmp = new W.OffscreenCanvas(w, h);
+                      var tCtx = tmp.getContext("2d");
+                      if (tCtx && typeof tCtx.putImageData === "function") {
+                        tCtx.putImageData(imgData, 0, 0);
+                        return origConvertToBlob.apply(tmp, arguments);
+                      }
+                    }
+                  }
+                }
+              } catch (e) {}
+              return origConvertToBlob.apply(this, arguments);
+            },
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "convertToBlob");
+        }
+      }
+    }
+
+    function applyDeterministicAudioNoise(arr, channelNum, seed) {
+      if (!arr || !arr.length || !seed || processedAudioArrays.has(arr)) return;
+      processedAudioArrays.add(arr);
+      var rng = mulberry32((seed ^ ((channelNum + 1) * 0x9e3779b1)) >>> 0);
+      var step = Math.max(1, Math.floor(arr.length / 32));
+      for (var i = 0; i < arr.length; i += step) {
+        var delta = (rng() - 0.5) * 2e-7;
+        arr[i] = arr[i] + delta;
+      }
+    }
+
+    function patchAudio(W, eff, origToString, nativeBody) {
+      var seed = eff.audioSeed;
+      if (!seed) return;
+
+      var abProto = W.AudioBuffer && W.AudioBuffer.prototype;
+      if (abProto) {
+        var origGetChannelData = abProto.getChannelData;
+        if (typeof origGetChannelData === "function") {
+          defineProp(W, abProto, "getChannelData", {
+            value: function getChannelData(ch) {
+              var arr = origGetChannelData.apply(this, arguments);
+              applyDeterministicAudioNoise(arr, ch | 0, seed);
+              return arr;
+            },
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "getChannelData");
+        }
+
+        var origCopyFromChannel = abProto.copyFromChannel;
+        if (typeof origCopyFromChannel === "function") {
+          defineProp(W, abProto, "copyFromChannel", {
+            value: function copyFromChannel(dest, ch) {
+              if (typeof origGetChannelData === "function") {
+                try {
+                  var src = origGetChannelData.call(this, ch | 0);
+                  applyDeterministicAudioNoise(src, ch | 0, seed);
+                } catch (e) {}
+              }
+              return origCopyFromChannel.apply(this, arguments);
+            },
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "copyFromChannel");
+        }
+      }
+
+      var offCtxctors = [W.OfflineAudioContext, W.webkitOfflineAudioContext];
+      for (var i = 0; i < offCtxctors.length; i++) {
+        var Ctor = offCtxctors[i];
+        if (!Ctor || !Ctor.prototype) continue;
+        var origStartRendering = Ctor.prototype.startRendering;
+        if (typeof origStartRendering === "function") {
+          (function (baseStart, proto) {
+            defineProp(W, proto, "startRendering", {
+              value: function startRendering() {
+                var p = baseStart.apply(this, arguments);
+                if (p && typeof p.then === "function") {
+                  return p.then(exportFn(function (buf) {
+                    try {
+                      if (buf && typeof buf.numberOfChannels === "number" && typeof buf.getChannelData === "function") {
+                        for (var c = 0; c < buf.numberOfChannels; c++) {
+                          var chData = buf.getChannelData(c);
+                          applyDeterministicAudioNoise(chData, c, seed);
+                        }
+                      }
+                    } catch (e) {}
+                    return buf;
+                  }, W));
+                }
+                return p;
+              },
+              writable: true,
+              enumerable: true,
+              configurable: true
+            }, origToString, nativeBody, "startRendering");
+          })(origStartRendering, Ctor.prototype);
+        }
+      }
+    }
+
+    function patchTimezone(W, eff, origToString, nativeBody, nativeOffsetAtMs) {
+      var targetTz = eff.timezone;
+      if (!targetTz) return;
+
+      var OrigDate = W.Date;
+      var OrigDTF = W.Intl && W.Intl.DateTimeFormat;
+      var ProxyCtor = W.Proxy;
+      if (!OrigDate || typeof ProxyCtor !== "function") return;
+
+      var partsFmt = null;
+      var longTzFmt = null;
+      var localeStrFmt = null;
+      var localeDateFmt = null;
+      var localeTimeFmt = null;
+      if (typeof OrigDTF === "function") {
+        try {
+          partsFmt = new OrigDTF("en-US", {
+            timeZone: targetTz,
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false,
+            hourCycle: "h23"
+          });
+          longTzFmt = new OrigDTF("en-US", {
+            timeZone: targetTz,
+            timeZoneName: "long"
+          });
+          localeStrFmt = new OrigDTF(eff.language, {
+            timeZone: targetTz,
+            year: "numeric",
+            month: "numeric",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+            second: "2-digit"
+          });
+          localeDateFmt = new OrigDTF(eff.language, {
+            timeZone: targetTz,
+            year: "numeric",
+            month: "numeric",
+            day: "numeric"
+          });
+          localeTimeFmt = new OrigDTF(eff.language, {
+            timeZone: targetTz,
+            hour: "numeric",
+            minute: "2-digit",
+            second: "2-digit"
+          });
+        } catch (e) {
+          partsFmt = null;
+        }
+      }
+
+      function getTargetOffsetMinutes(timestampMs) {
+        if (typeof timestampMs !== "number" || !isFinite(timestampMs)) return NaN;
+        if (partsFmt && typeof partsFmt.formatToParts === "function") {
+          try {
+            var utcSecMs = Math.floor(timestampMs / 1000) * 1000;
+            var parts = partsFmt.formatToParts(new OrigDate(utcSecMs));
+            var y = 0, m = 1, d = 1, hh = 0, mm = 0, ss = 0;
+            for (var i = 0; i < parts.length; i++) {
+              var p = parts[i];
+              if (p.type === "year") y = parseInt(p.value, 10);
+              else if (p.type === "month") m = parseInt(p.value, 10);
+              else if (p.type === "day") d = parseInt(p.value, 10);
+              else if (p.type === "hour") hh = parseInt(p.value, 10) % 24;
+              else if (p.type === "minute") mm = parseInt(p.value, 10);
+              else if (p.type === "second") ss = parseInt(p.value, 10);
+            }
+            var wallMs = OrigDate.UTC(y, m - 1, d, hh, mm, ss);
+            return Math.round((utcSecMs - wallMs) / 60000);
+          } catch (e) {}
+        }
+        return eff.timezoneOffsetMin;
+      }
+
+      function toShiftedUtcDate(timestampMs) {
+        var off = getTargetOffsetMinutes(timestampMs);
+        if (!isFinite(off)) return null;
+        return new OrigDate(timestampMs - off * 60000);
+      }
+
+      function resolveWallToUtcMs(y, m, d, hh, mm, ss, ms) {
+        var wallMs = OrigDate.UTC(y, m, d, hh, mm, ss, ms);
+        if (!isFinite(wallMs)) return NaN;
+        var off1 = getTargetOffsetMinutes(wallMs);
+        var est = wallMs + off1 * 60000;
+        var off2 = getTargetOffsetMinutes(est);
+        return wallMs + off2 * 60000;
+      }
+
+      var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      function pad2(n) { return n < 10 ? "0" + n : String(n); }
+      function pad4(n) {
+        if (n < 0) return "-" + String(-n).padStart(4, "0");
+        var s = String(n);
+        while (s.length < 4) s = "0" + s;
+        return s;
+      }
+
+      function getLongTzName(ms) {
+        if (longTzFmt && typeof longTzFmt.formatToParts === "function") {
+          try {
+            var parts = longTzFmt.formatToParts(new OrigDate(ms));
+            for (var i = 0; i < parts.length; i++) {
+              if (parts[i].type === "timeZoneName") return parts[i].value;
+            }
+          } catch (e) {}
+        }
+        return targetTz;
+      }
+
+      function formatGmtPart(offMin) {
+        var sign = offMin <= 0 ? "+" : "-";
+        var abs = Math.abs(offMin);
+        var hh = Math.floor(abs / 60);
+        var mm = abs % 60;
+        return "GMT" + sign + pad2(hh) + pad2(mm);
+      }
+
+      function formatFullDateString(ms) {
+        if (!isFinite(ms)) return "Invalid Date";
+        var off = getTargetOffsetMinutes(ms);
+        var s = new OrigDate(ms - off * 60000);
+        return (
+          DAYS[s.getUTCDay()] + " " +
+          MONTHS[s.getUTCMonth()] + " " +
+          pad2(s.getUTCDate()) + " " +
+          pad4(s.getUTCFullYear()) + " " +
+          pad2(s.getUTCHours()) + ":" +
+          pad2(s.getUTCMinutes()) + ":" +
+          pad2(s.getUTCSeconds()) + " " +
+          formatGmtPart(off) + " (" + getLongTzName(ms) + ")"
+        );
+      }
+
+      // 1. Wrap Intl.DateTimeFormat
+      if (typeof OrigDTF === "function") {
+        var dtfHandler = makePageObj({
+          apply: function (target, thisArg, args) {
+            var loc = args.length > 0 && args[0] !== undefined ? args[0] : eff.language;
+            var opts = args.length > 1 && args[1] && typeof args[1] === "object"
+              ? Object.assign({}, args[1])
+              : {};
+            if (!opts.timeZone) opts.timeZone = targetTz;
+            return new target(loc, makePageObj(opts, W, false));
+          },
+          construct: function (target, args, newTarget) {
+            var loc = args.length > 0 && args[0] !== undefined ? args[0] : eff.language;
+            var opts = args.length > 1 && args[1] && typeof args[1] === "object"
+              ? Object.assign({}, args[1])
+              : {};
+            if (!opts.timeZone) opts.timeZone = targetTz;
+            return new target(loc, makePageObj(opts, W, false));
+          }
+        }, W, true);
+        var proxiedDTF = new ProxyCtor(OrigDTF, dtfHandler);
+        registerNativeTemplate(proxiedDTF, "DateTimeFormat", OrigDTF, origToString, nativeBody);
+        defineProp(W, W.Intl, "DateTimeFormat", {
+          value: proxiedDTF,
+          writable: true,
+          enumerable: false,
+          configurable: true
+        }, origToString, nativeBody, "DateTimeFormat");
+      }
+
+      // 2. Patch Date.prototype methods
+      var dp = OrigDate.prototype;
+      var origGetTime = dp.getTime;
+      var origSetTime = dp.setTime;
+      var origDateToString = dp.toString;
+      var origToLocaleString = dp.toLocaleString;
+      var origToLocaleDateString = dp.toLocaleDateString;
+      var origToLocaleTimeString = dp.toLocaleTimeString;
+
+      defineProp(W, dp, "getTimezoneOffset", {
+        value: function getTimezoneOffset() {
+          return getTargetOffsetMinutes(origGetTime.call(this));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "getTimezoneOffset");
+
+      var localGetters = {
+        getFullYear: function () { var d = toShiftedUtcDate(origGetTime.call(this)); return d ? d.getUTCFullYear() : NaN; },
+        getYear: function () { var d = toShiftedUtcDate(origGetTime.call(this)); return d ? d.getUTCFullYear() - 1900 : NaN; },
+        getMonth: function () { var d = toShiftedUtcDate(origGetTime.call(this)); return d ? d.getUTCMonth() : NaN; },
+        getDate: function () { var d = toShiftedUtcDate(origGetTime.call(this)); return d ? d.getUTCDate() : NaN; },
+        getDay: function () { var d = toShiftedUtcDate(origGetTime.call(this)); return d ? d.getUTCDay() : NaN; },
+        getHours: function () { var d = toShiftedUtcDate(origGetTime.call(this)); return d ? d.getUTCHours() : NaN; },
+        getMinutes: function () { var d = toShiftedUtcDate(origGetTime.call(this)); return d ? d.getUTCMinutes() : NaN; },
+        getSeconds: function () { var d = toShiftedUtcDate(origGetTime.call(this)); return d ? d.getUTCSeconds() : NaN; }
+      };
+      var lgKeys = Object.keys(localGetters);
+      for (var i = 0; i < lgKeys.length; i++) {
+        defineProp(W, dp, lgKeys[i], {
+          value: localGetters[lgKeys[i]],
+          writable: true,
+          enumerable: false,
+          configurable: true
+        }, origToString, nativeBody, lgKeys[i]);
+      }
+
+      defineProp(W, dp, "setFullYear", {
+        value: function setFullYear(y, m, d) {
+          var t = origGetTime.call(this);
+          var s = isFinite(t) ? toShiftedUtcDate(t) : new OrigDate(0);
+          var yy = Number(y);
+          var mm = arguments.length >= 2 ? Number(m) : (isFinite(t) ? s.getUTCMonth() : 0);
+          var dd = arguments.length >= 3 ? Number(d) : (isFinite(t) ? s.getUTCDate() : 1);
+          var hh = isFinite(t) ? s.getUTCHours() : 0;
+          var mi = isFinite(t) ? s.getUTCMinutes() : 0;
+          var ss = isFinite(t) ? s.getUTCSeconds() : 0;
+          var ms = isFinite(t) ? s.getUTCMilliseconds() : 0;
+          return origSetTime.call(this, resolveWallToUtcMs(yy, mm, dd, hh, mi, ss, ms));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "setFullYear");
+
+      defineProp(W, dp, "setMonth", {
+        value: function setMonth(m, d) {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return NaN;
+          var s = toShiftedUtcDate(t);
+          var dd = arguments.length >= 2 ? Number(d) : s.getUTCDate();
+          return origSetTime.call(this, resolveWallToUtcMs(s.getUTCFullYear(), Number(m), dd, s.getUTCHours(), s.getUTCMinutes(), s.getUTCSeconds(), s.getUTCMilliseconds()));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "setMonth");
+
+      defineProp(W, dp, "setDate", {
+        value: function setDate(d) {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return NaN;
+          var s = toShiftedUtcDate(t);
+          return origSetTime.call(this, resolveWallToUtcMs(s.getUTCFullYear(), s.getUTCMonth(), Number(d), s.getUTCHours(), s.getUTCMinutes(), s.getUTCSeconds(), s.getUTCMilliseconds()));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "setDate");
+
+      defineProp(W, dp, "setHours", {
+        value: function setHours(h, m, sVal, msVal) {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return NaN;
+          var s = toShiftedUtcDate(t);
+          var hh = Number(h);
+          var mm = arguments.length >= 2 ? Number(m) : s.getUTCMinutes();
+          var ss = arguments.length >= 3 ? Number(sVal) : s.getUTCSeconds();
+          var ms = arguments.length >= 4 ? Number(msVal) : s.getUTCMilliseconds();
+          return origSetTime.call(this, resolveWallToUtcMs(s.getUTCFullYear(), s.getUTCMonth(), s.getUTCDate(), hh, mm, ss, ms));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "setHours");
+
+      defineProp(W, dp, "setMinutes", {
+        value: function setMinutes(m, sVal, msVal) {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return NaN;
+          var s = toShiftedUtcDate(t);
+          var mm = Number(m);
+          var ss = arguments.length >= 2 ? Number(sVal) : s.getUTCSeconds();
+          var ms = arguments.length >= 3 ? Number(msVal) : s.getUTCMilliseconds();
+          return origSetTime.call(this, resolveWallToUtcMs(s.getUTCFullYear(), s.getUTCMonth(), s.getUTCDate(), s.getUTCHours(), mm, ss, ms));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "setMinutes");
+
+      defineProp(W, dp, "setSeconds", {
+        value: function setSeconds(sVal, msVal) {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return NaN;
+          var s = toShiftedUtcDate(t);
+          var ss = Number(sVal);
+          var ms = arguments.length >= 2 ? Number(msVal) : s.getUTCMilliseconds();
+          return origSetTime.call(this, resolveWallToUtcMs(s.getUTCFullYear(), s.getUTCMonth(), s.getUTCDate(), s.getUTCHours(), s.getUTCMinutes(), ss, ms));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "setSeconds");
+
+      defineProp(W, dp, "toString", {
+        value: function toString() {
+          return formatFullDateString(origGetTime.call(this));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "toString");
+
+      defineProp(W, dp, "toDateString", {
+        value: function toDateString() {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return "Invalid Date";
+          var s = toShiftedUtcDate(t);
+          return DAYS[s.getUTCDay()] + " " + MONTHS[s.getUTCMonth()] + " " + pad2(s.getUTCDate()) + " " + pad4(s.getUTCFullYear());
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "toDateString");
+
+      defineProp(W, dp, "toTimeString", {
+        value: function toTimeString() {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return "Invalid Date";
+          var off = getTargetOffsetMinutes(t);
+          var s = new OrigDate(t - off * 60000);
+          return pad2(s.getUTCHours()) + ":" + pad2(s.getUTCMinutes()) + ":" + pad2(s.getUTCSeconds()) + " " + formatGmtPart(off) + " (" + getLongTzName(t) + ")";
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "toTimeString");
+
+      defineProp(W, dp, "toLocaleString", {
+        value: function toLocaleString(loc, opts) {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return "Invalid Date";
+          if (arguments.length === 0 && localeStrFmt) {
+            return localeStrFmt.format(this);
+          }
+          var l = loc !== undefined ? loc : eff.language;
+          var o = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
+          if (!o.timeZone) o.timeZone = targetTz;
+          return origToLocaleString.call(this, l, makePageObj(o, W, false));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "toLocaleString");
+
+      defineProp(W, dp, "toLocaleDateString", {
+        value: function toLocaleDateString(loc, opts) {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return "Invalid Date";
+          if (arguments.length === 0 && localeDateFmt) {
+            return localeDateFmt.format(this);
+          }
+          var l = loc !== undefined ? loc : eff.language;
+          var o = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
+          if (!o.timeZone) o.timeZone = targetTz;
+          return origToLocaleDateString.call(this, l, makePageObj(o, W, false));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "toLocaleDateString");
+
+      defineProp(W, dp, "toLocaleTimeString", {
+        value: function toLocaleTimeString(loc, opts) {
+          var t = origGetTime.call(this);
+          if (!isFinite(t)) return "Invalid Date";
+          if (arguments.length === 0 && localeTimeFmt) {
+            return localeTimeFmt.format(this);
+          }
+          var l = loc !== undefined ? loc : eff.language;
+          var o = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
+          if (!o.timeZone) o.timeZone = targetTz;
+          return origToLocaleTimeString.call(this, l, makePageObj(o, W, false));
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "toLocaleTimeString");
+
+      // 3. Wrap Date constructor via Proxy (preserves instanceof Date & static methods)
+      function isExplicitUtcOrOffsetStr(str) {
+        var trimmed = String(str).trim();
+        if (/^\d{4}(-\d{2}(-\d{2})?)?$/.test(trimmed)) return true; // ISO date-only -> UTC per ES spec
+        if (/(Z|GMT|UTC|[+-]\d{2}:?\d{2})$/i.test(trimmed)) return true;
+        return false;
+      }
+
+      var dateHandler = makePageObj({
+        apply: function () {
+          return formatFullDateString(OrigDate.now());
+        },
+        construct: function (target, args, newTarget) {
+          var ReflectObj = W.Reflect || Reflect;
+          var makeInst = function (cArgs) {
+            if (newTarget && newTarget !== proxiedDate && newTarget !== target && ReflectObj && typeof ReflectObj.construct === "function") {
+              return ReflectObj.construct(target, cArgs, newTarget);
+            }
+            return new (Function.prototype.bind.apply(target, [null].concat(cArgs)))();
+          };
+          if (args.length === 0) {
+            return makeInst([]);
+          }
+          if (args.length === 1) {
+            var v = args[0];
+            if (typeof v === "string" && !isExplicitUtcOrOffsetStr(v) && typeof nativeOffsetAtMs === "function") {
+              var parsed = new target(v);
+              var ms = origGetTime.call(parsed);
+              if (isFinite(ms)) {
+                var sysOffMin = nativeOffsetAtMs(ms);
+                var wallMs = ms - sysOffMin * 60000;
+                var off1 = getTargetOffsetMinutes(wallMs);
+                var off2 = getTargetOffsetMinutes(wallMs + off1 * 60000);
+                return makeInst([wallMs + off2 * 60000]);
+              }
+            }
+            return makeInst([v]);
+          }
+          var y = Number(args[0]);
+          if (y >= 0 && y <= 99) y += 1900;
+          var m = Number(args[1]);
+          var d = args.length > 2 ? Number(args[2]) : 1;
+          var hh = args.length > 3 ? Number(args[3]) : 0;
+          var mm = args.length > 4 ? Number(args[4]) : 0;
+          var ss = args.length > 5 ? Number(args[5]) : 0;
+          var ms2 = args.length > 6 ? Number(args[6]) : 0;
+          return makeInst([resolveWallToUtcMs(y, m, d, hh, mm, ss, ms2)]);
+        }
+      }, W, true);
+
+      var origParse = OrigDate.parse;
+      defineProp(W, OrigDate, "parse", {
+        value: function parse(v) {
+          var ms = origParse.call(OrigDate, v);
+          if (typeof v === "string" && isFinite(ms) && !isExplicitUtcOrOffsetStr(v) && typeof nativeOffsetAtMs === "function") {
+            var sysOffMin = nativeOffsetAtMs(ms);
+            var wallMs = ms - sysOffMin * 60000;
+            var off1 = getTargetOffsetMinutes(wallMs);
+            var off2 = getTargetOffsetMinutes(wallMs + off1 * 60000);
+            return wallMs + off2 * 60000;
+          }
+          return ms;
+        },
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "parse");
+
+      var proxiedDate = new ProxyCtor(OrigDate, dateHandler);
+      registerNativeTemplate(proxiedDate, "Date", OrigDate, origToString, nativeBody);
+      defineProp(W, W, "Date", {
+        value: proxiedDate,
+        writable: true,
+        enumerable: false,
+        configurable: true
+      }, origToString, nativeBody, "Date");
+    }
+
+    function isPrivateIpOrMdns(addr) {
+      if (!addr || typeof addr !== "string") return false;
+      var low = addr.trim().toLowerCase();
+      if (!low) return false;
+      if (low.indexOf(".local") >= 0) return true;
+      // IPv4 private / loopback / link-local / CGNAT / unspecified
+      if (/^(?:127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0$|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(low)) {
+        return true;
+      }
+      // IPv6 loopback / link-local / ULA / unspecified
+      if (/^(?:fe80:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|::1$|::$)/.test(low)) {
+        return true;
+      }
+      return false;
+    }
+
+    function isPrivateOrHostCandidate(cand) {
+      if (!cand || typeof cand !== "string") return false;
+      var low = cand.trim().toLowerCase();
+      if (!low) return false;
+      if (/\btyp\s+host\b/.test(low)) return true;
+
+      // Parse SDP candidate: [a=]candidate:<foundation> <component> <proto> <priority> <ip> <port> typ <type> ...
+      if (low.indexOf("candidate:") >= 0 || /\btyp\s+/.test(low)) {
+        var tokens = low.split(/\s+/);
+        if (tokens.length >= 5) {
+          return isPrivateIpOrMdns(tokens[4]);
+        }
+      }
+      return isPrivateIpOrMdns(low);
+    }
+
+    function stripPrivateCandidatesFromSdp(sdp) {
+      if (!sdp || typeof sdp !== "string") return sdp;
+      var lines = sdp.split(/\r?\n/);
+      var sep = sdp.indexOf("\r\n") >= 0 ? "\r\n" : "\n";
+      var out = [];
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        if (line.indexOf("a=candidate:") === 0 && isPrivateOrHostCandidate(line)) {
+          continue;
+        }
+        out.push(line);
+      }
+      return out.join(sep);
+    }
+
+    function patchWebRTC(W, env, origToString, nativeBody) {
+      var mode = env.webrtcMode ? String(env.webrtcMode).toLowerCase() : "off";
+      if (mode !== "block" && mode !== "sanitize") return;
+
+      var ProxyCtor = W.Proxy;
+      var rtcNames = ["RTCPeerConnection", "webkitRTCPeerConnection", "mozRTCPeerConnection"];
+
+      if (mode === "block") {
+        for (var i = 0; i < rtcNames.length; i++) {
+          var rName = rtcNames[i];
+          var OrigRTC = W[rName];
+          if (typeof OrigRTC !== "function" || typeof ProxyCtor !== "function") continue;
+          var blockProxy = new ProxyCtor(OrigRTC, makePageObj({
+            construct: function () {
+              if (typeof W.DOMException === "function") {
+                throw new W.DOMException("RTCPeerConnection is disabled", "NotAllowedError");
+              }
+              throw new W.Error("RTCPeerConnection is disabled");
+            },
+            apply: function () {
+              if (typeof W.DOMException === "function") {
+                throw new W.DOMException("RTCPeerConnection is disabled", "NotAllowedError");
+              }
+              throw new W.Error("RTCPeerConnection is disabled");
+            }
+          }, W, true));
+          registerNativeTemplate(blockProxy, rName, OrigRTC, origToString, nativeBody);
+          defineProp(W, W, rName, {
+            value: blockProxy,
+            writable: true,
+            enumerable: false,
+            configurable: true
+          }, origToString, nativeBody, rName);
+        }
+
+        if (W.navigator && W.navigator.mediaDevices) {
+          var mdProto = (W.MediaDevices && W.MediaDevices.prototype) || W.navigator.mediaDevices;
+          var PromiseCtor = W.Promise || Promise;
+          if (typeof mdProto.enumerateDevices === "function") {
+            defineProp(W, mdProto, "enumerateDevices", {
+              value: function enumerateDevices() {
+                return PromiseCtor.resolve(makePageObj([], W, false));
+              },
+              writable: true,
+              enumerable: true,
+              configurable: true
+            }, origToString, nativeBody, "enumerateDevices");
+          }
+          if (typeof mdProto.getUserMedia === "function") {
+            defineProp(W, mdProto, "getUserMedia", {
+              value: function getUserMedia() {
+                var err = typeof W.DOMException === "function"
+                  ? new W.DOMException("Permission denied", "NotAllowedError")
+                  : new W.Error("Permission denied");
+                return PromiseCtor.reject(err);
+              },
+              writable: true,
+              enumerable: true,
+              configurable: true
+            }, origToString, nativeBody, "getUserMedia");
+          }
+          if (typeof mdProto.getDisplayMedia === "function") {
+            defineProp(W, mdProto, "getDisplayMedia", {
+              value: function getDisplayMedia() {
+                var err = typeof W.DOMException === "function"
+                  ? new W.DOMException("Permission denied", "NotAllowedError")
+                  : new W.Error("Permission denied");
+                return PromiseCtor.reject(err);
+              },
+              writable: true,
+              enumerable: true,
+              configurable: true
+            }, origToString, nativeBody, "getDisplayMedia");
+          }
+        }
+        return;
+      }
+
+      // mode === "sanitize"
+      var BaseRTC = W.RTCPeerConnection || W.webkitRTCPeerConnection || W.mozRTCPeerConnection;
+      if (BaseRTC && BaseRTC.prototype) {
+        var proto = BaseRTC.prototype;
+        var Obj = W.Object || Object;
+
+        var origAddEvt = proto.addEventListener;
+        var origRemEvt = proto.removeEventListener;
+        if (typeof origAddEvt === "function") {
+          defineProp(W, proto, "addEventListener", {
+            value: function addEventListener(type, listener, opts) {
+              if (type === "icecandidate" && typeof listener === "function") {
+                var wrapped = rtcListenerWrappers.get(listener);
+                if (!wrapped) {
+                  wrapped = exportFn(function (ev) {
+                    if (ev && ev.candidate && ev.candidate.candidate && isPrivateOrHostCandidate(ev.candidate.candidate)) {
+                      return;
+                    }
+                    return listener.call(this, ev);
+                  }, W);
+                  rtcListenerWrappers.set(listener, wrapped);
+                }
+                return origAddEvt.call(this, type, wrapped, opts);
+              }
+              return origAddEvt.apply(this, arguments);
+            },
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "addEventListener");
+        }
+        if (typeof origRemEvt === "function") {
+          defineProp(W, proto, "removeEventListener", {
+            value: function removeEventListener(type, listener, opts) {
+              if (type === "icecandidate" && typeof listener === "function" && rtcListenerWrappers.has(listener)) {
+                return origRemEvt.call(this, type, rtcListenerWrappers.get(listener), opts);
+              }
+              return origRemEvt.apply(this, arguments);
+            },
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "removeEventListener");
+        }
+
+        var onIceDesc = Obj.getOwnPropertyDescriptor(proto, "onicecandidate");
+        if (onIceDesc && typeof onIceDesc.set === "function") {
+          var origOnIceGet = onIceDesc.get;
+          var origOnIceSet = onIceDesc.set;
+          defineProp(W, proto, "onicecandidate", {
+            get: function () {
+              return origOnIceGet ? origOnIceGet.call(this) : null;
+            },
+            set: function (handler) {
+              if (typeof handler === "function") {
+                var wrapped = exportFn(function (ev) {
+                  if (ev && ev.candidate && ev.candidate.candidate && isPrivateOrHostCandidate(ev.candidate.candidate)) {
+                    return;
+                  }
+                  return handler.call(this, ev);
+                }, W);
+                return origOnIceSet.call(this, wrapped);
+              }
+              return origOnIceSet.call(this, handler);
+            },
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "onicecandidate");
+        }
+
+        var sdpMethods = ["createOffer", "createAnswer"];
+        for (var m = 0; m < sdpMethods.length; m++) {
+          var mName = sdpMethods[m];
+          var origSdpFn = proto[mName];
+          if (typeof origSdpFn === "function") {
+            (function (baseFn, fnName) {
+              defineProp(W, proto, fnName, {
+                value: function () {
+                  var p = baseFn.apply(this, arguments);
+                  if (p && typeof p.then === "function") {
+                    return p.then(exportFn(function (desc) {
+                      if (desc && typeof desc.sdp === "string") {
+                        return makePageObj({
+                          type: desc.type,
+                          sdp: stripPrivateCandidatesFromSdp(desc.sdp)
+                        }, W, false);
+                      }
+                      return desc;
+                    }, W));
+                  }
+                  return p;
+                },
+                writable: true,
+                enumerable: true,
+                configurable: true
+              }, origToString, nativeBody, fnName);
+            })(origSdpFn, mName);
+          }
+        }
+
+        var descProps = ["localDescription", "currentLocalDescription", "pendingLocalDescription"];
+        for (var dpIdx = 0; dpIdx < descProps.length; dpIdx++) {
+          var dProp = descProps[dpIdx];
+          var dDesc = Obj.getOwnPropertyDescriptor(proto, dProp);
+          if (dDesc && typeof dDesc.get === "function") {
+            (function (origGet, propName) {
+              defineProp(W, proto, propName, {
+                get: function () {
+                  var desc = origGet.call(this);
+                  if (desc && typeof desc.sdp === "string") {
+                    return makePageObj({
+                      type: desc.type,
+                      sdp: stripPrivateCandidatesFromSdp(desc.sdp)
+                    }, W, false);
+                  }
+                  return desc;
+                },
+                enumerable: true,
+                configurable: true
+              }, origToString, nativeBody, propName);
+            })(dDesc.get, dProp);
+          }
+        }
+
+        var origGetStats = proto.getStats;
+        if (typeof origGetStats === "function") {
+          defineProp(W, proto, "getStats", {
+            value: function getStats() {
+              var p = origGetStats.apply(this, arguments);
+              if (p && typeof p.then === "function") {
+                return p.then(exportFn(function (report) {
+                  if (!report || typeof report.forEach !== "function") return report;
+                  var MapCtor = W.Map || Map;
+                  var filtered = new MapCtor();
+                  report.forEach(function (stat, id) {
+                    if (stat && stat.type === "local-candidate") {
+                      if (stat.candidateType === "host") return;
+                      var addr = stat.address || stat.ip || "";
+                      if (addr && isPrivateOrHostCandidate(addr)) return;
+                    }
+                    filtered.set(id, stat);
+                  });
+                  return filtered;
+                }, W));
+              }
+              return p;
+            },
+            writable: true,
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "getStats");
+        }
+      }
+
+      if (typeof ProxyCtor === "function") {
+        for (var j = 0; j < rtcNames.length; j++) {
+          var name = rtcNames[j];
+          var Ctor = W[name];
+          if (typeof Ctor !== "function") continue;
+          var sanProxy = new ProxyCtor(Ctor, makePageObj({
+            construct: function (target, args, newTarget) {
+              return new target(args[0], args[1]);
+            }
+          }, W, true));
+          registerNativeTemplate(sanProxy, name, Ctor, origToString, nativeBody);
+          defineProp(W, W, name, {
+            value: sanProxy,
+            writable: true,
+            enumerable: false,
+            configurable: true
+          }, origToString, nativeBody, name);
+        }
+      }
+    }
+
+    function patchIframeSyncHooks(W, env, origToString, nativeBody) {
+      function patchChildFromElement(el) {
+        if (!el) return;
+        try {
+          var tag = el.tagName ? String(el.tagName).toUpperCase() : "";
+          if (tag === "IFRAME") {
+            try {
+              var cw = el.contentWindow;
+              if (cw) patchWindow(cw, env);
+            } catch (e) {}
+          } else if (typeof el.querySelectorAll === "function") {
+            var frames = el.querySelectorAll("iframe");
+            for (var i = 0; i < frames.length; i++) {
+              try {
+                var fcw = frames[i].contentWindow;
+                if (fcw) patchWindow(fcw, env);
+              } catch (e2) {}
+            }
+          }
+        } catch (e3) {}
+      }
+
+      var nodeProto = W.Node && W.Node.prototype;
+      if (nodeProto) {
+        var mutMethods = ["appendChild", "insertBefore", "replaceChild"];
+        for (var i = 0; i < mutMethods.length; i++) {
+          var mName = mutMethods[i];
+          var origMut = nodeProto[mName];
+          if (typeof origMut === "function") {
+            (function (baseFn, fnName) {
+              defineProp(W, nodeProto, fnName, {
+                value: function () {
+                  var res = baseFn.apply(this, arguments);
+                  if (arguments.length > 0) patchChildFromElement(arguments[0]);
+                  return res;
+                },
+                writable: true,
+                enumerable: true,
+                configurable: true
+              }, origToString, nativeBody, fnName);
+            })(origMut, mName);
+          }
+        }
+      }
+
+      var iframeProto = W.HTMLIFrameElement && W.HTMLIFrameElement.prototype;
+      if (iframeProto) {
+        var Obj = W.Object || Object;
+        var cwDesc = Obj.getOwnPropertyDescriptor(iframeProto, "contentWindow");
+        if (cwDesc && typeof cwDesc.get === "function") {
+          var origCwGet = cwDesc.get;
+          defineProp(W, iframeProto, "contentWindow", {
+            get: function () {
+              var cw = origCwGet.call(this);
+              if (cw) {
+                try { patchWindow(cw, env); } catch (e) {}
+              }
+              return cw;
+            },
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "contentWindow");
+        }
+
+        var cdDesc = Obj.getOwnPropertyDescriptor(iframeProto, "contentDocument");
+        if (cdDesc && typeof cdDesc.get === "function") {
+          var origCdGet = cdDesc.get;
+          defineProp(W, iframeProto, "contentDocument", {
+            get: function () {
+              var cd = origCdGet.call(this);
+              if (cd && cd.defaultView) {
+                try { patchWindow(cd.defaultView, env); } catch (e) {}
+              }
+              return cd;
+            },
+            enumerable: true,
+            configurable: true
+          }, origToString, nativeBody, "contentDocument");
+        }
+      }
+    }
+
+    function patchWindow(win, env) {
+      if (!win || !env || typeof env !== "object") return false;
+      var W = getPageWin(win);
+      if (!W || isAlreadyPatchedAcrossSandboxes(win, W, env)) return false;
+      patchedWindows.add(W);
+
+      var origToString = (W.Function && W.Function.prototype && W.Function.prototype.toString) || Function.prototype.toString;
+      var nativeBody = computeNativeBody(W, origToString);
+
+      installToStringHook(W, origToString, nativeBody);
+
+      var eff = resolveEffectiveSpec(W, env);
+
+      // Capture native Date timezone offset BEFORE patching Date.prototype
+      var nativeOffsetAtMs = null;
+      if (env.isolated && env.timezone && W.Date && typeof W.Date.prototype.getTimezoneOffset === "function") {
+        var capturedOrigGTO = W.Date.prototype.getTimezoneOffset;
+        var CapturedOrigDate = W.Date;
+        nativeOffsetAtMs = function (ms) {
+          return capturedOrigGTO.call(new CapturedOrigDate(ms));
+        };
+      }
+
+      patchNavigator(W, env, eff, origToString, nativeBody);
+
+      if (env.isolated) {
+        patchScreenAndMetrics(W, eff, origToString, nativeBody);
+        patchWebGL(W, eff, origToString, nativeBody);
+        patchCanvas(W, eff, origToString, nativeBody);
+        patchAudio(W, eff, origToString, nativeBody);
+        patchTimezone(W, eff, origToString, nativeBody, nativeOffsetAtMs);
+      }
+
+      patchWebRTC(W, env, origToString, nativeBody);
+      patchIframeSyncHooks(W, env, origToString, nativeBody);
+
+      return true;
+    }
+
+    return {
+      patchWindow: patchWindow,
+      isPrivateOrHostCandidate: isPrivateOrHostCandidate,
+      stripPrivateCandidatesFromSdp: stripPrivateCandidatesFromSdp,
+      evaluateMediaQueryList: evaluateMediaQueryList,
+      applyDeterministicImageNoise: applyDeterministicImageNoise,
+      applyDeterministicAudioNoise: applyDeterministicAudioNoise
+    };
+  }
+
+  // Note: check Date(str) nativeOffsetAtMs integration cleanly
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+      isExemptHref: isExemptHref,
+      decodeBase64UrlUtf8: decodeBase64UrlUtf8,
+      decodeEnvFromUrl: decodeEnvFromUrl,
+      loadEnvSync: loadEnvSync,
+      createStealthEngine: createStealthEngine
+    };
+    return;
+  }
+
+  if (typeof globalThis !== "undefined" && globalThis.__VEIL_FP_TEST_HOOKS__) {
+    globalThis.__VEIL_FP_TEST_HOOKS__.exports = {
+      isExemptHref: isExemptHref,
+      decodeBase64UrlUtf8: decodeBase64UrlUtf8,
+      decodeEnvFromUrl: decodeEnvFromUrl,
+      loadEnvSync: loadEnvSync,
+      createStealthEngine: createStealthEngine
+    };
+    return;
+  }
+
+  var href = "";
+  try {
+    href = typeof location !== "undefined" && location && location.href ? String(location.href) : "";
+  } catch (e) {}
+
+  if (isExemptHref(href)) return;
+
+  var curWin = typeof window !== "undefined" ? window : null;
+  if (!curWin) return;
+
+  var env = loadEnvSync(curWin);
+  if (!env || (!env.isolated && !env.gpc && (!env.webrtcMode || env.webrtcMode === "off"))) {
+    return;
+  }
+
+  var engine = createStealthEngine();
+  engine.patchWindow(curWin, env);
+})();

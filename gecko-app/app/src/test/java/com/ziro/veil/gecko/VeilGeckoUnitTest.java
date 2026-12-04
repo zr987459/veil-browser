@@ -23,6 +23,7 @@ import com.acid.browser.NetscapeBookmarkCodec;
 import com.acid.browser.OverlayStackManager;
 import com.acid.browser.TabBackNavigationPolicy;
 import com.acid.browser.UserscriptManager;
+import com.acid.browser.VeilContainerEnv;
 import com.acid.browser.VeilContainerManager;
 import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilKeepAliveManager;
@@ -2834,6 +2835,88 @@ public class VeilGeckoUnitTest {
     String floatingSrc = new String(Files.readAllBytes(floatingFile.toPath()), StandardCharsets.UTF_8);
     assertTrue(floatingSrc.contains("mPendingAttachmentsScroll.requestLayout()"));
     assertTrue(floatingSrc.contains("未能读取所选文件，请重试"));
+  }
+
+  @Test
+  public void pureFirefoxFingerprintEnvAndLegacyMigration() throws Exception {
+    assertEquals("161", VeilContainerEnv.resolveFirefoxMajorFromUa(
+        "Mozilla/5.0 (Android 10; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0"));
+    assertEquals("161", VeilContainerEnv.resolveFirefoxMajorFromUa(null));
+    assertEquals("161", VeilContainerEnv.resolveFirefoxMajorFromUa("Mozilla/5.0 Chrome/130.0"));
+
+    VeilContainerEnv.Profile usProfile = VeilContainerEnv.createPreset("us", "pixel8");
+    String mobileUa = VeilContainerEnv.buildEffectiveUa(null, usProfile, false);
+    assertTrue(mobileUa.contains("Android 10; Mobile; rv:161.0"));
+    assertTrue(mobileUa.contains("Gecko/161.0 Firefox/161.0"));
+    assertFalse(mobileUa.contains("Chrome/"));
+    assertFalse(mobileUa.contains("AppleWebKit/"));
+    assertFalse(mobileUa.contains("Pixel 8"));
+
+    String desktopWinUa = VeilContainerEnv.buildEffectiveUa(null, usProfile, true);
+    assertTrue(desktopWinUa.contains("Windows NT 10.0; Win64; x64; rv:161.0"));
+    assertTrue(desktopWinUa.contains("Firefox/161.0"));
+    assertFalse(desktopWinUa.contains("Chrome/"));
+
+    VeilContainerEnv.Profile macProfile = new VeilContainerEnv.Profile(
+        "us", "mac-chrome", false, "en-US,en;q=0.9", "America/New_York",
+        -300, 0, 0, true, 123L, false);
+    VeilContainerEnv.DeviceSpec resolvedMac = VeilContainerEnv.resolveEffectiveDevice(macProfile, true);
+    assertNotNull(resolvedMac);
+    assertEquals("mac-firefox", resolvedMac.id);
+    assertEquals("Apple", resolvedMac.glVendor);
+    assertEquals("Apple M2", resolvedMac.glRenderer);
+
+    VeilContainerEnv.DeviceSpec legacyWin = VeilContainerEnv.findDevice("win-chrome");
+    assertNotNull(legacyWin);
+    assertEquals("win-firefox", legacyWin.id);
+
+    for (VeilContainerEnv.DeviceSpec dev : VeilContainerEnv.MOBILE_DEVICES) {
+      assertFalse("Mobile GL vendor must not contain Google Inc.: " + dev.glVendor,
+          dev.glVendor.contains("Google Inc."));
+      assertFalse("Mobile GL renderer must not contain ANGLE: " + dev.glRenderer,
+          dev.glRenderer.contains("ANGLE"));
+      assertEquals("Linux aarch64", dev.platform);
+    }
+
+    assertNull(VeilContainerEnv.buildGeckoSessionUaOverride(null, VeilContainerEnv.NATIVE, false));
+    assertNotNull(VeilContainerEnv.buildGeckoSessionUaOverride(null, VeilContainerEnv.NATIVE, true));
+    assertEquals(mobileUa, VeilContainerEnv.buildGeckoSessionUaOverride(null, usProfile, false));
+
+    VeilContainerEnv.Profile proxyProfile = new VeilContainerEnv.Profile(
+        "us", "pixel8", false, "en-US,en;q=0.9", "America/New_York",
+        -300, 0, 0, true, 424242L, false);
+    JSONObject envSanitize = VeilContainerEnv.toGeckoEnvJson(null, proxyProfile, true);
+    assertTrue(envSanitize.getBoolean("isolated"));
+    assertTrue(envSanitize.getBoolean("gpc"));
+    assertEquals("sanitize", envSanitize.getString("webrtcMode"));
+    assertEquals("America/New_York", envSanitize.getString("timezone"));
+    assertTrue(envSanitize.getLong("canvasSeed") != 0L);
+    assertTrue(envSanitize.getLong("audioSeed") != 0L);
+
+    VeilContainerEnv.Profile blockRtcProfile = new VeilContainerEnv.Profile(
+        "us", "pixel8", false, "en-US,en;q=0.9", "America/New_York",
+        -300, 0, 0, false, 424242L, true);
+    JSONObject envBlock = VeilContainerEnv.toGeckoEnvJson(null, blockRtcProfile, false);
+    assertFalse(envBlock.getBoolean("gpc"));
+    assertEquals("block", envBlock.getString("webrtcMode"));
+
+    assertEquals(20024, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.23", BuildInfo.VERSION_NAME);
+
+    File manifestFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/manifest.json");
+    String manifestSrc = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
+    JSONObject manifestJson = new JSONObject(manifestSrc);
+    assertTrue(manifestJson.getJSONArray("web_accessible_resources").toString().contains("cfg.json"));
+    JSONArray cs = manifestJson.getJSONArray("content_scripts");
+    JSONObject firstCs = cs.getJSONObject(0);
+    assertEquals("fp_stealth.js", firstCs.getJSONArray("js").getString(0));
+    assertEquals("document_start", firstCs.getString("run_at"));
+    assertTrue(firstCs.getBoolean("all_frames"));
+    assertTrue(firstCs.getBoolean("match_about_blank"));
+
+    File cfgFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/cfg.json");
+    assertTrue(cfgFile.isFile());
+    assertEquals("{}", new String(Files.readAllBytes(cfgFile.toPath()), StandardCharsets.UTF_8).trim());
   }
 
   private static void deleteDirRecursive(File dir) {

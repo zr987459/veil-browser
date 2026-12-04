@@ -10,6 +10,7 @@
     }
   },
   "content_security_policy": "script-src 'self' 'unsafe-eval'; object-src 'self'",
+  "web_accessible_resources": ["cfg.json"],
   "permissions": [
     "proxy",
     "tabs",
@@ -25,6 +26,13 @@
     "scripts": ["background.js"]
   },
   "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["fp_stealth.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true
+    },
     {
       "matches": ["<all_urls>"],
       "js": ["reflow_zoom.js"],

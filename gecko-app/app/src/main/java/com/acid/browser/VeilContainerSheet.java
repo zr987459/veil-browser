@@ -842,12 +842,21 @@ public class VeilContainerSheet extends AcidBottomSheetView {
 
     private static String buildFingerprintSummary(VeilContainerManager.Container c) {
         if (c == null || c.profile == null || !c.profile.isIsolated()) {
-            return AcidLocale.tr("原生 WebView · 标准指纹");
+            return AcidLocale.tr("原生 Firefox · 标准指纹");
         }
         VeilContainerEnv.Profile p = c.profile;
         String preset = p.preset.toUpperCase(Locale.ROOT);
         VeilContainerEnv.DeviceSpec dev = VeilContainerEnv.resolveEffectiveDevice(p, p.desktop);
-        String devName = dev != null ? dev.model : "Pixel 8";
+        String devName;
+        if (dev == null) {
+            devName = "Pixel 8";
+        } else if (!dev.mobile) {
+            devName = (VeilContainerEnv.MAC_FIREFOX.id.equals(dev.id) || "mac-chrome".equalsIgnoreCase(dev.id))
+                ? "macOS Firefox"
+                : "Windows Firefox";
+        } else {
+            devName = dev.model;
+        }
         String rtc;
         if (VeilContainerEnv.WEBRTC_BLOCK.equals(p.webrtcMode)) {
             rtc = AcidLocale.tr("WebRTC禁用");

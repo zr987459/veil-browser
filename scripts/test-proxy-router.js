@@ -24,6 +24,7 @@ function createHarness(options) {
   let onTabCreatedListener = null;
   let onTabRemovedListener = null;
   let onProxyRequestListener = null;
+  let onBeforeRequestListener = null;
   let onBeforeSendHeadersListener = null;
   let onHeadersReceivedListener = null;
 
@@ -75,6 +76,9 @@ function createHarness(options) {
         connectNative() {
           return port;
         },
+        getURL(p) {
+          return 'moz-extension://test-ext-uuid/' + String(p || '');
+        },
         onMessage: {
           addListener(fn) {
             onRuntimeMessageListener = fn;
@@ -111,6 +115,11 @@ function createHarness(options) {
         },
       },
       webRequest: {
+        onBeforeRequest: {
+          addListener(fn) {
+            onBeforeRequestListener = fn;
+          },
+        },
         onAuthRequired: {
           addListener() {},
         },
@@ -152,6 +161,7 @@ function createHarness(options) {
     emitTabCreated: (tab) => onTabCreatedListener(tab),
     emitTabRemoved: (tabId) => onTabRemovedListener(tabId),
     emitProxyRequest: (details) => onProxyRequestListener(details),
+    emitBeforeRequest: (details) => onBeforeRequestListener(details),
     emitBeforeSendHeaders: (details) => onBeforeSendHeadersListener(details),
     emitHeadersReceived: (details) => onHeadersReceivedListener(details),
   };
@@ -1630,12 +1640,156 @@ async function testBeta15ParallelAntiMaskPaginationAndUnwrap() {
   assert.ok(offscreenBtn.focused >= 1);
 }
 
+async function testPerContainerEnvSyncAndHeaderSanitization() {
+  const { decodeEnvFromUrl } = require(path.join(
+    __dirname,
+    '..',
+    'gecko-app/app/src/main/assets/extensions/veil-proxy-router/fp_stealth.js'
+  ));
+
+  const h = createHarness();
+  h.emitPortMessage({
+    type: 'syncRoutes',
+    syncSeq: 7,
+    containerProxies: {
+      veil_default: { type: 'direct' },
+      veil_c1: { type: 'socks', host: '127.0.0.1', port: 19001, proxyDNS: true },
+      veil_c2: { type: 'socks', host: '127.0.0.1', port: 19002, proxyDNS: true },
+    },
+    containerEnvs: {
+      veil_default: {
+        isolated: false,
+        gpc: true,
+        webrtcMode: 'off',
+      },
+      veil_c1: {
+        isolated: true,
+        gpc: true,
+        acceptLanguage: 'en-US,en;q=0.9',
+        timezone: 'America/New_York',
+        webrtcMode: 'sanitize',
+      },
+      veil_c2: {
+        isolated: true,
+        gpc: false,
+        acceptLanguage: 'ja-JP,ja;q=0.9,en;q=0.8',
+        timezone: 'Asia/Tokyo',
+        webrtcMode: 'block',
+      },
+    },
+  });
+
+  // 1. Verify containerEnvs stored & persisted
+  const state = h.hooks.exports.getState();
+  assert.strictEqual(state.containerEnvs.veil_c1.timezone, 'America/New_York');
+  assert.strictEqual(state.containerEnvs.veil_c2.timezone, 'Asia/Tokyo');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(h.storageData.veil_container_envs_v1, 'Expected containerEnvs persisted in storage.local');
+
+  // 2. Map tab 501 -> veil_c1 (even when cookieStoreId is firefox-default) and cookieStore firefox-container-veil_c2 -> veil_c2
+  h.emitPortMessage({ type: 'expectContext', seq: 1, contextId: 'veil_c1' });
+  h.emitTabCreated({ id: 501, cookieStoreId: 'firefox-default' });
+
+  // Priority check: non-default cookieStoreId > tabIdToContext[tabId] > firefox-container-* > veil_default
+  assert.strictEqual(
+    h.hooks.exports.resolveContextIdForDetails({ tabId: 501, cookieStoreId: 'firefox-container-veil_c2' }),
+    'veil_c2'
+  );
+  assert.strictEqual(
+    h.hooks.exports.resolveContextIdForDetails({ tabId: 501, cookieStoreId: 'firefox-default' }),
+    'veil_c1'
+  );
+  assert.strictEqual(
+    h.hooks.exports.resolveContextIdForDetails({ tabId: -1, cookieStoreId: 'firefox-container-99' }),
+    'veil_99'
+  );
+  assert.strictEqual(
+    h.hooks.exports.resolveContextIdForDetails({ tabId: 999, cookieStoreId: 'firefox-default' }),
+    'veil_default'
+  );
+
+  // 3. proxy.onRequest must bypass __veil_fp__.invalid directly
+  const proxyRes = h.emitProxyRequest({
+    url: 'https://__veil_fp__.invalid/cfg?t=1',
+    tabId: 501,
+    cookieStoreId: 'firefox-default',
+  });
+  assert.strictEqual(proxyRes && proxyRes.type, 'direct');
+
+  // 4. webRequest.onBeforeRequest redirects to moz-extension://.../cfg.json?p=<b64>
+  const redir1 = await h.emitBeforeRequest({
+    url: 'https://__veil_fp__.invalid/cfg?t=123',
+    tabId: 501,
+    cookieStoreId: 'firefox-default',
+  });
+  assert.ok(redir1 && redir1.redirectUrl.startsWith('moz-extension://test-ext-uuid/cfg.json?p='));
+  const decoded1 = decodeEnvFromUrl(redir1.redirectUrl);
+  assert.strictEqual(decoded1.timezone, 'America/New_York');
+  assert.strictEqual(decoded1.gpc, true);
+
+  const redir2 = await h.emitBeforeRequest({
+    url: 'https://__veil_fp__.invalid/cfg?t=456',
+    tabId: 501,
+    cookieStoreId: 'firefox-container-veil_c2',
+  });
+  const decoded2 = decodeEnvFromUrl(redir2.redirectUrl);
+  assert.strictEqual(decoded2.timezone, 'Asia/Tokyo');
+  assert.strictEqual(decoded2.gpc, false);
+
+  // 5. handleBeforeSendHeaders strips Sec-CH-UA* & X-Requested-With, aligns Accept-Language & Sec-GPC
+  const hdrRes1 = h.emitBeforeSendHeaders({
+    url: 'https://example.com/api',
+    tabId: 501,
+    cookieStoreId: 'firefox-default',
+    requestHeaders: [
+      { name: 'User-Agent', value: 'Mozilla/5.0' },
+      { name: 'Sec-CH-UA', value: '"Chromium";v="130"' },
+      { name: 'Sec-CH-UA-Mobile', value: '?1' },
+      { name: 'X-Requested-With', value: 'com.acid.browser' },
+      { name: 'Accept-Language', value: 'zh-CN,zh;q=0.9' },
+    ],
+  });
+  assert.ok(hdrRes1 && Array.isArray(hdrRes1.requestHeaders));
+  const names1 = hdrRes1.requestHeaders.map((x) => x.name.toLowerCase());
+  assert.ok(!names1.includes('sec-ch-ua'));
+  assert.ok(!names1.includes('sec-ch-ua-mobile'));
+  assert.ok(!names1.includes('x-requested-with'));
+  assert.strictEqual(
+    hdrRes1.requestHeaders.find((x) => x.name.toLowerCase() === 'accept-language').value,
+    'en-US,en;q=0.9'
+  );
+  assert.strictEqual(
+    hdrRes1.requestHeaders.find((x) => x.name.toLowerCase() === 'sec-gpc').value,
+    '1'
+  );
+
+  // Container c2 has gpc:false -> Sec-GPC should NOT be added, Accept-Language should be ja-JP
+  const hdrRes2 = h.emitBeforeSendHeaders({
+    url: 'https://example.jp/',
+    tabId: 501,
+    cookieStoreId: 'firefox-container-veil_c2',
+    requestHeaders: [{ name: 'User-Agent', value: 'Mozilla/5.0' }],
+  });
+  assert.ok(hdrRes2 && Array.isArray(hdrRes2.requestHeaders));
+  assert.strictEqual(
+    hdrRes2.requestHeaders.find((x) => x.name.toLowerCase() === 'accept-language').value,
+    'ja-JP,ja;q=0.9,en;q=0.8'
+  );
+  assert.strictEqual(
+    hdrRes2.requestHeaders.find((x) => x.name.toLowerCase() === 'sec-gpc'),
+    undefined
+  );
+
+  console.log('testPerContainerEnvSyncAndHeaderSanitization PASS');
+}
+
 main()
   .then(() => testDirectStoreIdContainerResolution())
   .then(() => testAgentBridgeObserveAndReadEnhancements())
   .then(() => testCookieContextNormalizationAndDocumentCookieMerge())
   .then(() => testGeckoView161FirefoxDefaultTabWithPendingContainerRoute())
   .then(() => testBeta15ParallelAntiMaskPaginationAndUnwrap())
+  .then(() => testPerContainerEnvSyncAndHeaderSanitization())
   .catch((err) => {
     console.error(err);
     process.exit(1);

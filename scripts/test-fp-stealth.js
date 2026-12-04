@@ -1,0 +1,601 @@
+#!/usr/bin/env node
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const stealthPath = path.join(
+  __dirname,
+  '..',
+  'gecko-app/app/src/main/assets/extensions/veil-proxy-router/fp_stealth.js'
+);
+const stealthCode = fs.readFileSync(stealthPath, 'utf8');
+const {
+  isExemptHref,
+  decodeEnvFromUrl,
+  createStealthEngine,
+} = require(stealthPath);
+
+function createMockWindow(options) {
+  const opts = options || {};
+  const nativeUa = opts.nativeUa || 'Mozilla/5.0 (Android 10; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0';
+  const smStyle = !!opts.spiderMonkeyToString;
+
+  // Build an isolated VM context so Date, Function, Object, Proxy, Intl, etc. are independent per mock window
+  const ctx = vm.createContext({
+    console,
+  });
+
+  vm.runInContext(`
+    (function() {
+      globalThis.Object = Object;
+      globalThis.Function = Function;
+      globalThis.Array = Array;
+      globalThis.Date = Date;
+      globalThis.Intl = Intl;
+      globalThis.Proxy = Proxy;
+      globalThis.Reflect = Reflect;
+      globalThis.Promise = Promise;
+      globalThis.Map = Map;
+      globalThis.Set = Set;
+      globalThis.WeakMap = WeakMap;
+      globalThis.WeakSet = WeakSet;
+      globalThis.Error = Error;
+      var origToStr = Function.prototype.toString;
+      if (${smStyle}) {
+        Function.prototype.toString = function toString() {
+          var s = origToStr.call(this);
+          if (s.indexOf('[native code]') >= 0) {
+            var fnName = this.name || '';
+            return 'function ' + fnName + '() {\\n    [native code]\\n}';
+          }
+          return s;
+        };
+      }
+
+      globalThis.window = globalThis;
+      globalThis.Window = function Window() {};
+      globalThis.DOMException = function DOMException(msg, name) {
+        var e = new Error(msg);
+        e.name = name || 'DOMException';
+        return e;
+      };
+      globalThis.DOMException.prototype = Error.prototype;
+
+      globalThis.Navigator = function Navigator() {};
+      Object.defineProperties(Navigator.prototype, {
+        userAgent: { get: function userAgent() { return ${JSON.stringify(nativeUa)}; }, enumerable: true, configurable: true },
+        appVersion: { get: function appVersion() { return '5.0'; }, enumerable: true, configurable: true },
+        platform: { get: function platform() { return 'Linux aarch64'; }, enumerable: true, configurable: true },
+        oscpu: { get: function oscpu() { return 'Linux aarch64'; }, enumerable: true, configurable: true },
+        vendor: { get: function vendor() { return ''; }, enumerable: true, configurable: true },
+        product: { get: function product() { return 'Gecko'; }, enumerable: true, configurable: true },
+        productSub: { get: function productSub() { return '20100101'; }, enumerable: true, configurable: true },
+        language: { get: function language() { return 'zh-CN'; }, enumerable: true, configurable: true },
+        languages: { get: function languages() { return ['zh-CN']; }, enumerable: true, configurable: true },
+        hardwareConcurrency: { get: function hardwareConcurrency() { return 4; }, enumerable: true, configurable: true },
+        maxTouchPoints: { get: function maxTouchPoints() { return 5; }, enumerable: true, configurable: true },
+        webdriver: { get: function webdriver() { return true; }, enumerable: true, configurable: true },
+      });
+
+      globalThis.MediaDevices = function MediaDevices() {};
+      MediaDevices.prototype.enumerateDevices = function enumerateDevices() { return Promise.resolve([{ kind: 'audioinput' }]); };
+      MediaDevices.prototype.getUserMedia = function getUserMedia() { return Promise.resolve({ id: 'stream' }); };
+      MediaDevices.prototype.getDisplayMedia = function getDisplayMedia() { return Promise.resolve({ id: 'display' }); };
+      var md = new MediaDevices();
+      Object.defineProperty(Navigator.prototype, 'mediaDevices', { get: function() { return md; }, enumerable: true, configurable: true });
+      globalThis.navigator = new Navigator();
+
+      globalThis.Screen = function Screen() {};
+      Object.defineProperties(Screen.prototype, {
+        width: { get: function() { return 360; }, enumerable: true, configurable: true },
+        height: { get: function() { return 800; }, enumerable: true, configurable: true },
+        availWidth: { get: function() { return 360; }, enumerable: true, configurable: true },
+        availHeight: { get: function() { return 800; }, enumerable: true, configurable: true },
+        colorDepth: { get: function() { return 24; }, enumerable: true, configurable: true },
+        pixelDepth: { get: function() { return 24; }, enumerable: true, configurable: true },
+      });
+      globalThis.screen = new Screen();
+      Object.defineProperty(globalThis, 'devicePixelRatio', { get: function() { return 3; }, configurable: true });
+      Object.defineProperty(globalThis, 'outerWidth', { get: function() { return 360; }, configurable: true });
+      Object.defineProperty(globalThis, 'outerHeight', { get: function() { return 800; }, configurable: true });
+      Object.defineProperty(globalThis, 'screenX', { get: function() { return 0; }, configurable: true });
+      Object.defineProperty(globalThis, 'screenY', { get: function() { return 0; }, configurable: true });
+      Object.defineProperty(globalThis, 'screenLeft', { get: function() { return 0; }, configurable: true });
+      Object.defineProperty(globalThis, 'screenTop', { get: function() { return 0; }, configurable: true });
+
+      globalThis.MediaQueryList = function MediaQueryList(q, m) {
+        this.media = q;
+        this.matches = !!m;
+      };
+      globalThis.matchMedia = function matchMedia(q) {
+        return new MediaQueryList(q, false);
+      };
+
+      globalThis.Element = function Element() {};
+      var origRect = function getBoundingClientRect() { return { x: 1, y: 2, width: 100, height: 20 }; };
+      var origRects = function getClientRects() { return [{ x: 1, y: 2, width: 100, height: 20 }]; };
+      Element.prototype.getBoundingClientRect = origRect;
+      Element.prototype.getClientRects = origRects;
+      globalThis.__origGetBoundingClientRect = origRect;
+      globalThis.__origGetClientRects = origRects;
+
+      globalThis.WebGLRenderingContext = function WebGLRenderingContext() {};
+      WebGLRenderingContext.prototype.getParameter = function getParameter(p) {
+        if (p === 0x1F00) return 'Mozilla';
+        if (p === 0x9245) return 'RawVendor';
+        if (p === 0x9246) return 'RawRenderer';
+        return null;
+      };
+      WebGLRenderingContext.prototype.getExtension = function getExtension(name) {
+        if (name === 'WEBGL_debug_renderer_info') return { UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246 };
+        return null;
+      };
+      globalThis.WebGL2RenderingContext = function WebGL2RenderingContext() {};
+      WebGL2RenderingContext.prototype.getParameter = WebGLRenderingContext.prototype.getParameter;
+      WebGL2RenderingContext.prototype.getExtension = WebGLRenderingContext.prototype.getExtension;
+
+      globalThis.CanvasRenderingContext2D = function CanvasRenderingContext2D(canvas) {
+        this._canvas = canvas;
+      };
+      CanvasRenderingContext2D.prototype.getImageData = function getImageData(x, y, w, h) {
+        var copy = new Uint8ClampedArray(this._canvas._pixels);
+        return { width: w, height: h, data: copy };
+      };
+      CanvasRenderingContext2D.prototype.putImageData = function putImageData(imgData) {
+        this._canvas._pixels = new Uint8ClampedArray(imgData.data);
+      };
+
+      globalThis.HTMLCanvasElement = function HTMLCanvasElement() {
+        this.width = 4;
+        this.height = 4;
+        this._pixels = new Uint8ClampedArray(4 * 4 * 4);
+        for (var i = 0; i < this._pixels.length; i += 4) {
+          this._pixels[i] = 100;
+          this._pixels[i + 1] = 150;
+          this._pixels[i + 2] = 200;
+          this._pixels[i + 3] = 255;
+        }
+        this._ctx2d = new CanvasRenderingContext2D(this);
+      };
+      HTMLCanvasElement.prototype.getContext = function getContext(type) {
+        return type === '2d' ? this._ctx2d : null;
+      };
+      HTMLCanvasElement.prototype.toDataURL = function toDataURL() {
+        return 'data:image/png;base64,' + Array.from(this._pixels).join(',');
+      };
+      HTMLCanvasElement.prototype.toBlob = function toBlob(cb) {
+        cb({ size: this._pixels.length, bytes: Array.from(this._pixels) });
+      };
+
+      globalThis.OffscreenCanvas = function OffscreenCanvas(w, h) {
+        this.width = w;
+        this.height = h;
+        this._pixels = new Uint8ClampedArray(w * h * 4);
+        for (var i = 0; i < this._pixels.length; i += 4) {
+          this._pixels[i] = 80;
+          this._pixels[i + 1] = 90;
+          this._pixels[i + 2] = 100;
+          this._pixels[i + 3] = 255;
+        }
+        this._ctx2d = new CanvasRenderingContext2D(this);
+      };
+      OffscreenCanvas.prototype.getContext = function getContext(type) {
+        return type === '2d' ? this._ctx2d : null;
+      };
+      OffscreenCanvas.prototype.convertToBlob = function convertToBlob() {
+        return Promise.resolve({ bytes: Array.from(this._pixels) });
+      };
+
+      globalThis.document = {
+        createElement: function createElement(tag) {
+          if (String(tag).toLowerCase() === 'canvas') return new HTMLCanvasElement();
+          return { tagName: String(tag).toUpperCase() };
+        }
+      };
+
+      globalThis.AudioBuffer = function AudioBuffer(len) {
+        this.numberOfChannels = 2;
+        this._channels = [new Float32Array(len), new Float32Array(len)];
+        for (var i = 0; i < len; i++) {
+          this._channels[0][i] = 0.25;
+          this._channels[1][i] = -0.25;
+        }
+      };
+      AudioBuffer.prototype.getChannelData = function getChannelData(ch) {
+        return this._channels[ch];
+      };
+      AudioBuffer.prototype.copyFromChannel = function copyFromChannel(dest, ch, start) {
+        var src = this._channels[ch];
+        var off = start || 0;
+        for (var i = 0; i < dest.length && off + i < src.length; i++) {
+          dest[i] = src[off + i];
+        }
+      };
+
+      globalThis.OfflineAudioContext = function OfflineAudioContext() {};
+      OfflineAudioContext.prototype.startRendering = function startRendering() {
+        return Promise.resolve(new AudioBuffer(64));
+      };
+
+      globalThis.RTCPeerConnection = function RTCPeerConnection(cfg) {
+        this._cfg = cfg;
+        this._listeners = {};
+        this._onice = null;
+        this._localDesc = {
+          type: 'offer',
+          sdp: [
+            'v=0',
+            'a=candidate:1 1 udp 2122260223 192.168.1.55 54321 typ host',
+            'a=candidate:2 1 udp 2122194687 abcdef.local 54322 typ host',
+            'a=candidate:3 1 udp 1686052607 198.51.100.42 40001 typ srflx raddr 0.0.0.0 rport 0',
+            'a=candidate:4 1 udp 41885439 203.0.113.9 50002 typ relay'
+          ].join('\\r\\n')
+        };
+      };
+      RTCPeerConnection.prototype.addEventListener = function addEventListener(type, fn) {
+        if (!this._listeners[type]) this._listeners[type] = [];
+        this._listeners[type].push(fn);
+      };
+      RTCPeerConnection.prototype.removeEventListener = function removeEventListener(type, fn) {
+        var arr = this._listeners[type] || [];
+        var idx = arr.indexOf(fn);
+        if (idx >= 0) arr.splice(idx, 1);
+      };
+      Object.defineProperty(RTCPeerConnection.prototype, 'onicecandidate', {
+        get: function() { return this._onice; },
+        set: function(fn) { this._onice = fn; },
+        enumerable: true,
+        configurable: true
+      });
+      RTCPeerConnection.prototype._emitCandidate = function(candStr) {
+        var ev = candStr === null ? { candidate: null } : { candidate: { candidate: candStr } };
+        if (this._onice) this._onice.call(this, ev);
+        var list = this._listeners['icecandidate'] || [];
+        for (var i = 0; i < list.length; i++) list[i].call(this, ev);
+      };
+      RTCPeerConnection.prototype.createOffer = function createOffer() {
+        return Promise.resolve(this._localDesc);
+      };
+      RTCPeerConnection.prototype.createAnswer = function createAnswer() {
+        return Promise.resolve({ type: 'answer', sdp: this._localDesc.sdp });
+      };
+      Object.defineProperty(RTCPeerConnection.prototype, 'localDescription', {
+        get: function() { return this._localDesc; },
+        enumerable: true,
+        configurable: true
+      });
+      RTCPeerConnection.prototype.getStats = function getStats() {
+        var m = new Map();
+        m.set('cand1', { type: 'local-candidate', candidateType: 'host', ip: '192.168.1.55' });
+        m.set('cand2', { type: 'local-candidate', candidateType: 'srflx', ip: '198.51.100.42' });
+        m.set('pair1', { type: 'candidate-pair', state: 'succeeded' });
+        return Promise.resolve(m);
+      };
+
+      globalThis.Node = function Node() {};
+      Node.prototype.appendChild = function appendChild(child) { return child; };
+      Node.prototype.insertBefore = function insertBefore(child) { return child; };
+      Node.prototype.replaceChild = function replaceChild(child) { return child; };
+
+      globalThis.HTMLIFrameElement = function HTMLIFrameElement() {
+        this.tagName = 'IFRAME';
+        this._cw = null;
+      };
+      Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+        get: function() { return this._cw; },
+        enumerable: true,
+        configurable: true
+      });
+    })();
+  `, ctx);
+
+  return ctx;
+}
+
+function testExemptionsAndUrlDecoding() {
+  assert.strictEqual(isExemptHref('about:blank'), true);
+  assert.strictEqual(isExemptHref('moz-extension://uuid/popup.html'), true);
+  assert.strictEqual(isExemptHref('resource://gre/modules/Foo.jsm'), true);
+  assert.strictEqual(isExemptHref('chrome://browser/content/browser.xhtml'), true);
+  assert.strictEqual(isExemptHref('data:text/html,hi'), true);
+  assert.strictEqual(isExemptHref('blob:https://example.com/123'), true);
+  assert.strictEqual(isExemptHref('javascript:void(0)'), true);
+  assert.strictEqual(isExemptHref('https://example.com/login'), false);
+  assert.strictEqual(isExemptHref('http://127.0.0.1:8080/'), false);
+
+  const sample = { isolated: true, timezone: 'Asia/Tokyo', gpc: true, ua: 'Mozilla/5.0' };
+  const b64 = Buffer.from(JSON.stringify(sample), 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  const decoded = decodeEnvFromUrl('moz-extension://abc/cfg.json?p=' + b64);
+  assert.deepStrictEqual(decoded, sample);
+}
+
+async function testPureFirefoxNavigatorMetricsToStringAndZeroLeaks() {
+  const W = createMockWindow({ spiderMonkeyToString: true });
+  const engine = createStealthEngine();
+  const env = {
+    isolated: true,
+    gpc: true,
+    ua: 'Mozilla/5.0 (Android 10; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0',
+    platform: 'Linux aarch64',
+    oscpu: 'Linux aarch64',
+    mobile: true,
+    languages: ['en-US', 'en'],
+    language: 'en-US',
+    hardwareConcurrency: 8,
+    maxTouchPoints: 5,
+    screenW: 412,
+    screenH: 915,
+    availW: 412,
+    availH: 915,
+    dpr: 2.625,
+    colorDepth: 24,
+    glVendor: 'ARM',
+    glRenderer: 'Mali-G715',
+    timezone: 'America/New_York',
+    timezoneOffsetMin: 300,
+    canvasSeed: 123456,
+    audioSeed: 654321,
+    webrtcMode: 'sanitize',
+  };
+
+  assert.strictEqual(engine.patchWindow(W, env), true);
+  // Idempotency: second call is a no-op
+  assert.strictEqual(engine.patchWindow(W, env), false);
+
+  // Zero __veil* properties on page window
+  const allKeys = Object.getOwnPropertyNames(W).concat(
+    Object.getOwnPropertySymbols(W).map((s) => String(s))
+  );
+  assert.ok(!allKeys.some((k) => k.toLowerCase().includes('__veil')), 'No __veil* leaks on window');
+
+  // Pure Firefox Navigator checks
+  assert.strictEqual(W.navigator.userAgent, env.ua);
+  assert.strictEqual(W.navigator.platform, 'Linux aarch64');
+  assert.strictEqual(W.navigator.oscpu, 'Linux aarch64');
+  assert.strictEqual(W.navigator.vendor, '');
+  assert.strictEqual(W.navigator.product, 'Gecko');
+  assert.strictEqual(W.navigator.productSub, '20100101');
+  assert.strictEqual(W.navigator.hardwareConcurrency, 8);
+  assert.strictEqual(W.navigator.maxTouchPoints, 5);
+  assert.strictEqual(W.navigator.webdriver, false);
+  assert.strictEqual(W.navigator.globalPrivacyControl, true);
+  assert.deepStrictEqual(W.navigator.languages, ['en-US', 'en']);
+  assert.strictEqual(Object.isFrozen(W.navigator.languages), true);
+  assert.strictEqual('userAgentData' in W.navigator, false);
+  assert.strictEqual('deviceMemory' in W.navigator, false);
+  assert.strictEqual('chrome' in W, false);
+
+  // Screen / DPR / matchMedia / DOMRect untouched
+  assert.strictEqual(W.screen.width, 412);
+  assert.strictEqual(W.screen.height, 915);
+  assert.strictEqual(W.devicePixelRatio, 2.625);
+  assert.strictEqual(W.matchMedia('(device-width: 412px)').matches, true);
+  assert.strictEqual(W.matchMedia('(min-resolution: 2dppx)').matches, true);
+  assert.strictEqual(W.matchMedia('(pointer: coarse)').matches, true);
+  assert.strictEqual(W.matchMedia('(hover: none)').matches, true);
+  assert.strictEqual(W.Element.prototype.getBoundingClientRect, W.__origGetBoundingClientRect);
+  assert.strictEqual(W.Element.prototype.getClientRects, W.__origGetClientRects);
+
+  // SpiderMonkey multiline toString formatting
+  const hcDesc = Object.getOwnPropertyDescriptor(W.Navigator.prototype, 'hardwareConcurrency');
+  const hcStr = W.Function.prototype.toString.call(hcDesc.get);
+  assert.ok(hcStr.includes('\n    [native code]\n'), 'Expected multiline SpiderMonkey native format: ' + hcStr);
+  const toStrSelf = W.Function.prototype.toString.toString();
+  assert.ok(toStrSelf.includes('\n    [native code]\n'), 'Expected toString.toString() masked: ' + toStrSelf);
+  const dateToStr = W.Function.prototype.toString.call(W.Date);
+  assert.ok(dateToStr.includes('function Date()') && dateToStr.includes('\n    [native code]\n'));
+
+  // WebGL pure Android EGL strings
+  const gl = new W.WebGLRenderingContext();
+  assert.strictEqual(gl.getParameter(0x9245), 'ARM');
+  assert.strictEqual(gl.getParameter(0x9246), 'Mali-G715');
+  assert.strictEqual(gl.getParameter(0x1F00), 'Mozilla');
+
+  // Per-tab desktop UA override switches spec cleanly
+  const WDesktop = createMockWindow({
+    spiderMonkeyToString: true,
+    nativeUa: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0',
+  });
+  engine.patchWindow(WDesktop, env);
+  assert.strictEqual(WDesktop.navigator.platform, 'Win32');
+  assert.strictEqual(WDesktop.navigator.maxTouchPoints, 0);
+  assert.strictEqual(WDesktop.screen.width, 1920);
+  assert.strictEqual(WDesktop.matchMedia('(pointer: fine)').matches, true);
+  assert.strictEqual(new WDesktop.WebGL2RenderingContext().getParameter(0x9245), 'NVIDIA Corporation');
+}
+
+async function testCanvasAndAudioDeterminism() {
+  const W1 = createMockWindow();
+  const W2 = createMockWindow();
+  const W3 = createMockWindow();
+  const engine = createStealthEngine();
+
+  const baseEnv = {
+    isolated: true,
+    ua: 'Mozilla/5.0 (Android 10; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0',
+    timezone: 'America/New_York',
+    canvasSeed: 777777,
+    audioSeed: 888888,
+  };
+  engine.patchWindow(W1, baseEnv);
+  engine.patchWindow(W2, baseEnv);
+  engine.patchWindow(W3, Object.assign({}, baseEnv, { canvasSeed: 111111, audioSeed: 222222 }));
+
+  const c1 = new W1.HTMLCanvasElement();
+  const c2 = new W2.HTMLCanvasElement();
+  const c3 = new W3.HTMLCanvasElement();
+  const url1a = c1.toDataURL();
+  const url1b = c1.toDataURL();
+  const url2 = c2.toDataURL();
+  const url3 = c3.toDataURL();
+
+  assert.strictEqual(url1a, url1b, 'Repeated toDataURL on same canvas must be deterministic/idempotent');
+  assert.strictEqual(url1a, url2, 'Same canvasSeed across windows must match');
+  assert.notStrictEqual(url1a, url3, 'Different canvasSeed must produce distinct output');
+
+  const off1 = new W1.OffscreenCanvas(4, 4);
+  const off2 = new W2.OffscreenCanvas(4, 4);
+  const off3 = new W3.OffscreenCanvas(4, 4);
+  const b1 = await off1.convertToBlob();
+  const b2 = await off2.convertToBlob();
+  const b3 = await off3.convertToBlob();
+  assert.strictEqual(JSON.stringify(b1.bytes), JSON.stringify(b2.bytes));
+  assert.notStrictEqual(JSON.stringify(b1.bytes), JSON.stringify(b3.bytes));
+
+  // AudioContext WeakSet dedup & determinism
+  const buf1 = await new W1.OfflineAudioContext().startRendering();
+  const ch1a = Array.from(buf1.getChannelData(0));
+  const ch1b = Array.from(buf1.getChannelData(0)); // second read must not add noise again
+  assert.deepStrictEqual(ch1a, ch1b, 'Repeated getChannelData must not compound noise');
+
+  const copyDest = new Float32Array(64);
+  buf1.copyFromChannel(copyDest, 0);
+  assert.deepStrictEqual(Array.from(copyDest), ch1a, 'copyFromChannel must match getChannelData');
+
+  const buf3 = await new W3.OfflineAudioContext().startRendering();
+  const ch3 = Array.from(buf3.getChannelData(0));
+  assert.notDeepStrictEqual(ch1a, ch3, 'Different audioSeed must differ');
+}
+
+function testTimezoneDstProxyAndInstanceof() {
+  const W = createMockWindow({ spiderMonkeyToString: true });
+  const engine = createStealthEngine();
+  engine.patchWindow(W, {
+    isolated: true,
+    ua: 'Mozilla/5.0',
+    language: 'en-US',
+    languages: ['en-US', 'en'],
+    timezone: 'America/New_York',
+    timezoneOffsetMin: 300,
+  });
+
+  // Winter EST (UTC-5 -> +300) vs Summer EDT (UTC-4 -> +240)
+  const winter = new W.Date('2025-01-15T12:00:00Z');
+  const summer = new W.Date('2025-07-15T12:00:00Z');
+  assert.strictEqual(winter instanceof W.Date, true);
+  assert.strictEqual(winter.getTimezoneOffset(), 300);
+  assert.strictEqual(winter.getHours(), 7);
+  assert.strictEqual(summer.getTimezoneOffset(), 240);
+  assert.strictEqual(summer.getHours(), 8);
+
+  // Multi-arg constructor & string constructor without explicit offset
+  const localWin = new W.Date(2025, 0, 15, 7, 0, 0);
+  assert.strictEqual(localWin.getTime(), Date.UTC(2025, 0, 15, 12, 0, 0));
+  const localSum = new W.Date(2025, 6, 15, 8, 0, 0);
+  assert.strictEqual(localSum.getTime(), Date.UTC(2025, 6, 15, 12, 0, 0));
+  const parsedStr = new W.Date('2025-01-15 07:00:00');
+  assert.strictEqual(parsedStr.getHours(), 7);
+  assert.strictEqual(parsedStr.getTimezoneOffset(), 300);
+
+  // Intl.DateTimeFormat Proxy & resolvedOptions
+  const fmt = new W.Intl.DateTimeFormat();
+  assert.strictEqual(fmt instanceof W.Intl.DateTimeFormat, true);
+  assert.strictEqual(fmt.resolvedOptions().timeZone, 'America/New_York');
+  assert.strictEqual(W.Intl.DateTimeFormat().resolvedOptions().timeZone, 'America/New_York');
+
+  // Tokyo container (-540)
+  const WT = createMockWindow();
+  engine.patchWindow(WT, {
+    isolated: true,
+    ua: 'Mozilla/5.0',
+    language: 'ja-JP',
+    languages: ['ja-JP', 'ja'],
+    timezone: 'Asia/Tokyo',
+    timezoneOffsetMin: -540,
+  });
+  const tokyo = new WT.Date('2025-01-15T12:00:00Z');
+  assert.strictEqual(tokyo.getTimezoneOffset(), -540);
+  assert.strictEqual(tokyo.getHours(), 21);
+}
+
+async function testWebRtcModesAndIframeSync() {
+  const engine = createStealthEngine();
+
+  // 1. off: untouched
+  const WOff = createMockWindow();
+  const origRtcOff = WOff.RTCPeerConnection;
+  engine.patchWindow(WOff, { isolated: true, webrtcMode: 'off', timezone: 'UTC' });
+  assert.strictEqual(WOff.RTCPeerConnection, origRtcOff);
+
+  // 2. block: throws NotAllowedError & empties mediaDevices
+  const WBlock = createMockWindow();
+  engine.patchWindow(WBlock, { isolated: true, webrtcMode: 'block', timezone: 'UTC' });
+  assert.throws(() => new WBlock.RTCPeerConnection(), /disabled/);
+  const devs = await WBlock.navigator.mediaDevices.enumerateDevices();
+  assert.deepStrictEqual(devs, []);
+  await assert.rejects(() => WBlock.navigator.mediaDevices.getUserMedia({ audio: true }), /Permission denied/);
+
+  // 3. sanitize: strips host/mDNS/private candidates, keeps srflx/relay & null end-of-gathering
+  const WSan = createMockWindow();
+  engine.patchWindow(WSan, { isolated: true, webrtcMode: 'sanitize', timezone: 'UTC' });
+  const pc = new WSan.RTCPeerConnection();
+  assert.strictEqual(pc instanceof WSan.RTCPeerConnection, true);
+
+  const seenOnIce = [];
+  const seenListener = [];
+  pc.onicecandidate = (ev) => seenOnIce.push(ev.candidate ? ev.candidate.candidate : null);
+  pc.addEventListener('icecandidate', (ev) => seenListener.push(ev.candidate ? ev.candidate.candidate : null));
+
+  pc._emitCandidate('candidate:1 1 udp 2122260223 192.168.1.55 54321 typ host');
+  pc._emitCandidate('candidate:2 1 udp 2122194687 abcdef.local 54322 typ host');
+  pc._emitCandidate('candidate:3 1 udp 1686052607 198.51.100.42 40001 typ srflx raddr 0.0.0.0 rport 0');
+  pc._emitCandidate('candidate:4 1 udp 41885439 203.0.113.9 50002 typ relay');
+  pc._emitCandidate(null);
+
+  assert.strictEqual(seenOnIce.length, 3);
+  assert.ok(seenOnIce[0].includes('typ srflx'));
+  assert.ok(seenOnIce[1].includes('typ relay'));
+  assert.strictEqual(seenOnIce[2], null);
+  assert.deepStrictEqual(seenListener, seenOnIce);
+
+  const offer = await pc.createOffer();
+  assert.ok(!offer.sdp.includes('192.168.1.55'));
+  assert.ok(!offer.sdp.includes('abcdef.local'));
+  assert.ok(offer.sdp.includes('198.51.100.42'));
+  assert.ok(offer.sdp.includes('203.0.113.9'));
+
+  const stats = await pc.getStats();
+  assert.strictEqual(stats.has('cand1'), false, 'host local-candidate must be stripped from getStats');
+  assert.strictEqual(stats.has('cand2'), true, 'srflx local-candidate must remain in getStats');
+
+  // 4. Dynamic iframe sync hook
+  const parentWin = createMockWindow();
+  const childWin = createMockWindow();
+  const env = {
+    isolated: true,
+    ua: 'Mozilla/5.0 (Android 10; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0',
+    hardwareConcurrency: 6,
+    timezone: 'Europe/London',
+    webrtcMode: 'sanitize',
+  };
+  engine.patchWindow(parentWin, env);
+  const iframe = new parentWin.HTMLIFrameElement();
+  iframe._cw = childWin;
+  assert.strictEqual(childWin.navigator.hardwareConcurrency, 4);
+  parentWin.Node.prototype.appendChild.call({}, iframe);
+  assert.strictEqual(childWin.navigator.hardwareConcurrency, 6);
+  assert.strictEqual(childWin.navigator.webdriver, false);
+}
+
+async function run() {
+  // Syntax check of raw file via vm.Script
+  new vm.Script(stealthCode, { filename: 'fp_stealth.js' });
+  testExemptionsAndUrlDecoding();
+  await testPureFirefoxNavigatorMetricsToStringAndZeroLeaks();
+  await testCanvasAndAudioDeterminism();
+  testTimezoneDstProxyAndInstanceof();
+  await testWebRtcModesAndIframeSync();
+  console.log('ALL fp_stealth.js TESTS PASS');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

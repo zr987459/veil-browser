@@ -138,13 +138,13 @@ public class VeilFingerprintSheet extends AcidBottomSheetView {
 
                 String devName;
                 if (!isolated) {
-                    devName = AcidLocale.tr("原生 WebView");
+                    devName = AcidLocale.tr("原生 Firefox");
                 } else if (dev == null) {
                     devName = "Pixel 8";
                 } else if (!dev.mobile) {
-                    devName = VeilContainerEnv.MAC_CHROME.id.equals(dev.id)
-                        ? "macOS Chrome (1440×900)"
-                        : "Windows Chrome (1920×1080)";
+                    devName = (VeilContainerEnv.MAC_FIREFOX.id.equals(dev.id) || "mac-chrome".equalsIgnoreCase(dev.id))
+                        ? "macOS Firefox (1440×900)"
+                        : "Windows Firefox (1920×1080)";
                 } else {
                     devName = dev.model + " (" + dev.screenW + "×" + dev.screenH + ")";
                 }

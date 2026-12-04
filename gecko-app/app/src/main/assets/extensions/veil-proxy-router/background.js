@@ -4,6 +4,8 @@ const NATIVE_APP = "veilProxyRouter";
 const STORAGE_KEY = "veil_cookie_store_map_v1";
 const OBSERVED_COOKIES_STORAGE_KEY = "veil_observed_cookies_v1";
 const ZOOM_STORAGE_KEY = "veil_zoom_by_host_v1";
+const ENV_STORAGE_KEY = "veil_container_envs_v1";
+const FP_CONFIG_ORIGIN = "https://__veil_fp__.invalid/";
 const MAX_OBSERVED_COOKIES_PER_CONTEXT = 500;
 const PENDING_BATCH_WINDOW_MS = 8000;
 const PENDING_MAIN_DOC_GRACE_MS = 3000;
@@ -12,6 +14,7 @@ const PENDING_UNCOMMITTED_TTL_MS = 30 * 60 * 1000;
 let port = null;
 let reconnectTimer = null;
 let containerProxies = Object.create(null);
+let containerEnvs = Object.create(null);
 let contextAliases = Object.create(null);
 let cookieStoreToContext = Object.create(null);
 let contextToCookieStore = Object.create(null);
@@ -35,8 +38,38 @@ bindContextCookieStoreInMemory("veil_default", "firefox-default");
 let storageLoadedPromise = Promise.all([
   loadPersistedStoreMappings(),
   loadPersistedObservedCookies(),
-  loadPersistedZoomByHost()
+  loadPersistedZoomByHost(),
+  loadPersistedContainerEnvs()
 ]);
+
+async function loadPersistedContainerEnvs() {
+  try {
+    if (!browser.storage || !browser.storage.local || !browser.storage.local.get) {
+      return;
+    }
+    const data = await browser.storage.local.get(ENV_STORAGE_KEY);
+    const saved = data && data[ENV_STORAGE_KEY];
+    if (saved && typeof saved === "object") {
+      for (const cid of Object.keys(saved)) {
+        const norm = normalizeContextId(cid);
+        const env = saved[cid];
+        if (norm && env && typeof env === "object" && !containerEnvs[norm]) {
+          containerEnvs[norm] = env;
+        }
+      }
+    }
+  } catch (e) {}
+}
+
+function persistContainerEnvs() {
+  try {
+    if (!browser.storage || !browser.storage.local || !browser.storage.local.set) {
+      return;
+    }
+    const payload = Object.assign({}, containerEnvs);
+    Promise.resolve(browser.storage.local.set({ [ENV_STORAGE_KEY]: payload })).catch(() => {});
+  } catch (e) {}
+}
 
 async function loadPersistedStoreMappings() {
   try {
@@ -382,6 +415,9 @@ function resolveRawSpec(details) {
 }
 
 function resolveProxyDecision(details) {
+  if (details && details.url && String(details.url).startsWith(FP_CONFIG_ORIGIN)) {
+    return { type: "direct" };
+  }
   if (isLoopbackRequest(details)) {
     return { type: "direct" };
   }
@@ -709,6 +745,103 @@ function isCookieStoreIdApiSupported(storeId) {
   );
 }
 
+function resolveContextIdForDetails(details) {
+  const storeId = details && details.cookieStoreId ? String(details.cookieStoreId) : "";
+  const tabId = details && typeof details.tabId === "number" ? details.tabId : -1;
+
+  // 1. Non-default cookieStoreId takes precedence when mapped or explicit veil_ suffix
+  if (storeId && storeId !== "firefox-default" && storeId !== "firefox-private") {
+    if (cookieStoreToContext[storeId]) {
+      return normalizeContextId(cookieStoreToContext[storeId]);
+    }
+    if (storeId.startsWith("firefox-container-")) {
+      const suffix = storeId.slice("firefox-container-".length);
+      if (suffix && !/^\d+$/.test(suffix)) {
+        return normalizeContextId(suffix);
+      }
+    }
+  }
+
+  // 2. Per-tab context mapping (takes precedence over firefox-default)
+  if (tabId >= 0 && tabIdToContext[tabId]) {
+    return normalizeContextId(tabIdToContext[tabId]);
+  }
+
+  // 3. Fallback for firefox-container-* (e.g. numeric container id when tabId is unmapped)
+  if (storeId && storeId.startsWith("firefox-container-")) {
+    const suffix = storeId.slice("firefox-container-".length);
+    if (suffix) {
+      return normalizeContextId(suffix);
+    }
+  }
+
+  // 4. Default container fallback
+  return "veil_default";
+}
+
+const B64_URL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+function encodeUtf8Bytes(str) {
+  const bytes = [];
+  for (let i = 0; i < str.length; i++) {
+    let code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes.push(code);
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(++i);
+      const cp = 0x10000 + (((code & 0x3ff) << 10) | (next & 0x3ff));
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f)
+      );
+    } else {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    }
+  }
+  return bytes;
+}
+
+function toBase64UrlUtf8(str) {
+  const bytes = encodeUtf8Bytes(String(str));
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const has1 = i + 1 < bytes.length;
+    const has2 = i + 2 < bytes.length;
+    const b1 = has1 ? bytes[i + 1] : 0;
+    const b2 = has2 ? bytes[i + 2] : 0;
+    const n = (b0 << 16) | (b1 << 8) | b2;
+    out += B64_URL_CHARS[(n >>> 18) & 63];
+    out += B64_URL_CHARS[(n >>> 12) & 63];
+    if (has1) out += B64_URL_CHARS[(n >>> 6) & 63];
+    if (has2) out += B64_URL_CHARS[n & 63];
+  }
+  return out;
+}
+
+async function handleBeforeRequest(details) {
+  const baseUrl =
+    browser.runtime && typeof browser.runtime.getURL === "function"
+      ? browser.runtime.getURL("cfg.json")
+      : "moz-extension://veil-proxy-router/cfg.json";
+  try {
+    await storageLoadedPromise;
+    const ctxId = resolveContextIdForDetails(details);
+    const env =
+      (ctxId && containerEnvs[ctxId]) ||
+      containerEnvs["veil_default"] ||
+      { isolated: false };
+    const b64 = toBase64UrlUtf8(JSON.stringify(env));
+    return { redirectUrl: baseUrl + "?p=" + b64 };
+  } catch (e) {
+    return { redirectUrl: baseUrl + "?p=" + toBase64UrlUtf8('{"isolated":false}') };
+  }
+}
+
 function resolveContextIdForCookieDetails(details) {
   const storeId = details && details.cookieStoreId ? String(details.cookieStoreId) : "";
   const tabId = details && typeof details.tabId === "number" ? details.tabId : -1;
@@ -958,58 +1091,67 @@ function hasActivePendingForCookie(queue, reqHost, name) {
 function handleBeforeSendHeaders(details) {
   try {
     if (!details || !details.url) return {};
+    if (String(details.url).startsWith(FP_CONFIG_ORIGIN)) return {};
     const urlInfo = extractUrlInfo(details.url);
     if (!urlInfo) return {};
-    const contextId = resolveContextIdForCookieDetails(details);
-    if (!contextId || contextId === "__private__") return {};
 
-    const now = Date.now();
-    const queue = prunePendingInjections(contextId, now);
     const headers = Array.isArray(details.requestHeaders) ? details.requestHeaders.slice() : [];
+    const envCtxId = resolveContextIdForDetails(details);
+    const env =
+      (envCtxId && containerEnvs[envCtxId]) ||
+      containerEnvs["veil_default"] ||
+      null;
+
+    const contextId = resolveContextIdForCookieDetails(details);
+    const isPrivate = !contextId || contextId === "__private__";
+    const now = Date.now();
+    const queue = isPrivate ? null : prunePendingInjections(contextId, now);
     const cookiePairs = new Map();
 
-    for (let i = 0; i < headers.length; i++) {
-      const h = headers[i];
-      if (h && h.name && h.name.toLowerCase() === "cookie" && typeof h.value === "string") {
-        const parsed = parseCookieHeaderPairs(h.value);
-        for (const [k, v] of parsed.entries()) {
-          cookiePairs.set(k, v);
+    if (!isPrivate) {
+      for (let i = 0; i < headers.length; i++) {
+        const h = headers[i];
+        if (h && h.name && h.name.toLowerCase() === "cookie" && typeof h.value === "string") {
+          const parsed = parseCookieHeaderPairs(h.value);
+          for (const [k, v] of parsed.entries()) {
+            cookiePairs.set(k, v);
+          }
         }
       }
-    }
 
-    // Observe outgoing cookies (preserving existing metadata)
-    for (const [cname, cval] of cookiePairs.entries()) {
-      if (hasActivePendingForCookie(queue, urlInfo.host, cname)) continue;
-      const existing = findObservedCookieForRequest(contextId, urlInfo.host, cname);
-      if (existing) {
-        if (existing.cookie.value !== cval) {
-          existing.cookie.value = cval;
-          existing.cookie.updatedAt = now;
-          schedulePersistObservedCookies();
-        }
-      } else {
-        const obs = normalizeCookieItem(
-          {
-            name: cname,
-            value: cval,
-            domain: urlInfo.host,
-            path: "/",
-            secure: urlInfo.isHttps && (cname.startsWith("__Secure-") || cname.startsWith("__Host-")),
-            hostOnly: true
-          },
-          urlInfo.host,
-          details.url
-        );
-        if (obs) {
-          upsertObservedCookie(contextId, obs, true);
+      // Observe outgoing cookies (preserving existing metadata)
+      for (const [cname, cval] of cookiePairs.entries()) {
+        if (hasActivePendingForCookie(queue, urlInfo.host, cname)) continue;
+        const existing = findObservedCookieForRequest(contextId, urlInfo.host, cname);
+        if (existing) {
+          if (existing.cookie.value !== cval) {
+            existing.cookie.value = cval;
+            existing.cookie.updatedAt = now;
+            schedulePersistObservedCookies();
+          }
+        } else {
+          const obs = normalizeCookieItem(
+            {
+              name: cname,
+              value: cval,
+              domain: urlInfo.host,
+              path: "/",
+              secure: urlInfo.isHttps && (cname.startsWith("__Secure-") || cname.startsWith("__Host-")),
+              hostOnly: true
+            },
+            urlInfo.host,
+            details.url
+          );
+          if (obs) {
+            upsertObservedCookie(contextId, obs, true);
+          }
         }
       }
     }
 
     // Apply pending injections/clears so the very first HTTP request carries new login state
-    let modified = false;
-    if (queue && queue.length > 0) {
+    let cookieModified = false;
+    if (!isPrivate && queue && queue.length > 0) {
       for (let i = 0; i < queue.length; i++) {
         const entry = queue[i];
         if (!entry || entry.supersededByServer) continue;
@@ -1022,39 +1164,85 @@ function handleBeforeSendHeaders(details) {
           if (!entry.firstTriggeredAt) {
             entry.firstTriggeredAt = now;
           }
-          modified = true;
+          cookieModified = true;
         } else if (entry.action === "clear") {
           if (entry.targetDomain && !cookieDomainMatches(urlInfo.host, entry.targetDomain)) continue;
           if (!entry.firstTriggeredAt) {
             entry.firstTriggeredAt = now;
           }
           if (entry.cookieName) {
-            if (cookiePairs.delete(entry.cookieName)) modified = true;
+            if (cookiePairs.delete(entry.cookieName)) cookieModified = true;
           } else if (cookiePairs.size > 0) {
             if (!Array.isArray(entry.namesToClear)) entry.namesToClear = [];
             for (const k of cookiePairs.keys()) {
               if (entry.namesToClear.indexOf(k) < 0) entry.namesToClear.push(k);
             }
             cookiePairs.clear();
-            modified = true;
+            cookieModified = true;
           }
         }
       }
     }
 
-    if (!modified) return {};
+    // Strip Sec-CH-UA* & X-Requested-With; align Accept-Language & Sec-GPC per container env
+    const wantAcceptLang = env && env.isolated && env.acceptLanguage ? String(env.acceptLanguage) : "";
+    const wantGpc = !!(env && env.gpc);
+    let headerModified = false;
+    let hasExactAcceptLang = false;
+    let hasExactGpc = false;
 
-    const filteredHeaders = headers.filter(
-      (h) => !(h && h.name && h.name.toLowerCase() === "cookie")
-    );
-    if (cookiePairs.size > 0) {
+    const outHeaders = [];
+    for (let i = 0; i < headers.length; i++) {
+      const h = headers[i];
+      if (!h || !h.name) continue;
+      const lower = h.name.toLowerCase();
+      if (lower.startsWith("sec-ch-ua") || lower === "x-requested-with") {
+        headerModified = true;
+        continue;
+      }
+      if (cookieModified && lower === "cookie") {
+        continue;
+      }
+      if (wantAcceptLang && lower === "accept-language") {
+        if (!hasExactAcceptLang && h.value === wantAcceptLang) {
+          hasExactAcceptLang = true;
+          outHeaders.push(h);
+        } else {
+          headerModified = true;
+        }
+        continue;
+      }
+      if (wantGpc && lower === "sec-gpc") {
+        if (!hasExactGpc && h.value === "1") {
+          hasExactGpc = true;
+          outHeaders.push(h);
+        } else {
+          headerModified = true;
+        }
+        continue;
+      }
+      outHeaders.push(h);
+    }
+
+    if (wantAcceptLang && !hasExactAcceptLang) {
+      outHeaders.push({ name: "Accept-Language", value: wantAcceptLang });
+      headerModified = true;
+    }
+    if (wantGpc && !hasExactGpc) {
+      outHeaders.push({ name: "Sec-GPC", value: "1" });
+      headerModified = true;
+    }
+
+    if (!cookieModified && !headerModified) return {};
+
+    if (cookieModified && cookiePairs.size > 0) {
       const pairs = [];
       for (const [k, v] of cookiePairs.entries()) {
         pairs.push(k + "=" + v);
       }
-      filteredHeaders.push({ name: "Cookie", value: pairs.join("; ") });
+      outHeaders.push({ name: "Cookie", value: pairs.join("; ") });
     }
-    return { requestHeaders: filteredHeaders };
+    return { requestHeaders: outHeaders };
   } catch (e) {
     return {};
   }
@@ -1637,6 +1825,18 @@ function handleMessage(msg) {
     if (msg.containerProxies && typeof msg.containerProxies === "object") {
       containerProxies = Object.assign(Object.create(null), msg.containerProxies);
       routesSynced = true;
+    }
+    if (msg.containerEnvs && typeof msg.containerEnvs === "object") {
+      const nextEnvs = Object.create(null);
+      for (const k of Object.keys(msg.containerEnvs)) {
+        const normK = normalizeContextId(k);
+        const envObj = msg.containerEnvs[k];
+        if (normK && envObj && typeof envObj === "object") {
+          nextEnvs[normK] = envObj;
+        }
+      }
+      containerEnvs = nextEnvs;
+      persistContainerEnvs();
     }
     if (msg.contextAliases && typeof msg.contextAliases === "object") {
       contextAliases = Object.assign(Object.create(null), msg.contextAliases);
@@ -2290,6 +2490,14 @@ if (browser.webRequest && browser.webRequest.onAuthRequired) {
   );
 }
 
+if (browser.webRequest && browser.webRequest.onBeforeRequest) {
+  browser.webRequest.onBeforeRequest.addListener(
+    handleBeforeRequest,
+    { urls: [FP_CONFIG_ORIGIN + "*"] },
+    ["blocking"]
+  );
+}
+
 if (browser.webRequest && browser.webRequest.onBeforeSendHeaders) {
   browser.webRequest.onBeforeSendHeaders.addListener(
     handleBeforeSendHeaders,
@@ -2328,6 +2536,8 @@ if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
     handleTabCreated,
     resolveRawSpec,
     resolveProxyDecision,
+    resolveContextIdForDetails,
+    handleBeforeRequest,
     handleCookiesImport,
     handleCookiesExport,
     handleCookiesClear,
@@ -2340,8 +2550,12 @@ if (typeof globalThis !== "undefined" && globalThis.__VEIL_TEST_HOOKS__) {
     handleActInFrame,
     normalizeCookieItem,
     buildSetCookieHeader,
+    get containerEnvs() {
+      return containerEnvs;
+    },
     getState: () => ({
       containerProxies,
+      containerEnvs,
       cookieStoreToContext,
       contextToCookieStore,
       tabIdToContext,

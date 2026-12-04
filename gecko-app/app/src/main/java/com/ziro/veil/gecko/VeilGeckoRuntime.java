@@ -8,6 +8,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.acid.browser.VeilContainerEnv;
 import com.acid.browser.VeilContainerManager;
 import com.acid.browser.VeilCookieManager;
 import com.acid.browser.VeilMihomoEngine;
@@ -152,6 +153,7 @@ public final class VeilGeckoRuntime {
     private volatile boolean mFirstSyncAcked;
     private volatile JSONObject mLastSyncPayload;
     private volatile String mActiveContextId = "veil_default";
+    private volatile boolean mGpcEnabled = true;
 
     private volatile VeilContainerManager mLastContainerManager;
     private volatile VeilProxySubscriptionManager mLastSubManager;
@@ -323,6 +325,16 @@ public final class VeilGeckoRuntime {
 
     public void setActiveContextId(@Nullable String contextId) {
         mActiveContextId = (contextId == null || contextId.trim().isEmpty()) ? "veil_default" : contextId.trim();
+    }
+
+    public boolean isGpcEnabled() {
+        return mGpcEnabled;
+    }
+
+    public boolean setGpcEnabled(boolean enabled) {
+        boolean prev = mGpcEnabled;
+        mGpcEnabled = enabled;
+        return prev != enabled;
     }
 
     public boolean isRouterReady() {
@@ -965,8 +977,10 @@ public final class VeilGeckoRuntime {
             }
 
             JSONObject containerProxies = new JSONObject();
+            JSONObject containerEnvs = new JSONObject();
             JSONObject contextAliases = new JSONObject();
             Set<String> syncedIds = new HashSet<>();
+            final boolean gpcEnabled = mGpcEnabled;
 
             for (VeilContainerManager.Container c : containers) {
                 if (c == null || c.id == null) continue;
@@ -975,6 +989,7 @@ public final class VeilGeckoRuntime {
                     ? "veil_default"
                     : ("veil_" + c.id);
                 contextAliases.put("veil_" + c.id, ctxKey);
+                containerEnvs.put(ctxKey, VeilContainerEnv.toGeckoEnvJson(mAppContext, c.profile, gpcEnabled));
 
                 Integer mihomoPort = portMap != null ? portMap.get(c.id) : null;
                 if (mihomoPort != null && mihomoPort > 0) {
@@ -992,12 +1007,20 @@ public final class VeilGeckoRuntime {
                     containerProxies.put(ctxKey, buildDirectSpec());
                 }
             }
+            if (!containerEnvs.has("veil_default")) {
+                VeilContainerEnv.Profile defProfile = containerManager != null
+                    ? containerManager.getProfileOrDefault(VeilContainerManager.DEFAULT_CONTAINER_ID)
+                    : VeilContainerEnv.NATIVE;
+                containerEnvs.put("veil_default", VeilContainerEnv.toGeckoEnvJson(mAppContext, defProfile, gpcEnabled));
+            }
 
             final long syncSeq = mSyncSeqCounter.incrementAndGet();
             JSONObject payload = new JSONObject();
             payload.put("type", "syncRoutes");
             payload.put("syncSeq", syncSeq);
             payload.put("containerProxies", containerProxies);
+            payload.put("containerEnvs", containerEnvs);
+            payload.put("gpcEnabled", gpcEnabled);
             payload.put("contextAliases", contextAliases);
 
             mPendingSyncedIdsBySeq.put(syncSeq, syncedIds);

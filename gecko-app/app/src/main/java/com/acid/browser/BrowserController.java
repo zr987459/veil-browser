@@ -498,6 +498,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                     mSitePrivacyManager.isAntiTrackingEnabled(),
                     mSitePrivacyManager.isBlockThirdPartyCookies()
                 );
+                mGeckoRuntime.setGpcEnabled(mSitePrivacyManager.isGpcEnabled());
             }
             if (mDataStore != null) {
                 mGeckoRuntime.setFontSizeFactor(
@@ -849,6 +850,11 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             sb.usePrivateMode(true);
         } else {
             sb.contextId(ctxId);
+        }
+        VeilContainerEnv.Profile tabEnv = getProfileForTab(tab);
+        String uaOverride = VeilContainerEnv.buildGeckoSessionUaOverride(mContext, tabEnv, tab.isDesktopMode);
+        if (uaOverride != null) {
+            sb.userAgentOverride(uaOverride);
         }
         GeckoSession session = new GeckoSession(sb.build());
         tab.geckoSession = session;
@@ -5496,8 +5502,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         boolean antiTracking = mSitePrivacyManager == null || mSitePrivacyManager.isAntiTrackingEnabled();
         boolean allowThirdParty = mSitePrivacyManager == null || !mSitePrivacyManager.isBlockThirdPartyCookies();
         boolean blockAutoplay = mSitePrivacyManager != null && mSitePrivacyManager.isBlockAutoplayMedia();
+        boolean gpcEnabled = mSitePrivacyManager != null && mSitePrivacyManager.isGpcEnabled();
         if (mGeckoRuntime != null) {
             mGeckoRuntime.applyPrivacySettings(antiTracking, !allowThirdParty);
+            if (mGeckoRuntime.setGpcEnabled(gpcEnabled)) {
+                mGeckoRuntime.syncProxyRoutesAsync(mContainerManager, mSubscriptionManager, mMihomoEngine, null);
+            }
         }
         String latestGoogleMode = getGoogleSignInMode();
         boolean googleCompatEnabled = !VeilSitePrivacyManager.GOOGLE_SIGNIN_MODE_OFF.equals(latestGoogleMode);
@@ -5611,20 +5621,22 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             : null;
         VeilContainerEnv.Profile env = container != null ? container.profile : getContainerEnv();
         for (TabSession t : mTabs) {
-            if (t == null || t.webView == null || !containerId.equals(t.containerId)) continue;
+            if (t == null || !containerId.equals(t.containerId)) continue;
             if (desktopChanged) {
                 t.isDesktopMode = newDesktop;
             }
-            if (mUserscriptManager != null) {
-                mUserscriptManager.setContainerIdForWebView(t.webView, containerId);
-                mUserscriptManager.setStealthHideBridgeForWebView(t.webView, env.isIsolated());
-                mUserscriptManager.syncBridgeAttachment(t.webView, t.url);
+            if (t.webView != null) {
+                if (mUserscriptManager != null) {
+                    mUserscriptManager.setContainerIdForWebView(t.webView, containerId);
+                    mUserscriptManager.setStealthHideBridgeForWebView(t.webView, env.isIsolated());
+                    mUserscriptManager.syncBridgeAttachment(t.webView, t.url);
+                }
+                if (mExtensionRuntime != null) {
+                    mExtensionRuntime.syncPageBridge(t.webView, t.url, containerId, env.isIsolated());
+                }
+                applyIdentityToSettings(t, t.isDesktopMode);
+                installVeilDocumentStartScript(t, true);
             }
-            if (mExtensionRuntime != null) {
-                mExtensionRuntime.syncPageBridge(t.webView, t.url, containerId, env.isIsolated());
-            }
-            applyIdentityToSettings(t, t.isDesktopMode);
-            installVeilDocumentStartScript(t, true);
             if (t.geckoSession != null) {
                 try {
                     t.geckoSession.getSettings().setUserAgentMode(t.isDesktopMode
@@ -5635,6 +5647,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         : GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
                     t.geckoSession.getSettings().setUseTrackingProtection(
                         mDataStore == null || mDataStore.isAdBlockEnabled()
+                    );
+                    t.geckoSession.getSettings().setUserAgentOverride(
+                        VeilContainerEnv.buildGeckoSessionUaOverride(mContext, env, t.isDesktopMode)
                     );
                 } catch (Throwable ignored) {}
             }
@@ -6594,6 +6609,12 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             if (mDarkMode != mDataStore.isDarkMode()) {
                 setDarkMode(mDataStore.isDarkMode());
             }
+            if (mGeckoRuntime != null && mSitePrivacyManager != null) {
+                boolean gpc = mSitePrivacyManager.isGpcEnabled();
+                if (mGeckoRuntime.setGpcEnabled(gpc)) {
+                    mGeckoRuntime.syncProxyRoutesAsync(mContainerManager, mSubscriptionManager, mMihomoEngine, null);
+                }
+            }
             if (mListener != null) {
                 mListener.onSettingsReloaded();
             }
@@ -6613,6 +6634,10 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                 tab.geckoSession.getSettings().setViewportMode(desktop
                     ? GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                     : GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
+                VeilContainerEnv.Profile tabEnv = getProfileForTab(tab);
+                tab.geckoSession.getSettings().setUserAgentOverride(
+                    VeilContainerEnv.buildGeckoSessionUaOverride(mContext, tabEnv, desktop)
+                );
             } catch (Throwable ignored) {}
             if (tab.usingGecko && !tab.pendingLazyLoad) {
                 syncGeckoPageZoomForTab(tab);

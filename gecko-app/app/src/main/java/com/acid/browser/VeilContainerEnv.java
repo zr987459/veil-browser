@@ -43,8 +43,10 @@ public final class VeilContainerEnv {
 
     private static final String TAG = "VeilContainerEnv";
     private static final String DEFAULT_ENV_FILE_NAME = "veil_container_env.json";
+    public static final String FALLBACK_FIREFOX_MAJOR = "161";
     private static final SecureRandom RNG = new SecureRandom();
     private static final Pattern CHROME_VER_RE = Pattern.compile("Chrome/([\\d.]+)");
+    private static final Pattern FIREFOX_RV_RE = Pattern.compile("rv:(\\d+)\\.0");
     private static final Pattern PKG_VER_RE = Pattern.compile("(\\d+)(?:\\.\\d+){1,3}");
     private static final Pattern TZ_CHARS_RE = Pattern.compile("^[A-Za-z][A-Za-z0-9_+.-]*(?:/[A-Za-z0-9_+.-]+)*$");
 
@@ -295,57 +297,61 @@ public final class VeilContainerEnv {
 
     public static final DeviceSpec[] MOBILE_DEVICES = {
         new DeviceSpec("pixel-8", "Pixel 8", "14", 412, 915, 2.625, 8, 8,
-            "Google Inc. (ARM)", "ANGLE (ARM, Mali-G715, OpenGL ES 3.2)", "Linux armv8l",
+            "ARM", "Mali-G715", "Linux aarch64",
             "Android", "14.0.0", "arm", 64, true),
         new DeviceSpec("pixel-8-pro", "Pixel 8 Pro", "14", 448, 998, 3.0, 8, 8,
-            "Google Inc. (ARM)", "ANGLE (ARM, Mali-G715, OpenGL ES 3.2)", "Linux armv8l",
+            "ARM", "Mali-G715", "Linux aarch64",
             "Android", "14.0.0", "arm", 64, true),
         new DeviceSpec("pixel-7a", "Pixel 7a", "14", 412, 915, 2.625, 8, 8,
-            "Google Inc. (ARM)", "ANGLE (ARM, Mali-G710, OpenGL ES 3.2)", "Linux armv8l",
+            "ARM", "Mali-G710", "Linux aarch64",
             "Android", "14.0.0", "arm", 64, true),
         new DeviceSpec("sm-s921b", "SM-S921B", "14", 360, 780, 3.0, 8, 8,
-            "Qualcomm", "Adreno (TM) 750", "Linux armv8l",
+            "Qualcomm", "Adreno (TM) 750", "Linux aarch64",
             "Android", "14.0.0", "arm", 64, true),
         new DeviceSpec("sm-s918b", "SM-S918B", "14", 384, 824, 3.75, 8, 8,
-            "Qualcomm", "Adreno (TM) 740", "Linux armv8l",
+            "Qualcomm", "Adreno (TM) 740", "Linux aarch64",
             "Android", "14.0.0", "arm", 64, true),
         new DeviceSpec("sm-a546b", "SM-A546B", "14", 384, 854, 2.8125, 8, 6,
-            "ARM", "Mali-G68", "Linux armv8l",
+            "ARM", "Mali-G68", "Linux aarch64",
             "Android", "14.0.0", "arm", 64, true),
         new DeviceSpec("sm-a356e", "SM-A356E", "14", 384, 854, 2.8125, 8, 6,
-            "ARM", "Mali-G68", "Linux armv8l",
+            "ARM", "Mali-G68", "Linux aarch64",
             "Android", "14.0.0", "arm", 64, true),
         new DeviceSpec("cph2581", "CPH2581", "14", 360, 804, 3.0, 8, 8,
-            "Qualcomm", "Adreno (TM) 750", "Linux armv8l",
+            "Qualcomm", "Adreno (TM) 750", "Linux aarch64",
             "Android", "14.0.0", "arm", 64, true),
         new DeviceSpec("cph2449", "CPH2449", "13", 360, 804, 3.0, 8, 8,
-            "Qualcomm", "Adreno (TM) 740", "Linux armv8l",
+            "Qualcomm", "Adreno (TM) 740", "Linux aarch64",
             "Android", "13.0.0", "arm", 64, true),
         new DeviceSpec("23127pn0cg", "23127PN0CG", "14", 400, 889, 3.0, 8, 8,
-            "Qualcomm", "Adreno (TM) 750", "Linux armv8l",
+            "Qualcomm", "Adreno (TM) 750", "Linux aarch64",
             "Android", "14.0.0", "arm", 64, true),
         new DeviceSpec("moto-edge-40", "motorola edge 40", "13", 412, 915, 2.625, 8, 8,
-            "ARM", "Mali-G77 MC9", "Linux armv8l",
+            "ARM", "Mali-G77 MC9", "Linux aarch64",
             "Android", "13.0.0", "arm", 64, true),
         new DeviceSpec("moto-g84", "moto g84 5G", "13", 412, 915, 2.625, 8, 8,
-            "Qualcomm", "Adreno (TM) 619", "Linux armv8l",
+            "Qualcomm", "Adreno (TM) 619", "Linux aarch64",
             "Android", "13.0.0", "arm", 64, true)
     };
 
-    public static final DeviceSpec WIN_CHROME = new DeviceSpec(
-        "win-chrome", "", "", 1920, 1080, 1.0, 8, 8,
+    public static final DeviceSpec WIN_FIREFOX = new DeviceSpec(
+        "win-firefox", "", "", 1920, 1080, 1.0, 8, 8,
         "Google Inc. (NVIDIA)",
         "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
         "Win32", "Windows", "15.0.0", "x86", 64, false
     );
 
-    public static final DeviceSpec MAC_CHROME = new DeviceSpec(
-        "mac-chrome", "", "", 1440, 900, 2.0, 8, 8,
-        "Google Inc. (Apple)",
-        "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+    public static final DeviceSpec MAC_FIREFOX = new DeviceSpec(
+        "mac-firefox", "", "", 1440, 900, 2.0, 8, 8,
+        "Apple",
+        "Apple M2",
         "MacIntel", "macOS", "14.5.0", "arm", 64, false
     );
 
+    public static final DeviceSpec WIN_CHROME = WIN_FIREFOX;
+    public static final DeviceSpec MAC_CHROME = MAC_FIREFOX;
+
+    private static volatile String sFirefoxMajorVer;
     private static volatile String sChromeFullVer;
     private static volatile String sChromeMajorVer;
     private static volatile String sGreaseBrand;
@@ -423,8 +429,8 @@ public final class VeilContainerEnv {
     public static DeviceSpec findDevice(String idOrModel) {
         if (idOrModel == null || idOrModel.trim().isEmpty()) return null;
         String q = idOrModel.trim();
-        if (WIN_CHROME.id.equalsIgnoreCase(q)) return WIN_CHROME;
-        if (MAC_CHROME.id.equalsIgnoreCase(q)) return MAC_CHROME;
+        if (WIN_FIREFOX.id.equalsIgnoreCase(q) || "win-chrome".equalsIgnoreCase(q)) return WIN_FIREFOX;
+        if (MAC_FIREFOX.id.equalsIgnoreCase(q) || "mac-chrome".equalsIgnoreCase(q)) return MAC_FIREFOX;
         for (DeviceSpec d : MOBILE_DEVICES) {
             if (d.id.equalsIgnoreCase(q) || d.model.equalsIgnoreCase(q)) {
                 return d;
@@ -436,9 +442,9 @@ public final class VeilContainerEnv {
     public static DeviceSpec resolveEffectiveDevice(Profile p, boolean effectiveDesktop) {
         if (p == null || !p.isIsolated()) return null;
         if (effectiveDesktop || p.desktop) {
-            if (MAC_CHROME.id.equalsIgnoreCase(p.device)) return MAC_CHROME;
-            if (WIN_CHROME.id.equalsIgnoreCase(p.device)) return WIN_CHROME;
-            return ((p.seed & 1L) == 0L) ? WIN_CHROME : MAC_CHROME;
+            if (MAC_FIREFOX.id.equalsIgnoreCase(p.device) || "mac-chrome".equalsIgnoreCase(p.device)) return MAC_FIREFOX;
+            if (WIN_FIREFOX.id.equalsIgnoreCase(p.device) || "win-chrome".equalsIgnoreCase(p.device)) return WIN_FIREFOX;
+            return ((p.seed & 1L) == 0L) ? WIN_FIREFOX : MAC_FIREFOX;
         }
         DeviceSpec d = findDevice(p.device);
         if (d != null && d.mobile) return d;
@@ -795,10 +801,120 @@ public final class VeilContainerEnv {
         }
         DeviceSpec dev = resolveEffectiveDevice(p, p.desktop);
         String devName = dev == null
-            ? "WebView"
-            : (!dev.mobile ? (MAC_CHROME.id.equals(dev.id) ? "macOS" : "Windows") : dev.model);
+            ? "Firefox"
+            : (!dev.mobile ? (MAC_FIREFOX.id.equals(dev.id) ? "macOS" : "Windows") : dev.model);
         String tz = p.timezone.isEmpty() ? "跟随系统" : p.timezone;
         return presetDisplayLabel(p.preset) + " · " + devName + " · " + tz;
+    }
+
+    // ------------------------------------------------------------------ Firefox Version & Gecko Env
+
+    public static String resolveFirefoxMajorFromUa(String ua) {
+        if (ua != null && !ua.isEmpty()) {
+            Matcher m = FIREFOX_RV_RE.matcher(ua);
+            if (m.find()) {
+                return m.group(1);
+            }
+        }
+        return FALLBACK_FIREFOX_MAJOR;
+    }
+
+    public static String resolveFirefoxMajor(Context ctx) {
+        String cached = sFirefoxMajorVer;
+        if (cached != null) return cached;
+
+        String major = null;
+        if (ctx != null) {
+            try {
+                String defUa = WebSettings.getDefaultUserAgent(ctx);
+                if (defUa != null) {
+                    Matcher m = FIREFOX_RV_RE.matcher(defUa);
+                    if (m.find()) {
+                        major = m.group(1);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (major == null || major.isEmpty()) {
+            major = FALLBACK_FIREFOX_MAJOR;
+        } else if (ctx != null) {
+            sFirefoxMajorVer = major;
+        }
+        return major;
+    }
+
+    public static String buildGeckoSessionUaOverride(Context ctx, Profile profile, boolean desktop) {
+        boolean effectiveDesktop = desktop || (profile != null && profile.desktop);
+        if ((profile == null || !profile.isIsolated()) && !effectiveDesktop) {
+            return null;
+        }
+        return buildEffectiveUa(ctx, profile, effectiveDesktop, null);
+    }
+
+    public static JSONObject toGeckoEnvJson(Context ctx, Profile profile, boolean gpcEnabled) {
+        Profile p = profile != null ? profile : NATIVE;
+        boolean isolated = p.isIsolated();
+        JSONObject out = new JSONObject();
+        try {
+            out.put("isolated", isolated);
+            out.put("preset", p.preset);
+            out.put("seed", p.seed);
+            out.put("timezone", p.timezone != null ? p.timezone : "");
+            out.put("locale", p.locale != null ? p.locale : "");
+            JSONArray langs = new JSONArray();
+            if (p.languages != null) {
+                for (String lang : p.languages) {
+                    if (lang != null && !lang.isEmpty()) {
+                        langs.put(lang);
+                    }
+                }
+            }
+            out.put("languages", langs);
+            out.put("acceptLanguage", p.acceptLanguage != null ? p.acceptLanguage : "");
+            out.put("webrtc", p.webrtcMode != null ? p.webrtcMode : (isolated ? WEBRTC_SANITIZE : WEBRTC_OFF));
+            out.put("gpc", gpcEnabled);
+            out.put("desktop", p.desktop);
+
+            if (isolated) {
+                DeviceSpec found = findDevice(p.device);
+                DeviceSpec mob = (found != null && found.mobile) ? found : deviceForSeed(p.seed);
+                JSONObject mobSpec = new JSONObject();
+                mobSpec.put("screenW", mob.screenW);
+                mobSpec.put("screenH", mob.screenH);
+                mobSpec.put("dpr", mob.dpr);
+                mobSpec.put("hardwareConcurrency", mob.hardwareConcurrency);
+                mobSpec.put("glVendor", mob.glVendor);
+                mobSpec.put("glRenderer", mob.glRenderer);
+                mobSpec.put("platform", "Linux aarch64");
+                mobSpec.put("oscpu", "Linux aarch64");
+                mobSpec.put("appVersion", "5.0 (Android 10)");
+                mobSpec.put("maxTouchPoints", 5);
+                out.put("mobileSpec", mobSpec);
+
+                DeviceSpec desk;
+                if (MAC_FIREFOX.id.equalsIgnoreCase(p.device) || "mac-chrome".equalsIgnoreCase(p.device)) {
+                    desk = MAC_FIREFOX;
+                } else if (WIN_FIREFOX.id.equalsIgnoreCase(p.device) || "win-chrome".equalsIgnoreCase(p.device)) {
+                    desk = WIN_FIREFOX;
+                } else {
+                    desk = ((p.seed & 1L) == 0L) ? WIN_FIREFOX : MAC_FIREFOX;
+                }
+                boolean isMac = MAC_FIREFOX.id.equals(desk.id);
+                JSONObject deskSpec = new JSONObject();
+                deskSpec.put("screenW", desk.screenW);
+                deskSpec.put("screenH", desk.screenH);
+                deskSpec.put("dpr", desk.dpr);
+                deskSpec.put("hardwareConcurrency", desk.hardwareConcurrency);
+                deskSpec.put("glVendor", desk.glVendor);
+                deskSpec.put("glRenderer", desk.glRenderer);
+                deskSpec.put("platform", isMac ? "MacIntel" : "Win32");
+                deskSpec.put("oscpu", isMac ? "Intel Mac OS X 10.15" : "Windows NT 10.0; Win64; x64");
+                deskSpec.put("appVersion", isMac ? "5.0 (Macintosh)" : "5.0 (Windows)");
+                deskSpec.put("maxTouchPoints", 0);
+                out.put("desktopSpec", deskSpec);
+            }
+        } catch (Throwable ignored) {}
+        return out;
     }
 
     // ------------------------------------------------------------------ Chromium Version & GREASE Brand
@@ -1227,36 +1343,18 @@ public final class VeilContainerEnv {
 
     public static String buildEffectiveUa(Context ctx, Profile p, boolean desktopMode, String overrideUa) {
         if (overrideUa != null && !overrideUa.trim().isEmpty()) {
-            return BrowserController.sanitizeDefaultUserAgent(overrideUa.trim());
+            return overrideUa.trim();
         }
         boolean effectiveDesktop = desktopMode || (p != null && p.desktop);
-        String[] ver = resolveChromeVersion(ctx);
-        String fullVer = ver[0];
-        if (p == null || !p.isIsolated()) {
-            if (effectiveDesktop) {
-                return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
-                    + fullVer + " Safari/537.36";
+        String ver = resolveFirefoxMajor(ctx);
+        if (effectiveDesktop) {
+            DeviceSpec dev = resolveEffectiveDevice(p, true);
+            if (dev != null && MAC_FIREFOX.id.equals(dev.id)) {
+                return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:" + ver + ".0) Gecko/20100101 Firefox/" + ver + ".0";
             }
-            if (ctx != null) {
-                try {
-                    return BrowserController.sanitizeDefaultUserAgent(WebSettings.getDefaultUserAgent(ctx));
-                } catch (Throwable ignored) {}
-            }
-            return BrowserController.UA_MOBILE;
+            return "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:" + ver + ".0) Gecko/20100101 Firefox/" + ver + ".0";
         }
-        DeviceSpec dev = resolveEffectiveDevice(p, effectiveDesktop);
-        if (dev != null && !dev.mobile) {
-            if (MAC_CHROME.id.equals(dev.id)) {
-                return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
-                    + fullVer + " Safari/537.36";
-            }
-            return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
-                + fullVer + " Safari/537.36";
-        }
-        String osVer = dev != null ? dev.androidVer : "14";
-        String model = dev != null ? dev.model : "Pixel 8";
-        return "Mozilla/5.0 (Linux; Android " + osVer + "; " + model + ") AppleWebKit/537.36 (KHTML, like Gecko) Chrome/"
-            + fullVer + " Mobile Safari/537.36";
+        return "Mozilla/5.0 (Android 10; Mobile; rv:" + ver + ".0) Gecko/" + ver + ".0 Firefox/" + ver + ".0";
     }
 
     public static void applyToWebSettings(WebSettings ws, Profile p, boolean desktopMode) {
