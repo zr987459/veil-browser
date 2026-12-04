@@ -86,6 +86,9 @@ function createHarness(options) {
         },
       },
       tabs: {
+        async get(tabId) {
+          return mockTabs.find((t) => t && t.id === tabId) || null;
+        },
         async query() {
           return mockTabs.slice();
         },
@@ -1735,6 +1738,35 @@ async function testPerContainerEnvSyncAndHeaderSanitization() {
   const decoded2 = decodeEnvFromUrl(redir2.redirectUrl);
   assert.strictEqual(decoded2.timezone, 'Asia/Tokyo');
   assert.strictEqual(decoded2.gpc, false);
+
+  // 4b. When details reports firefox-default and tabIdToContext is empty (e.g. background restart/race),
+  //     handleBeforeRequest falls back to browser.tabs.get(tabId) and resolves container env
+  const hRace = createHarness({
+    tabs: [
+      { id: 777, cookieStoreId: 'firefox-container-veil_c2', url: 'https://example.jp/', active: false },
+    ],
+  });
+  hRace.emitPortMessage({
+    type: 'syncRoutes',
+    syncSeq: 8,
+    containerProxies: {
+      veil_default: { type: 'direct' },
+      veil_c2: { type: 'socks', host: '127.0.0.1', port: 19002, proxyDNS: true },
+    },
+    containerEnvs: {
+      veil_default: { isolated: false, gpc: true, seed: 111 },
+      veil_c2: { isolated: true, gpc: false, timezone: 'Asia/Tokyo', seed: 222 },
+    },
+  });
+  const redirRace = await hRace.emitBeforeRequest({
+    url: 'https://__veil_fp__.invalid/cfg?t=789',
+    tabId: 777,
+    cookieStoreId: 'firefox-default',
+  });
+  const decodedRace = decodeEnvFromUrl(redirRace.redirectUrl);
+  assert.strictEqual(decodedRace.timezone, 'Asia/Tokyo');
+  assert.strictEqual(decodedRace.seed, 222);
+  assert.strictEqual(hRace.hooks.exports.getState().tabIdToContext[777], 'veil_c2');
 
   // 5. handleBeforeSendHeaders strips Sec-CH-UA* & X-Requested-With, aligns Accept-Language & Sec-GPC
   const hdrRes1 = h.emitBeforeSendHeaders({

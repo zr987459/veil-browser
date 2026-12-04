@@ -2966,8 +2966,8 @@ public class VeilGeckoUnitTest {
     assertTrue(envAuto.getLong("canvasSeed") != 0L);
     assertTrue(envAuto.getLong("audioSeed") != 0L);
 
-    assertEquals(20025, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.24", BuildInfo.VERSION_NAME);
+    assertEquals(20026, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.25", BuildInfo.VERSION_NAME);
 
     File manifestFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/manifest.json");
     String manifestSrc = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
@@ -2987,10 +2987,10 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta24XrayWrapperFixesAndContainerProfileActionsContract() throws Exception {
-    assertEquals(20025, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.24", BuildInfo.VERSION_NAME);
+    assertEquals(20026, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.25", BuildInfo.VERSION_NAME);
 
-    // 1. fp_stealth.js XrayWrapper & compartment isolation source contracts
+    // 1. fp_stealth.js XrayWrapper, safeApply, content.XMLHttpRequest & compartment isolation source contracts
     File stealthFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/fp_stealth.js");
     String stealthSrc = new String(Files.readAllBytes(stealthFile.toPath()), StandardCharsets.UTF_8);
     assertFalse("Must not compare Xray getter identity against page getter identity",
@@ -3004,6 +3004,18 @@ public class VeilGeckoUnitTest {
         stealthSrc.contains("var Obj = (W && W.Object) || Object;"));
     assertTrue("defineProp must bridge page-domain Proxy values via new Obj()",
         stealthSrc.contains("desc && desc.isPageValue") && stealthSrc.contains("var pageDesc = new Obj();"));
+    assertTrue("Must use sandbox Function.prototype.apply via safeApply to avoid Xray length errors",
+        stealthSrc.contains("var _sandboxApply = Function.prototype.apply;")
+            && stealthSrc.contains("function safeApply("));
+    assertFalse("Must not invoke raw .apply( on page functions from sandbox wrappers",
+        stealthSrc.contains(".apply("));
+    assertTrue("loadEnvSync must prefer content.XMLHttpRequest for container context",
+        stealthSrc.contains("content.XMLHttpRequest"));
+
+    File bgFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/background.js");
+    String bgSrc = new String(Files.readAllBytes(bgFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("handleBeforeRequest must fall back to browser.tabs.get when tabIdToContext is missing",
+        bgSrc.contains("browser.tabs.get(tabId)"));
 
     // 2. AcidSandboxTools container_profile & set_container_profile source contracts
     File toolsFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AcidSandboxTools.java");

@@ -830,7 +830,34 @@ async function handleBeforeRequest(details) {
       : "moz-extension://veil-proxy-router/cfg.json";
   try {
     await storageLoadedPromise;
-    const ctxId = resolveContextIdForDetails(details);
+    let ctxId = resolveContextIdForDetails(details);
+    const tabId = details && typeof details.tabId === "number" ? details.tabId : -1;
+    if (
+      ctxId === "veil_default" &&
+      tabId >= 0 &&
+      !tabIdToContext[tabId] &&
+      browser.tabs &&
+      typeof browser.tabs.get === "function"
+    ) {
+      try {
+        const tab = await browser.tabs.get(tabId);
+        if (
+          tab &&
+          tab.cookieStoreId &&
+          tab.cookieStoreId !== "firefox-default" &&
+          tab.cookieStoreId !== "firefox-private"
+        ) {
+          const resolvedFromTab = resolveContextIdForDetails({
+            tabId: tabId,
+            cookieStoreId: tab.cookieStoreId
+          });
+          if (resolvedFromTab && resolvedFromTab !== "veil_default") {
+            ctxId = resolvedFromTab;
+            tabIdToContext[tabId] = ctxId;
+          }
+        }
+      } catch (eTab) {}
+    }
     const env =
       (ctxId && containerEnvs[ctxId]) ||
       containerEnvs["veil_default"] ||

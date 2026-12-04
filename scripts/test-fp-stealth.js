@@ -291,6 +291,8 @@ function createMockWindow(options) {
       Node.prototype.appendChild = function appendChild(child) { return child; };
       Node.prototype.insertBefore = function insertBefore(child) { return child; };
       Node.prototype.replaceChild = function replaceChild(child) { return child; };
+      Element.prototype.append = function append(child) { return child; };
+      Element.prototype.prepend = function prepend(child) { return child; };
 
       globalThis.HTMLIFrameElement = function HTMLIFrameElement() {
         this.tagName = 'IFRAME';
@@ -348,6 +350,55 @@ function testExemptionsAndUrlDecoding() {
     .replace(/=+$/, '');
   const decoded = decodeEnvFromUrl('moz-extension://abc/cfg.json?p=' + b64);
   assert.deepStrictEqual(decoded, sample);
+}
+
+function testLoadEnvSyncPrefersContentXhrOverSandboxXhr() {
+  const { loadEnvSync } = require(stealthPath);
+  const origGlobalXhr = global.XMLHttpRequest;
+  const origGlobalContent = global.content;
+  try {
+    // 1. content.XMLHttpRequest (container principal) wins over sandbox XMLHttpRequest (extension default)
+    global.content = {
+      XMLHttpRequest: function ContentXHR() {
+        this.open = function () {};
+        this.send = function () {};
+        const b64 = Buffer.from(JSON.stringify({ isolated: true, seed: 479260901, preset: 'cn-zh', timezone: 'Asia/Shanghai' }), 'utf8')
+          .toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        this.responseURL = 'moz-extension://uuid/cfg.json?p=' + b64;
+        this.responseText = '{}';
+      },
+    };
+    global.XMLHttpRequest = function SandboxXHR() {
+      this.open = function () {};
+      this.send = function () {};
+      const b64 = Buffer.from(JSON.stringify({ isolated: true, seed: 1732369233, preset: 'auto', timezone: '' }), 'utf8')
+        .toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      this.responseURL = 'moz-extension://uuid/cfg.json?p=' + b64;
+      this.responseText = '{}';
+    };
+    const loadedFromContent = loadEnvSync({});
+    assert.strictEqual(loadedFromContent.seed, 479260901);
+    assert.strictEqual(loadedFromContent.preset, 'cn-zh');
+    assert.strictEqual(loadedFromContent.timezone, 'Asia/Shanghai');
+
+    // 2. If content.XMLHttpRequest throws (e.g. strict connect-src CSP) or returns bare {} without ?p=, fall back to sandbox XMLHttpRequest
+    global.content = {
+      XMLHttpRequest: function BlockedContentXHR() {
+        this.open = function () {};
+        this.send = function () { throw new Error('Blocked by CSP'); };
+      },
+    };
+    const fallbackLoaded = loadEnvSync({});
+    assert.strictEqual(fallbackLoaded.seed, 1732369233);
+    assert.strictEqual(fallbackLoaded.preset, 'auto');
+  } finally {
+    global.XMLHttpRequest = origGlobalXhr;
+    if (origGlobalContent === undefined) {
+      delete global.content;
+    } else {
+      global.content = origGlobalContent;
+    }
+  }
 }
 
 function testLoadEnvSyncPrefersSandboxXhrOverPageCsp() {
@@ -800,10 +851,12 @@ function createStrictXraySetup(env, nativeUa) {
     }
   });
 
-  // Enforce strict page-realm object checks on W.Object.defineProperty and W.Proxy
+  // Enforce strict page-realm object checks on W.Object.defineProperty, W.Proxy, W.Function.prototype.apply, and W.Reflect.construct
   const origWProxy = W.Proxy;
   const origWDefineProperty = W.Object.defineProperty;
   const origWObject = W.Object;
+  const origWApply = W.Function.prototype.apply;
+  const origWReflectConstruct = W.Reflect.construct;
   function unwrapXray(val) {
     return val && typeof val === 'object' && xrayUnwrapMap.has(val) ? xrayUnwrapMap.get(val) : val;
   }
@@ -813,6 +866,20 @@ function createStrictXraySetup(env, nativeUa) {
       throw new Error('Permission denied to access property "enumerable"');
     }
     return origWDefineProperty.call(origWObject, target, prop, u);
+  };
+  W.Function.prototype.apply = function apply(thisArg, argArray) {
+    if (argArray !== undefined && argArray !== null && !(argArray instanceof origWObject)) {
+      throw new Error('Permission denied to access property "length"');
+    }
+    return origWApply.call(this, thisArg, argArray);
+  };
+  W.Reflect.construct = function construct(target, argList, newTarget) {
+    if (argList !== undefined && argList !== null && !(argList instanceof origWObject)) {
+      throw new Error('Permission denied to access property "length"');
+    }
+    return arguments.length >= 3
+      ? origWReflectConstruct.call(W.Reflect, target, argList, newTarget)
+      : origWReflectConstruct.call(W.Reflect, target, argList);
   };
   W.Proxy = new origWProxy(origWProxy, {
     construct(target, args) {
@@ -972,7 +1039,7 @@ function createStrictXraySetup(env, nativeUa) {
   return { W, xrayWin: initialXray.xrayWin, xrayExpandos: initialXray.xrayExpandos, runSandbox };
 }
 
-function testStrictGeckoView161XraySimulation() {
+async function testStrictGeckoView161XraySimulation() {
   const env = {
     isolated: true,
     desktop: false,
@@ -1040,12 +1107,64 @@ function testStrictGeckoView161XraySimulation() {
   assert.strictEqual(W.screen.width, 412);
   assert.strictEqual(W.devicePixelRatio, 2.625);
   assert.strictEqual(new W.WebGLRenderingContext().getParameter(0x9245), 'ARM');
+  const glXray = new W.WebGLRenderingContext();
+  assert.strictEqual(glXray.getParameter(0x1F00), 'Mozilla');
+  assert.strictEqual(glXray.getExtension('WEBGL_debug_renderer_info').UNMASKED_VENDOR_WEBGL, 0x9245);
+  assert.strictEqual(glXray.getExtension('nonexistent'), null);
+
   assert.strictEqual(typeof W.Date.now(), 'number');
   assert.strictEqual(W.Date.UTC(2025, 0, 1), Date.UTC(2025, 0, 1));
   assert.strictEqual(new W.Date('2025-01-15T12:00:00Z').getTimezoneOffset(), 300);
   assert.strictEqual(new W.Intl.DateTimeFormat().resolvedOptions().timeZone, 'America/New_York');
+
+  // Subclassed Date & Intl.DateTimeFormat under strict W.Reflect.construct length check
+  const subDate = vm.runInContext('(class SubDate extends Date {})', W);
+  assert.strictEqual(new subDate(2025, 0, 15, 7, 0, 0).getTimezoneOffset(), 300);
+  const subDtf = vm.runInContext('(class SubDTF extends Intl.DateTimeFormat {})', W);
+  assert.strictEqual(new subDtf().resolvedOptions().timeZone, 'America/New_York');
+
+  // matchMedia Proxy method forwarding under strict .apply length check
+  const mqlXray = W.matchMedia('(device-width: 412px)');
+  assert.strictEqual(mqlXray.matches, true);
+  mqlXray.addEventListener('change', () => {});
+
+  // WebRTC sanitize methods & subclass under strict .apply / Reflect.construct length check
   const pc = new W.RTCPeerConnection({ iceTransportPolicy: 'all' });
   assert.strictEqual(pc.getConfiguration().iceTransportPolicy, 'relay');
+  pc.setConfiguration({ iceTransportPolicy: 'all' });
+  assert.strictEqual(pc.getConfiguration().iceTransportPolicy, 'relay');
+  const noopListener = () => {};
+  pc.addEventListener('icegatheringstatechange', noopListener);
+  pc.removeEventListener('icegatheringstatechange', noopListener);
+  const offerXray = await pc.createOffer();
+  assert.ok(!offerXray.sdp.includes('192.168.1.55'));
+  const statsXray = await pc.getStats();
+  assert.strictEqual(statsXray.has('cand1'), false);
+  assert.strictEqual(statsXray.has('cand4'), true);
+  const subRtc = vm.runInContext('(class SubRTC extends RTCPeerConnection {})', W);
+  const subPc = new subRtc({ iceTransportPolicy: 'all' }, { optional: [] });
+  assert.strictEqual(subPc.getConfiguration().iceTransportPolicy, 'relay');
+
+  // Canvas & Audio methods under strict .apply length check
+  const cXray = new W.HTMLCanvasElement();
+  const cUrlXray = cXray.toDataURL();
+  assert.ok(cUrlXray.startsWith('data:image/png;base64,'));
+  let blobDone = false;
+  cXray.toBlob((b) => { blobDone = b && b.size > 0; });
+  assert.strictEqual(blobDone, true);
+  const ctxXray = cXray.getContext('2d');
+  assert.ok(ctxXray.getImageData(0, 0, 4, 4).data.length > 0);
+  const offBlob = await new W.OffscreenCanvas(4, 4).convertToBlob();
+  assert.ok(offBlob && offBlob.bytes && offBlob.bytes.length > 0);
+  const renderedBuf = await new W.OfflineAudioContext().startRendering();
+  assert.strictEqual(renderedBuf.numberOfChannels, 2);
+  const copyArr = new Float32Array(16);
+  renderedBuf.copyFromChannel(copyArr, 0);
+  assert.strictEqual(copyArr.length, 16);
+
+  // Element.prototype.append / Node.prototype.appendChild under strict .apply length check
+  const appendTarget = new W.HTMLIFrameElement();
+  assert.strictEqual(W.Element.prototype.append.call({}, appendTarget), appendTarget);
 
   // Verify exported getter name !== "get hardwareConcurrency" and Function.prototype.toString works cleanly
   const hwGetter = Object.getOwnPropertyDescriptor(W.Navigator.prototype, 'hardwareConcurrency').get;
@@ -1126,13 +1245,14 @@ async function run() {
   // Syntax check of raw file via vm.Script
   new vm.Script(stealthCode, { filename: 'fp_stealth.js' });
   testExemptionsAndUrlDecoding();
+  testLoadEnvSyncPrefersContentXhrOverSandboxXhr();
   testLoadEnvSyncPrefersSandboxXhrOverPageCsp();
   await testPureFirefoxNavigatorMetricsToStringAndZeroLeaks();
   await testJavaToGeckoEnvJsonEndToEndAndAutoPreset();
   await testCanvasAndAudioDeterminism();
   testTimezoneDstProxyAndInstanceof();
   await testWebRtcModesAndIframeSync();
-  testStrictGeckoView161XraySimulation();
+  await testStrictGeckoView161XraySimulation();
   console.log('ALL fp_stealth.js TESTS PASS');
 }
 

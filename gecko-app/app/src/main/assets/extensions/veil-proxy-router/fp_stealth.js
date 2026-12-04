@@ -116,24 +116,74 @@
     }
   }
 
-  function loadEnvSync(win) {
+  function tryXhrEnv(XhrCtor) {
+    if (typeof XhrCtor !== "function") return null;
     try {
-      var XHR = (typeof XMLHttpRequest !== "undefined" ? XMLHttpRequest : null) || (win && win.XMLHttpRequest);
-      if (!XHR) return { isolated: false };
-      var xhr = new XHR();
+      var xhr = new XhrCtor();
       xhr.open("GET", "https://__veil_fp__.invalid/cfg?t=" + Date.now(), false);
       xhr.send(null);
       var fromUrl = xhr.responseURL ? decodeEnvFromUrl(xhr.responseURL) : null;
       if (fromUrl) return fromUrl;
       if (xhr.responseText) {
         var parsed = JSON.parse(xhr.responseText);
-        if (parsed && typeof parsed === "object") return parsed;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          (
+            "isolated" in parsed ||
+            "seed" in parsed ||
+            "preset" in parsed ||
+            "webrtc" in parsed ||
+            "webrtcMode" in parsed ||
+            "gpc" in parsed
+          )
+        ) {
+          return parsed;
+        }
       }
     } catch (e) {}
+    return null;
+  }
+
+  function loadEnvSync(win) {
+    var candidates = [];
+    try {
+      if (typeof content !== "undefined" && content && typeof content.XMLHttpRequest === "function") {
+        candidates.push(content.XMLHttpRequest);
+      }
+    } catch (e) {}
+    if (typeof XMLHttpRequest === "function") {
+      candidates.push(XMLHttpRequest);
+    }
+    try {
+      if (win && typeof win.XMLHttpRequest === "function") {
+        candidates.push(win.XMLHttpRequest);
+      }
+    } catch (e2) {}
+    for (var i = 0; i < candidates.length; i++) {
+      var res = tryXhrEnv(candidates[i]);
+      if (res) return res;
+    }
     return { isolated: false };
   }
 
   function createStealthEngine() {
+    var _sandboxApply = Function.prototype.apply;
+    var _sandboxCall = Function.prototype.call;
+    function safeApply(fn, thisArg, argsLike) {
+      return _sandboxCall.call(_sandboxApply, fn, thisArg, argsLike || []);
+    }
+    function makePageArray(items, W) {
+      var ArrCtor = (W && W.Array) || Array;
+      var pa = new ArrCtor();
+      if (items && items.length) {
+        for (var i = 0; i < items.length; i++) {
+          pa[i] = items[i];
+        }
+      }
+      return pa;
+    }
+
     var patchedWindows = new WeakSet();
     var nativeSpoofTemplates = new WeakMap();
     var processedAudioArrays = new WeakSet();
@@ -180,7 +230,7 @@
 
     function computeNativeBody(W, origToString) {
       try {
-        var sample = origToString.call(W.Object || Object);
+        var sample = _sandboxCall.call(origToString, W.Object || Object);
         var rp = sample.indexOf(")");
         if (rp >= 0) {
           return sample.slice(rp + 1);
@@ -193,7 +243,7 @@
       if (!fn) return;
       if (origFn && typeof origFn === "function") {
         try {
-          var origStr = origToString.call(origFn);
+          var origStr = _sandboxCall.call(origToString, origFn);
           if (origStr && origStr.indexOf("[native code]") >= 0) {
             nativeSpoofTemplates.set(fn, origStr);
             return;
@@ -297,7 +347,7 @@
               pDesc &&
               typeof pDesc.get === "function" &&
               pDesc.get.name !== ("get " + checkProp) &&
-              Function.prototype.toString.call(pDesc.get).indexOf("[native code]") >= 0
+              _sandboxCall.call(Function.prototype.toString, pDesc.get).indexOf("[native code]") >= 0
             ) {
               return true;
             }
@@ -456,7 +506,7 @@
             if (nativeSpoofTemplates.has(this)) {
               return nativeSpoofTemplates.get(this);
             }
-            return origToString.call(this);
+            return _sandboxCall.call(origToString, this);
           },
           writable: true,
           enumerable: false,
@@ -695,7 +745,7 @@
       if (typeof origMatchMedia === "function") {
         var ProxyCtor = (W && W.Proxy) || Proxy;
         var wrappedMatchMedia = function matchMedia(query) {
-          var mql = origMatchMedia.call(W, query);
+          var mql = _sandboxCall.call(origMatchMedia, W, query);
           var override = evaluateMediaQueryList(query, eff);
           if (override === null || !mql || typeof ProxyCtor !== "function") {
             return mql;
@@ -706,7 +756,7 @@
                 if (prop === "matches") return override;
                 var val = target[prop];
                 return typeof val === "function"
-                  ? exportFn(function () { return val.apply(target, arguments); }, W)
+                  ? exportFn(function () { return safeApply(val, target, arguments); }, W)
                   : val;
               }, W)
             }, W, true));
@@ -744,7 +794,7 @@
               value: function getParameter(pname) {
                 if (pname === 0x9245) return eff.glVendor;
                 if (pname === 0x9246) return eff.glRenderer;
-                return baseFn.apply(this, arguments);
+                return safeApply(baseFn, this, arguments);
               },
               writable: true,
               enumerable: true,
@@ -757,7 +807,7 @@
           (function (baseExt) {
             defineProp(W, proto, "getExtension", {
               value: function getExtension(name) {
-                var res = baseExt.apply(this, arguments);
+                var res = safeApply(baseExt, this, arguments);
                 if (!res && name === "WEBGL_debug_renderer_info") {
                   return makePageObj({
                     UNMASKED_VENDOR_WEBGL: 0x9245,
@@ -826,7 +876,7 @@
       if (ctxProto && typeof origGetImageData === "function") {
         defineProp(W, ctxProto, "getImageData", {
           value: function getImageData() {
-            var imgData = origGetImageData.apply(this, arguments);
+            var imgData = safeApply(origGetImageData, this, arguments);
             try {
               if (imgData && imgData.data) {
                 applyDeterministicImageNoise(imgData.data, imgData.width || 0, imgData.height || 0, seed);
@@ -848,14 +898,14 @@
         var origGetCtx = W.HTMLCanvasElement && W.HTMLCanvasElement.prototype && W.HTMLCanvasElement.prototype.getContext;
         var ctx = null;
         try {
-          ctx = srcCanvas.getContext("2d");
+          ctx = origGetCtx ? _sandboxCall.call(origGetCtx, srcCanvas, "2d") : srcCanvas.getContext("2d");
         } catch (e) {
           return null;
         }
         if (!ctx) return null;
         var imgData = null;
         try {
-          imgData = origGetImageData.call(ctx, 0, 0, w, h);
+          imgData = _sandboxCall.call(origGetImageData, ctx, 0, 0, w, h);
         } catch (e) {
           return null;
         }
@@ -868,7 +918,7 @@
             if (tmp) {
               tmp.width = w;
               tmp.height = h;
-              var tCtx = origGetCtx ? origGetCtx.call(tmp, "2d") : tmp.getContext("2d");
+              var tCtx = origGetCtx ? _sandboxCall.call(origGetCtx, tmp, "2d") : tmp.getContext("2d");
               if (tCtx && typeof tCtx.putImageData === "function") {
                 tCtx.putImageData(imgData, 0, 0);
                 return tmp;
@@ -887,9 +937,9 @@
             value: function toDataURL() {
               var clone = cloneCanvasWithNoise(this);
               if (clone) {
-                return origToDataURL.apply(clone, arguments);
+                return safeApply(origToDataURL, clone, arguments);
               }
-              return origToDataURL.apply(this, arguments);
+              return safeApply(origToDataURL, this, arguments);
             },
             writable: true,
             enumerable: true,
@@ -903,9 +953,9 @@
             value: function toBlob() {
               var clone = cloneCanvasWithNoise(this);
               if (clone) {
-                return origToBlob.apply(clone, arguments);
+                return safeApply(origToBlob, clone, arguments);
               }
-              return origToBlob.apply(this, arguments);
+              return safeApply(origToBlob, this, arguments);
             },
             writable: true,
             enumerable: true,
@@ -926,20 +976,20 @@
                 if (w > 0 && h > 0 && origGetImageData) {
                   var ctx = this.getContext("2d");
                   if (ctx) {
-                    var imgData = origGetImageData.call(ctx, 0, 0, w, h);
+                    var imgData = _sandboxCall.call(origGetImageData, ctx, 0, 0, w, h);
                     if (imgData && imgData.data) {
                       applyDeterministicImageNoise(imgData.data, w, h, seed);
                       var tmp = new W.OffscreenCanvas(w, h);
                       var tCtx = tmp.getContext("2d");
                       if (tCtx && typeof tCtx.putImageData === "function") {
                         tCtx.putImageData(imgData, 0, 0);
-                        return origConvertToBlob.apply(tmp, arguments);
+                        return safeApply(origConvertToBlob, tmp, arguments);
                       }
                     }
                   }
                 }
               } catch (e) {}
-              return origConvertToBlob.apply(this, arguments);
+              return safeApply(origConvertToBlob, this, arguments);
             },
             writable: true,
             enumerable: true,
@@ -970,7 +1020,7 @@
         if (typeof origGetChannelData === "function") {
           defineProp(W, abProto, "getChannelData", {
             value: function getChannelData(ch) {
-              var arr = origGetChannelData.apply(this, arguments);
+              var arr = safeApply(origGetChannelData, this, arguments);
               applyDeterministicAudioNoise(arr, ch | 0, seed);
               return arr;
             },
@@ -986,11 +1036,11 @@
             value: function copyFromChannel(dest, ch) {
               if (typeof origGetChannelData === "function") {
                 try {
-                  var src = origGetChannelData.call(this, ch | 0);
+                  var src = _sandboxCall.call(origGetChannelData, this, ch | 0);
                   applyDeterministicAudioNoise(src, ch | 0, seed);
                 } catch (e) {}
               }
-              return origCopyFromChannel.apply(this, arguments);
+              return safeApply(origCopyFromChannel, this, arguments);
             },
             writable: true,
             enumerable: true,
@@ -1008,7 +1058,7 @@
           (function (baseStart, proto) {
             defineProp(W, proto, "startRendering", {
               value: function startRendering() {
-                var p = baseStart.apply(this, arguments);
+                var p = safeApply(baseStart, this, arguments);
                 if (p && typeof p.then === "function") {
                   return p.then(exportFn(function (buf) {
                     try {
@@ -1195,6 +1245,10 @@
               try { ObjCtor.assign(opts, args[1]); } catch (e) {}
             }
             if (!opts.timeZone) opts.timeZone = targetTz;
+            var ReflectObj = W.Reflect || Reflect;
+            if (newTarget && newTarget !== proxiedDTF && newTarget !== target && ReflectObj && typeof ReflectObj.construct === "function") {
+              return ReflectObj.construct(target, makePageArray([loc, opts], W), newTarget);
+            }
             return new target(loc, opts);
           }, W)
         }, W, true);
@@ -1448,7 +1502,7 @@
           var ReflectObj = W.Reflect || Reflect;
           var makeInst = function (cArgs) {
             if (newTarget && newTarget !== proxiedDate && newTarget !== target && ReflectObj && typeof ReflectObj.construct === "function") {
-              return ReflectObj.construct(target, makePageObj(cArgs, W, false), newTarget);
+              return ReflectObj.construct(target, makePageArray(cArgs, W), newTarget);
             }
             if (cArgs.length === 0) return new target();
             return new target(cArgs[0]);
@@ -1674,13 +1728,15 @@
                     if (ev && ev.candidate && ev.candidate.candidate && isPrivateOrHostCandidate(ev.candidate.candidate)) {
                       return;
                     }
-                    return listener.call(this, ev);
+                    return _sandboxCall.call(listener, this, ev);
                   }, W);
                   rtcListenerWrappers.set(listener, wrapped);
                 }
-                return origAddEvt.call(this, type, wrapped, opts);
+                return arguments.length >= 3
+                  ? _sandboxCall.call(origAddEvt, this, type, wrapped, opts)
+                  : _sandboxCall.call(origAddEvt, this, type, wrapped);
               }
-              return origAddEvt.apply(this, arguments);
+              return safeApply(origAddEvt, this, arguments);
             },
             writable: true,
             enumerable: true,
@@ -1691,9 +1747,11 @@
           defineProp(W, proto, "removeEventListener", {
             value: function removeEventListener(type, listener, opts) {
               if (type === "icecandidate" && typeof listener === "function" && rtcListenerWrappers.has(listener)) {
-                return origRemEvt.call(this, type, rtcListenerWrappers.get(listener), opts);
+                return arguments.length >= 3
+                  ? _sandboxCall.call(origRemEvt, this, type, rtcListenerWrappers.get(listener), opts)
+                  : _sandboxCall.call(origRemEvt, this, type, rtcListenerWrappers.get(listener));
               }
-              return origRemEvt.apply(this, arguments);
+              return safeApply(origRemEvt, this, arguments);
             },
             writable: true,
             enumerable: true,
@@ -1707,7 +1765,7 @@
           var origOnIceSet = onIceDesc.set;
           defineProp(W, proto, "onicecandidate", {
             get: function () {
-              return origOnIceGet ? origOnIceGet.call(this) : null;
+              return origOnIceGet ? _sandboxCall.call(origOnIceGet, this) : null;
             },
             set: function (handler) {
               if (typeof handler === "function") {
@@ -1715,11 +1773,11 @@
                   if (ev && ev.candidate && ev.candidate.candidate && isPrivateOrHostCandidate(ev.candidate.candidate)) {
                     return;
                   }
-                  return handler.call(this, ev);
+                  return _sandboxCall.call(handler, this, ev);
                 }, W);
-                return origOnIceSet.call(this, wrapped);
+                return _sandboxCall.call(origOnIceSet, this, wrapped);
               }
-              return origOnIceSet.call(this, handler);
+              return _sandboxCall.call(origOnIceSet, this, handler);
             },
             enumerable: true,
             configurable: true
@@ -1734,7 +1792,7 @@
             (function (baseFn, fnName) {
               defineProp(W, proto, fnName, {
                 value: function () {
-                  var p = baseFn.apply(this, arguments);
+                  var p = safeApply(baseFn, this, arguments);
                   if (p && typeof p.then === "function") {
                     return p.then(exportFn(function (desc) {
                       if (desc && typeof desc.sdp === "string") {
@@ -1764,7 +1822,7 @@
             (function (origGet, propName) {
               defineProp(W, proto, propName, {
                 get: function () {
-                  var desc = origGet.call(this);
+                  var desc = _sandboxCall.call(origGet, this);
                   if (desc && typeof desc.sdp === "string") {
                     return makePageObj({
                       type: desc.type,
@@ -1784,7 +1842,7 @@
         if (typeof origSetConfig === "function") {
           defineProp(W, proto, "setConfiguration", {
             value: function setConfiguration(cfg) {
-              return origSetConfig.call(this, buildSanitizedRtcConfig(cfg, W));
+              return _sandboxCall.call(origSetConfig, this, buildSanitizedRtcConfig(cfg, W));
             },
             writable: true,
             enumerable: true,
@@ -1796,7 +1854,7 @@
         if (typeof origGetStats === "function") {
           defineProp(W, proto, "getStats", {
             value: function getStats() {
-              var p = origGetStats.apply(this, arguments);
+              var p = safeApply(origGetStats, this, arguments);
               if (p && typeof p.then === "function") {
                 return p.then(exportFn(function (report) {
                   if (!report || typeof report.forEach !== "function") return report;
@@ -1833,8 +1891,8 @@
                 var sanCfg = buildSanitizedRtcConfig(args && args[0], W);
                 var ReflectObj = W.Reflect || Reflect;
                 if (newTarget && newTarget !== sanProxy && newTarget !== target && ReflectObj && typeof ReflectObj.construct === "function") {
-                  var cArgs = args && args.length > 1 ? [sanCfg, args[1]] : [sanCfg];
-                  return ReflectObj.construct(target, makePageObj(cArgs, W, false), newTarget);
+                  var cArgs = makePageArray(args && args.length > 1 ? [sanCfg, args[1]] : [sanCfg], W);
+                  return ReflectObj.construct(target, cArgs, newTarget);
                 }
                 return args && args.length > 1 ? new target(sanCfg, args[1]) : new target(sanCfg);
               }, W)
@@ -1884,7 +1942,7 @@
             (function (baseFn, fnName) {
               defineProp(W, nodeProto, fnName, {
                 value: function () {
-                  var res = baseFn.apply(this, arguments);
+                  var res = safeApply(baseFn, this, arguments);
                   if (arguments.length > 0) patchChildFromElement(arguments[0]);
                   return res;
                 },
@@ -1907,7 +1965,7 @@
             (function (baseFn, fnName) {
               defineProp(W, elemProto, fnName, {
                 value: function () {
-                  var res = baseFn.apply(this, arguments);
+                  var res = safeApply(baseFn, this, arguments);
                   for (var a = 0; a < arguments.length; a++) {
                     patchChildFromElement(arguments[a]);
                   }
@@ -1943,7 +2001,7 @@
           var origCwGet = cwDesc.get;
           defineProp(W, iframeProto, "contentWindow", {
             get: function () {
-              var cw = origCwGet.call(this);
+              var cw = _sandboxCall.call(origCwGet, this);
               if (cw) {
                 try { patchWindow(cw, env); } catch (e) {}
               }
@@ -1967,7 +2025,7 @@
           var origCdGet = cdDesc.get;
           defineProp(W, iframeProto, "contentDocument", {
             get: function () {
-              var cd = origCdGet.call(this);
+              var cd = _sandboxCall.call(origCdGet, this);
               if (cd && cd.defaultView) {
                 try { patchWindow(cd.defaultView, env); } catch (e) {}
               }
@@ -2011,7 +2069,7 @@
         var capturedOrigGTO = W.Date.prototype.getTimezoneOffset;
         var CapturedOrigDate = W.Date;
         nativeOffsetAtMs = function (ms) {
-          return capturedOrigGTO.call(new CapturedOrigDate(ms));
+          return _sandboxCall.call(capturedOrigGTO, new CapturedOrigDate(ms));
         };
       }
 
