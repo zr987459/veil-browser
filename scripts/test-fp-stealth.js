@@ -750,11 +750,55 @@ async function testWebRtcModesAndIframeSync() {
 
 const sharedXrayUnwrapMap = new WeakMap();
 const sharedPageProxySet = new WeakSet();
+const sharedXrayWinToPageMap = new WeakMap();
+const sharedNativeLikeFns = new WeakSet();
 
 function createStrictXraySetup(env, nativeUa) {
   const W = createMockWindow({ nativeUa: nativeUa || 'Mozilla/5.0 (Android 10; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0' });
   const xrayUnwrapMap = sharedXrayUnwrapMap;
   const pageProxySet = sharedPageProxySet;
+
+  // Simulate GeckoView 161 native WebIDL getter (.name === "get hardwareConcurrency", [native code])
+  const origHwDesc = Object.getOwnPropertyDescriptor(W.Navigator.prototype, 'hardwareConcurrency');
+  if (origHwDesc && typeof origHwDesc.get === 'function') {
+    Object.defineProperty(origHwDesc.get, 'name', { value: 'get hardwareConcurrency', configurable: true });
+    sharedNativeLikeFns.add(origHwDesc.get);
+  }
+  const origPageFuncToStr = W.Function.prototype.toString;
+  W.Function.prototype.toString = function toString() {
+    if (sharedNativeLikeFns.has(this)) {
+      return 'function ' + (this.name || '') + '() {\n    [native code]\n}';
+    }
+    return origPageFuncToStr.call(this);
+  };
+
+  // Simulate HTMLIFrameElement.prototype.contentWindow returning waived Window when called in waived/page context
+  const origPageCwDesc = Object.getOwnPropertyDescriptor(W.HTMLIFrameElement.prototype, 'contentWindow');
+  const origRawCwGet = origPageCwDesc && origPageCwDesc.get;
+  if (origRawCwGet) {
+    Object.defineProperty(W.HTMLIFrameElement.prototype, 'contentWindow', {
+      get: function contentWindow() {
+        const raw = origRawCwGet.call(this);
+        return (raw && sharedXrayWinToPageMap.get(raw)) || raw;
+      },
+      enumerable: true,
+      configurable: true
+    });
+  }
+  const xrayIframeProto = new Proxy(W.HTMLIFrameElement.prototype, {
+    getOwnPropertyDescriptor(target, prop) {
+      if (prop === 'contentWindow' && origRawCwGet) {
+        return {
+          configurable: true,
+          enumerable: true,
+          get: function contentWindow() {
+            return origRawCwGet.call(this);
+          }
+        };
+      }
+      return Object.getOwnPropertyDescriptor(target, prop);
+    }
+  });
 
   // Enforce strict page-realm object checks on W.Object.defineProperty and W.Proxy
   const origWProxy = W.Proxy;
@@ -783,7 +827,6 @@ function createStrictXraySetup(env, nativeUa) {
   });
 
   // Create XrayWrapper around W whose Navigator.prototype getters return DIFFERENT function identities
-  const xrayExpandos = Object.create(null);
   const xrayNavProto = new Proxy(W.Navigator.prototype, {
     getOwnPropertyDescriptor(target, prop) {
       const d = Object.getOwnPropertyDescriptor(target, prop);
@@ -800,33 +843,44 @@ function createStrictXraySetup(env, nativeUa) {
     }
   });
 
-  const xrayWin = new Proxy(W, {
-    get(target, prop) {
-      if (prop === 'wrappedJSObject') return W;
-      if (prop === 'Navigator') return { prototype: xrayNavProto };
-      if (prop in xrayExpandos) return xrayExpandos[prop];
-      return target[prop];
-    },
-    set(target, prop, value) {
-      if (typeof prop === 'string' && prop.startsWith('__veil')) {
-        xrayExpandos[prop] = value;
+  function createXrayWindowForSandbox() {
+    const sbExpandos = Object.create(null);
+    const sbXrayWin = new Proxy(W, {
+      get(target, prop) {
+        if (prop === 'wrappedJSObject') return W;
+        if (prop === 'Navigator') return { prototype: xrayNavProto };
+        if (prop === 'HTMLIFrameElement') return { prototype: xrayIframeProto };
+        if (prop in sbExpandos) return sbExpandos[prop];
+        return target[prop];
+      },
+      set(target, prop, value) {
+        if (typeof prop === 'string' && prop.startsWith('__veil')) {
+          sbExpandos[prop] = value;
+          return true;
+        }
+        target[prop] = value;
         return true;
+      },
+      has(target, prop) {
+        if (prop === 'wrappedJSObject' || prop in sbExpandos) return true;
+        return prop in target;
       }
-      target[prop] = value;
-      return true;
-    },
-    has(target, prop) {
-      if (prop === 'wrappedJSObject' || prop in xrayExpandos) return true;
-      return prop in target;
-    }
-  });
+    });
+    sharedXrayWinToPageMap.set(sbXrayWin, W);
+    return { xrayWin: sbXrayWin, xrayExpandos: sbExpandos };
+  }
+
+  const initialXray = createXrayWindowForSandbox();
 
   function runSandbox(envObj) {
+    // Each sandbox injection gets its own isolated Xray expando compartment (SpiderMonkey behavior)
+    const { xrayWin: sbXrayWin, xrayExpandos: sbExpandos } = createXrayWindowForSandbox();
     const sb = {
       console,
-      window: xrayWin,
-      self: xrayWin,
+      window: sbXrayWin,
+      self: sbXrayWin,
       location: { href: 'https://example.test/fp' },
+      __nativeLikeFns: sharedNativeLikeFns,
       XMLHttpRequest: function XMLHttpRequest() {
         this.status = 0;
         this.responseText = '';
@@ -841,6 +895,10 @@ function createStrictXraySetup(env, nativeUa) {
         if (pageProxySet.has(fn)) throw new TypeError('Cannot export a page Proxy');
         const tw = (targetWin && targetWin.wrappedJSObject) || targetWin || W;
         const exported = vm.runInContext('(function(hostFn) { return function() { return hostFn.apply(this, arguments); }; })', tw)(fn);
+        if (fn.name) {
+          Object.defineProperty(exported, 'name', { value: fn.name, configurable: true });
+        }
+        sharedNativeLikeFns.add(exported);
         return exported;
       },
       cloneInto: function cloneInto(obj, targetWin, opts) {
@@ -882,9 +940,18 @@ function createStrictXraySetup(env, nativeUa) {
       }
     };
     vm.createContext(sb);
-    // Simulate real GeckoView 161 bug: sandbox Object.defineProperty ignores getters/values on cloneInto objects!
+    // Simulate real GeckoView 161 bug + native-wrapper toString on exported functions
     vm.runInContext(`
       (function() {
+        var nativeFns = globalThis.__nativeLikeFns;
+        delete globalThis.__nativeLikeFns;
+        var origSbToStr = Function.prototype.toString;
+        Function.prototype.toString = function toString() {
+          if (nativeFns && nativeFns.has(this)) {
+            return 'function ' + (this.name || '') + '() {\\n    [native code]\\n}';
+          }
+          return origSbToStr.call(this);
+        };
         var origDefProp = Object.defineProperty;
         Object.defineProperty = function(target, prop, desc) {
           if (desc && typeof desc === 'object' && target === globalThis) {
@@ -899,10 +966,10 @@ function createStrictXraySetup(env, nativeUa) {
       })();
     `, sb);
     vm.runInContext(stealthCode, sb, { filename: 'fp_stealth.js' });
-    return sb;
+    return { sb, xrayWin: sbXrayWin, xrayExpandos: sbExpandos };
   }
 
-  return { W, xrayWin, xrayExpandos, runSandbox };
+  return { W, xrayWin: initialXray.xrayWin, xrayExpandos: initialXray.xrayExpandos, runSandbox };
 }
 
 function testStrictGeckoView161XraySimulation() {
@@ -948,18 +1015,20 @@ function testStrictGeckoView161XraySimulation() {
   };
 
   const setup = createStrictXraySetup(env);
-  const { W, xrayWin, xrayExpandos, runSandbox } = setup;
+  const { W, xrayWin, runSandbox } = setup;
 
-  // Verify precondition: Xray Nav getter !== Page Nav getter (the GeckoView 161 trap)
+  // Verify precondition: Xray Nav getter !== Page Nav getter, and native WebIDL getter name is "get hardwareConcurrency"
   const xGet = Object.getOwnPropertyDescriptor(xrayWin.Navigator.prototype, 'hardwareConcurrency').get;
   const pGet = Object.getOwnPropertyDescriptor(W.Navigator.prototype, 'hardwareConcurrency').get;
   assert.notStrictEqual(xGet, pGet);
+  assert.strictEqual(pGet.name, 'get hardwareConcurrency');
+  assert.ok(W.Function.prototype.toString.call(pGet).includes('[native code]'));
 
   // 1. Run fp_stealth.js inside strict Xray sandbox
-  runSandbox(env);
+  const sb1 = runSandbox(env);
 
-  // Verify expando lives on xrayWin ONLY and ZERO leaks on W
-  assert.strictEqual(xrayExpandos.__veilFpStealthDone, true);
+  // Verify expando lives on sb1.xrayWin ONLY and ZERO leaks on W
+  assert.strictEqual(sb1.xrayExpandos.__veilFpStealthDone, true);
   assert.strictEqual(W.__veilFpStealthDone, undefined);
   assert.strictEqual(Object.getOwnPropertyNames(W).includes('__veilFpStealthDone'), false);
 
@@ -978,20 +1047,33 @@ function testStrictGeckoView161XraySimulation() {
   const pc = new W.RTCPeerConnection({ iceTransportPolicy: 'all' });
   assert.strictEqual(pc.getConfiguration().iceTransportPolicy, 'relay');
 
-  // Verify Function.prototype.toString works cleanly on patched getters
+  // Verify exported getter name !== "get hardwareConcurrency" and Function.prototype.toString works cleanly
   const hwGetter = Object.getOwnPropertyDescriptor(W.Navigator.prototype, 'hardwareConcurrency').get;
+  assert.strictEqual(hwGetter.name, 'hardwareConcurrency');
   assert.ok(W.Function.prototype.toString.call(hwGetter).includes('[native code]'));
 
   // Capture canvas & audio outputs before second injection
   const canvasBefore = new W.HTMLCanvasElement().toDataURL();
   const audioBefore = Array.from(new W.AudioBuffer(48).getChannelData(0));
 
-  // 2. Second injection from a brand-new sandbox must skip idempotently (no double-noise)
-  runSandbox(env);
+  // 2. Second injection from a brand-new sandbox (isolated xrayExpandos) must skip idempotently (no double-noise)
+  const sb2 = runSandbox(env);
+  assert.notStrictEqual(sb2.xrayExpandos, sb1.xrayExpandos);
+  assert.strictEqual(sb2.xrayExpandos.__veilFpStealthDone, undefined);
   const canvasAfter = new W.HTMLCanvasElement().toDataURL();
   const audioAfter = Array.from(new W.AudioBuffer(48).getChannelData(0));
   assert.strictEqual(canvasAfter, canvasBefore, 'Canvas must not be double-noised across sandboxes');
   assert.deepStrictEqual(audioAfter, audioBefore, 'Audio must not be double-noised across sandboxes');
+
+  // 2b. Zero false positives when a page JS script overrides Navigator.prototype.hardwareConcurrency
+  const pageHookSetup = createStrictXraySetup(env);
+  Object.defineProperty(pageHookSetup.W.Navigator.prototype, 'hardwareConcurrency', {
+    get: function pageSpoof() { return 99; },
+    enumerable: true,
+    configurable: true
+  });
+  pageHookSetup.runSandbox(env);
+  assert.strictEqual(pageHookSetup.W.navigator.hardwareConcurrency, 8);
 
   // 3. Single-tab set-mode desktop linkage (env.desktop=false, native UA is desktop macOS / Windows)
   const macSetup = createStrictXraySetup(env, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.0) Gecko/161.0 Firefox/161.0');
@@ -1013,18 +1095,31 @@ function testStrictGeckoView161XraySimulation() {
   assert.strictEqual(winSetup.W.screen.width, 1920);
   assert.strictEqual(winSetup.W.devicePixelRatio, 1);
 
-  // 4. about:blank / about:srcdoc child iframe Xray Canvas hash consistency
+  // 4. about:blank / about:srcdoc child iframe Xray & waived Canvas hash consistency
   const childSetup = createStrictXraySetup(env);
   const iframe = new W.HTMLIFrameElement();
   iframe._cw = childSetup.xrayWin;
   W.Node.prototype.appendChild.call({}, iframe);
   assert.strictEqual(childSetup.xrayExpandos.__veilFpStealthDone, true);
   assert.strictEqual(childSetup.W.__veilFpStealthDone, undefined);
-  // Child's own content script injection skips idempotently
-  childSetup.runSandbox(env);
+  // Child's own content script injection (brand-new sandbox, cannot see parent's xrayExpandos) skips idempotently
+  const childSb = childSetup.runSandbox(env);
+  assert.strictEqual(childSb.xrayExpandos.__veilFpStealthDone, undefined);
   const parentCanvas = new W.HTMLCanvasElement().toDataURL();
   const childCanvas = new childSetup.W.HTMLCanvasElement().toDataURL();
   assert.strictEqual(childCanvas, parentCanvas, 'about:blank/srcdoc iframe Canvas hash must match parent');
+
+  // 4b. Even when contentWindow returns a waived Window (so childSetup.xrayExpandos is untouched),
+  // child sandbox detects the exported WebIDL getter across sandboxes and skips idempotently
+  const childWaivedSetup = createStrictXraySetup(env);
+  const iframeWaived = new W.HTMLIFrameElement();
+  iframeWaived._cw = childWaivedSetup.W;
+  W.Node.prototype.appendChild.call({}, iframeWaived);
+  assert.strictEqual(childWaivedSetup.xrayExpandos.__veilFpStealthDone, undefined);
+  const childWaivedSb = childWaivedSetup.runSandbox(env);
+  assert.strictEqual(childWaivedSb.xrayExpandos.__veilFpStealthDone, undefined);
+  const childWaivedCanvas = new childWaivedSetup.W.HTMLCanvasElement().toDataURL();
+  assert.strictEqual(childWaivedCanvas, parentCanvas, 'waived about:blank iframe Canvas hash must match parent');
 }
 
 async function run() {

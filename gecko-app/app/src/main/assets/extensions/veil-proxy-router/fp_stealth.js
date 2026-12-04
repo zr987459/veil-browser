@@ -278,7 +278,7 @@
       }
     }
 
-    function isAlreadyPatchedAcrossSandboxes(win, W) {
+    function isAlreadyPatchedAcrossSandboxes(win, W, env) {
       if (patchedWindows.has(W)) return true;
       var xray = getXrayWin(win);
       if (xray) {
@@ -286,6 +286,24 @@
           if (xray.__veilFpStealthDone === true) return true;
         } catch (e) {}
       }
+      try {
+        var ObjW = (W && W.Object) || Object;
+        var navProto = W && W.Navigator && W.Navigator.prototype;
+        if (navProto && ObjW && typeof ObjW.getOwnPropertyDescriptor === "function") {
+          var checkProp = (env && env.isolated) ? "hardwareConcurrency" : (env && env.gpc ? "globalPrivacyControl" : "");
+          if (checkProp) {
+            var pDesc = ObjW.getOwnPropertyDescriptor(navProto, checkProp);
+            if (
+              pDesc &&
+              typeof pDesc.get === "function" &&
+              pDesc.get.name !== ("get " + checkProp) &&
+              Function.prototype.toString.call(pDesc.get).indexOf("[native code]") >= 0
+            ) {
+              return true;
+            }
+          }
+        }
+      } catch (e) {}
       return false;
     }
 
@@ -457,7 +475,7 @@
 
       if ("globalPrivacyControl" in navTarget || env.gpc) {
         defineProp(W, navTarget, "globalPrivacyControl", {
-          get: function () { return !!env.gpc; },
+          get: function globalPrivacyControl() { return !!env.gpc; },
           enumerable: true,
           configurable: true
         }, origToString, nativeBody, "globalPrivacyControl");
@@ -472,7 +490,7 @@
         vendor: function () { return ""; },
         product: function () { return "Gecko"; },
         productSub: function () { return "20100101"; },
-        hardwareConcurrency: function () { return eff.hardwareConcurrency; },
+        hardwareConcurrency: function hardwareConcurrency() { return eff.hardwareConcurrency; },
         maxTouchPoints: function () { return eff.maxTouchPoints; },
         webdriver: function () { return false; }
       };
@@ -1834,7 +1852,7 @@
       }
     }
 
-    function patchIframeSyncHooks(W, env, origToString, nativeBody) {
+    function patchIframeSyncHooks(win, W, env, origToString, nativeBody) {
       function patchChildFromElement(el) {
         if (!el) return;
         try {
@@ -1904,10 +1922,23 @@
         }
       }
 
+      var xwin = getXrayWin(win);
+      var xIframeProto = null;
+      try {
+        xIframeProto = xwin && xwin.HTMLIFrameElement && xwin.HTMLIFrameElement.prototype;
+      } catch (e) {}
       var iframeProto = W.HTMLIFrameElement && W.HTMLIFrameElement.prototype;
       if (iframeProto) {
         var Obj = (W && W.Object) || Object;
-        var cwDesc = Obj.getOwnPropertyDescriptor(iframeProto, "contentWindow");
+        var cwDesc = null;
+        if (xIframeProto) {
+          try {
+            cwDesc = Object.getOwnPropertyDescriptor(xIframeProto, "contentWindow");
+          } catch (e) {}
+        }
+        if (!cwDesc || typeof cwDesc.get !== "function") {
+          cwDesc = Obj.getOwnPropertyDescriptor(iframeProto, "contentWindow");
+        }
         if (cwDesc && typeof cwDesc.get === "function") {
           var origCwGet = cwDesc.get;
           defineProp(W, iframeProto, "contentWindow", {
@@ -1923,7 +1954,15 @@
           }, origToString, nativeBody, "contentWindow");
         }
 
-        var cdDesc = Obj.getOwnPropertyDescriptor(iframeProto, "contentDocument");
+        var cdDesc = null;
+        if (xIframeProto) {
+          try {
+            cdDesc = Object.getOwnPropertyDescriptor(xIframeProto, "contentDocument");
+          } catch (e) {}
+        }
+        if (!cdDesc || typeof cdDesc.get !== "function") {
+          cdDesc = Obj.getOwnPropertyDescriptor(iframeProto, "contentDocument");
+        }
         if (cdDesc && typeof cdDesc.get === "function") {
           var origCdGet = cdDesc.get;
           defineProp(W, iframeProto, "contentDocument", {
@@ -1950,7 +1989,7 @@
       } catch (e) {
         return false;
       }
-      if (isAlreadyPatchedAcrossSandboxes(win, W)) return false;
+      if (isAlreadyPatchedAcrossSandboxes(win, W, env)) return false;
       patchedWindows.add(W);
       var xray = getXrayWin(win);
       if (xray) {
@@ -1989,7 +2028,7 @@
       }
 
       patchWebRTC(W, env, origToString, nativeBody);
-      patchIframeSyncHooks(W, env, origToString, nativeBody);
+      patchIframeSyncHooks(win, W, env, origToString, nativeBody);
 
       return true;
     }
