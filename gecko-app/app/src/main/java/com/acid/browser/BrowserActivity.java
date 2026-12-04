@@ -3756,10 +3756,27 @@ public class BrowserActivity extends Activity implements BrowserController.Brows
                 try {
                     startActivityForResult(intent, requestCode);
                 } catch (Exception e) {
-                    Log.w(TAG, "No activity can handle the file chooser intent", e);
-                    AcidFeedback.warn(BrowserActivity.this, "没有找到可用的文件选择器");
-                    if (mController != null) {
-                        mController.onFileChooserResult(requestCode, RESULT_CANCELED, null);
+                    Log.w(TAG, "Primary file chooser failed, falling back to ACTION_OPEN_DOCUMENT", e);
+                    try {
+                        Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                        fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        String type = (intent != null && intent.getType() != null && !intent.getType().isEmpty())
+                            ? intent.getType() : "*/*";
+                        fallback.setType(type);
+                        if (intent != null && intent.hasExtra(Intent.EXTRA_MIME_TYPES)) {
+                            fallback.putExtra(Intent.EXTRA_MIME_TYPES, intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES));
+                        }
+                        if (intent != null && intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)) {
+                            fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        }
+                        startActivityForResult(fallback, requestCode);
+                    } catch (Exception e2) {
+                        Log.w(TAG, "No activity can handle the file chooser intent", e2);
+                        AcidFeedback.warn(BrowserActivity.this, "没有找到可用的文件选择器");
+                        if (mController != null) {
+                            mController.onFileChooserResult(requestCode, RESULT_CANCELED, null);
+                        }
                     }
                 }
             }

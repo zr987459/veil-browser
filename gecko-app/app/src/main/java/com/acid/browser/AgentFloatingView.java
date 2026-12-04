@@ -1592,7 +1592,14 @@ public class AgentFloatingView extends FrameLayout implements AcidOverlay {
     }
 
     public void handleAttachmentPickerResult(int resultCode, Intent data) {
-        if (resultCode != android.app.Activity.RESULT_OK || data == null || mAgentLoop == null) {
+        if (resultCode != android.app.Activity.RESULT_OK) {
+            return;
+        }
+        if (data == null) {
+            AcidFeedback.warn(getContext(), "未获取到所选文件，请重试");
+            return;
+        }
+        if (mAgentLoop == null) {
             return;
         }
         final AgentAttachmentHelper.LimitedSelection<Uri> selection = AgentAttachmentHelper.extractPickerUris(
@@ -1608,10 +1615,14 @@ public class AgentFloatingView extends FrameLayout implements AcidOverlay {
             );
         }
         if (selection.accepted.isEmpty()) {
+            if (selection.trimmedCount == 0) {
+                AcidFeedback.warn(getContext(), "未能读取所选文件，请重试");
+            }
             return;
         }
         final File wsDir = mAgentLoop.getWorkspaceDir();
         if (wsDir == null) {
+            AcidFeedback.warn(getContext(), "工作区目录不可用，无法附加文件");
             return;
         }
         final int targetGen = mPendingGeneration;
@@ -1651,6 +1662,9 @@ public class AgentFloatingView extends FrameLayout implements AcidOverlay {
                                 AgentAttachmentHelper.deletePendingUploadIfSafe(wsDir, result.imported.get(i));
                             }
                             AcidFeedback.warn(getContext(), "单次最多上传 " + AgentAttachmentHelper.MAX_ATTACHMENTS + " 个附件");
+                        }
+                        if (!capped.accepted.isEmpty() && !isShowing()) {
+                            show();
                         }
                     }
                     if (result != null && !result.errors.isEmpty()) {
@@ -1712,6 +1726,7 @@ public class AgentFloatingView extends FrameLayout implements AcidOverlay {
         }
         Context ctx = getContext();
         mPendingAttachmentsScroll.setBackgroundColor(AcidTheme.sheetBg(mIsDarkMode));
+        mPendingAttachmentsScroll.setMinimumHeight(AcidTheme.dp(ctx, 44));
         mPendingAttachmentsScroll.setVisibility(View.VISIBLE);
 
         final File wsDir = mAgentLoop != null ? mAgentLoop.getWorkspaceDir() : null;
@@ -1804,6 +1819,11 @@ public class AgentFloatingView extends FrameLayout implements AcidOverlay {
             tvImporting.setTextSize(TypedValue.COMPLEX_UNIT_SP, AcidTheme.SP_BADGE);
             tvImporting.setPadding(AcidTheme.dp(ctx, 8), AcidTheme.dp(ctx, 4), AcidTheme.dp(ctx, 8), AcidTheme.dp(ctx, 4));
             mPendingAttachmentsRow.addView(tvImporting);
+        }
+        mPendingAttachmentsRow.requestLayout();
+        mPendingAttachmentsScroll.requestLayout();
+        if (mDrawerPanel != null) {
+            mDrawerPanel.requestLayout();
         }
     }
 

@@ -571,18 +571,15 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                             mGeckoFileCallback = callback;
                             mFileChooserAllowMultiple = allowMultiple;
                             mFileChooserTabId = mActiveTab != null ? mActiveTab.id : -1;
-                            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-                            intent.addCategory(Intent.CATEGORY_OPENABLE);
-                            intent.setType((mimeTypes != null && mimeTypes.length > 0 && mimeTypes[0] != null && !mimeTypes[0].isEmpty())
-                                ? mimeTypes[0] : "*/*");
-                            if (mimeTypes != null && mimeTypes.length > 1) {
-                                intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
-                            }
-                            if (allowMultiple) {
-                                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                            }
+                            Intent intent = buildGeckoFilePickerIntent(mimeTypes, allowMultiple);
+                            emitLog("[FILE_CHOOSER] GeckoView 网页请求选择文件 -> 打开系统文件选择器");
                             if (mListener != null) {
-                                mListener.onFileChooserRequested(intent, REQUEST_CODE_FILE_CHOOSER);
+                                try {
+                                    mListener.onFileChooserRequested(intent, REQUEST_CODE_FILE_CHOOSER);
+                                } catch (Exception e) {
+                                    Log.w(TAG, "Failed to launch GeckoView file chooser", e);
+                                    cancelPendingFileChooser("launch-failed");
+                                }
                             } else {
                                 cancelPendingFileChooser("no-listener");
                             }
@@ -7026,6 +7023,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
 
         final GeckoSession oldSession = tab.geckoSession;
         if (oldSession != null) {
+            if (mGeckoPromptHelper != null) {
+                mGeckoPromptHelper.dismissPromptsForSession(oldSession);
+            }
             if (mGeckoView != null && mGeckoView.getSession() == oldSession) {
                 try {
                     mGeckoView.releaseSession();
@@ -7264,6 +7264,7 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         ValueCallback<Uri[]> callback = mFileChooserCallback;
         VeilGeckoPromptHelper.FileCallback geckoCb = mGeckoFileCallback;
         boolean allowMultiple = mFileChooserAllowMultiple;
+        int targetTabId = mFileChooserTabId;
         mFileChooserCallback = null;
         mGeckoFileCallback = null;
         mFileChooserAllowMultiple = false;
@@ -7276,6 +7277,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         }
         emitLog("[FILE_CHOOSER] 回传 " + (picked == null ? 0 : picked.length) + " 个文件给网页");
         if (geckoCb != null) {
+            if (picked != null && picked.length > 0) {
+                reactivateGeckoTabForFileResult(targetTabId);
+            }
             try {
                 geckoCb.onFilesSelected(picked);
             } catch (Exception e) {
@@ -7288,6 +7292,28 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
             } catch (Exception e) {
                 Log.w(TAG, "Failed to deliver file chooser result", e);
             }
+        }
+    }
+
+    private void reactivateGeckoTabForFileResult(int targetTabId) {
+        TabSession target = null;
+        if (targetTabId > 0) {
+            for (TabSession t : mTabs) {
+                if (t != null && t.id == targetTabId) {
+                    target = t;
+                    break;
+                }
+            }
+        }
+        if (target == null) {
+            target = mActiveTab;
+        }
+        if (target != null && target.usingGecko && target.geckoSession != null) {
+            try {
+                if (target.geckoSession.isOpen()) {
+                    target.geckoSession.setActive(true);
+                }
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -7317,7 +7343,8 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         ClipData clip = data.getClipData();
         if (clip != null) {
             for (int i = 0; i < clip.getItemCount(); i++) {
-                Uri uri = clip.getItemAt(i).getUri();
+                ClipData.Item item = clip.getItemAt(i);
+                Uri uri = item != null ? item.getUri() : null;
                 if (AcidFileProvider.isSafeFileChooserUri(mContext, uri)) {
                     picked.add(uri);
                 } else if (uri != null) {
@@ -7340,23 +7367,80 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         return picked.toArray(new Uri[picked.size()]);
     }
 
-    private Intent buildFileChooserIntent(WebChromeClient.FileChooserParams params) {
-        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
+    public static final class FilePickerIntentSpec {
+        public final String action;
+        public final String type;
+        public final String[] extraMimeTypes;
+        public final boolean allowMultiple;
+        public final boolean grantReadUriPermission;
 
-        String[] acceptTypes = (params != null) ? params.getAcceptTypes() : null;
-        List<String> mimes = AcidFileProvider.normalizeFileChooserAcceptTypes(acceptTypes, null);
-        if (mimes.size() == 1) {
-            intent.setType(mimes.get(0));
-        } else if (mimes.size() > 1) {
-            intent.setType("*/*");
-            intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[mimes.size()]));
+        public FilePickerIntentSpec(
+            String action,
+            String type,
+            String[] extraMimeTypes,
+            boolean allowMultiple,
+            boolean grantReadUriPermission
+        ) {
+            this.action = action;
+            this.type = type;
+            this.extraMimeTypes = extraMimeTypes;
+            this.allowMultiple = allowMultiple;
+            this.grantReadUriPermission = grantReadUriPermission;
         }
-        if (params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+    }
+
+    public static FilePickerIntentSpec resolveGeckoFilePickerSpec(String[] acceptTypes, boolean allowMultiple) {
+        return resolveFilePickerSpec(Intent.ACTION_GET_CONTENT, acceptTypes, allowMultiple);
+    }
+
+    public static FilePickerIntentSpec resolveFilePickerSpec(
+        String action,
+        String[] acceptTypes,
+        boolean allowMultiple
+    ) {
+        String effectiveAction = action != null ? action : Intent.ACTION_GET_CONTENT;
+        List<String> mimes = AcidFileProvider.normalizeFileChooserAcceptTypes(acceptTypes, null);
+        String type = "*/*";
+        String[] extraMimes = null;
+        if (mimes.size() == 1) {
+            type = mimes.get(0);
+        } else if (mimes.size() > 1) {
+            type = "*/*";
+            extraMimes = mimes.toArray(new String[mimes.size()]);
+        }
+        return new FilePickerIntentSpec(effectiveAction, type, extraMimes, allowMultiple, true);
+    }
+
+    public static Intent buildGeckoFilePickerIntent(String[] mimeTypes, boolean allowMultiple) {
+        return buildFilePickerIntentWithAction(Intent.ACTION_GET_CONTENT, mimeTypes, allowMultiple);
+    }
+
+    public static Intent buildFilePickerIntentWithAction(
+        String action,
+        String[] acceptTypes,
+        boolean allowMultiple
+    ) {
+        FilePickerIntentSpec spec = resolveFilePickerSpec(action, acceptTypes, allowMultiple);
+        Intent intent = new Intent(spec.action);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        if (spec.grantReadUriPermission) {
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        intent.setType(spec.type);
+        if (spec.extraMimeTypes != null && spec.extraMimeTypes.length > 0) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, spec.extraMimeTypes);
+        }
+        if (spec.allowMultiple) {
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         }
         return intent;
+    }
+
+    private Intent buildFileChooserIntent(WebChromeClient.FileChooserParams params) {
+        String[] acceptTypes = (params != null) ? params.getAcceptTypes() : null;
+        boolean allowMultiple = (params != null
+            && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
+        return buildGeckoFilePickerIntent(acceptTypes, allowMultiple);
     }
 
     public void openHistoryUrl(String url, String containerId) {

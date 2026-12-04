@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import androidx.annotation.NonNull;
@@ -21,6 +22,8 @@ import org.mozilla.geckoview.GeckoSession;
  * hanging prompt or AlertDialog.
  */
 public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
+  private static final String TAG = "VeilGeckoPromptHelper";
+
   public interface FilePickerLauncher {
     void launchFilePicker(
         @Nullable String[] mimeTypes, boolean allowMultiple, FileCallback callback);
@@ -65,12 +68,16 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
           if (res != null) {
             return res;
           }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+          Log.w(TAG, "Prompt primary action failed, falling back to dismiss", t);
+        }
       }
       if (fallbackDismiss != null) {
         try {
           return fallbackDismiss.get();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+          Log.w(TAG, "Prompt fallback dismiss failed", t);
+        }
       }
       return null;
     }
@@ -151,7 +158,9 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
     if (response != null) {
       try {
         entry.result.complete(response);
-      } catch (Throwable ignored) {}
+      } catch (Throwable t) {
+        Log.w(TAG, "Failed to complete prompt result", t);
+      }
     }
   }
 
@@ -163,7 +172,9 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
     if (response != null) {
       try {
         entry.result.complete(response);
-      } catch (Throwable ignored) {}
+      } catch (Throwable t) {
+        Log.w(TAG, "Failed to complete dismissed prompt result", t);
+      }
     }
   }
 
@@ -504,18 +515,44 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
           uris -> {
             if (uris == null || uris.length == 0) {
               dismissPromptIfPending(entry);
-            } else if (multiple) {
-              completePromptWith(entry, () -> prompt.confirm(activity, uris));
-            } else {
-              Uri first = uris[0];
-              if (first == null) {
-                dismissPromptIfPending(entry);
-              } else {
-                completePromptWith(entry, () -> prompt.confirm(activity, first));
-              }
+              return;
             }
+            if (!isActivityAlive() || entry.latch.isCompleted()) {
+              dismissPromptIfPending(entry);
+              return;
+            }
+            VeilGeckoFileStager.stageUrisAsync(
+                activity,
+                uris,
+                stagedUris -> {
+                  if (entry.latch.isCompleted()) {
+                    return;
+                  }
+                  if (!isActivityAlive()) {
+                    dismissPromptIfPending(entry);
+                    return;
+                  }
+                  try {
+                    if (session.isOpen()) {
+                      session.setActive(true);
+                    }
+                  } catch (Throwable ignored) {}
+                  if (stagedUris == null || stagedUris.length == 0) {
+                    dismissPromptIfPending(entry);
+                  } else if (multiple) {
+                    completePromptWith(entry, () -> prompt.confirm(activity, stagedUris));
+                  } else {
+                    Uri first = stagedUris[0];
+                    if (first == null) {
+                      dismissPromptIfPending(entry);
+                    } else {
+                      completePromptWith(entry, () -> prompt.confirm(activity, first));
+                    }
+                  }
+                });
           });
     } catch (Throwable t) {
+      Log.w(TAG, "Failed to launch file picker for Gecko FilePrompt", t);
       dismissPromptIfPending(entry);
     }
     return result;

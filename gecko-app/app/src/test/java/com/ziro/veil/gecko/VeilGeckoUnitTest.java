@@ -6,11 +6,13 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import com.acid.browser.AcidFileProvider;
 import com.acid.browser.AcidIcons;
 import com.acid.browser.AcidLocale;
 import com.acid.browser.AcidOverlay;
 import com.acid.browser.AcidSandboxTools;
 import com.acid.browser.AcidSettings;
+import com.acid.browser.AgentAttachmentHelper;
 import com.acid.browser.AgentOverlayView;
 import com.acid.browser.BrowserActivity;
 import com.acid.browser.BrowserController;
@@ -2242,8 +2244,7 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta21NativeMcpRelayClientAndKeepAliveContracts() throws Exception {
-    assertEquals(20022, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.21", BuildInfo.VERSION_NAME);
+    assertTrue(BuildInfo.VERSION_CODE >= 20022);
 
     // 1. BrowserDataStore persistence & secret isolation (never exported to settings.json)
     final Map<String, Object> memStore = new LinkedHashMap<>();
@@ -2646,6 +2647,204 @@ public class VeilGeckoUnitTest {
     assertFalse("No real relay domain in VeilMcpRelayClient", relaySrc.contains("ziro.eu.cc"));
     assertFalse("No real relay domain in McpSheet", mcpSheetSrc.contains("ziro.eu.cc"));
     assertTrue("McpSheet must use example placeholder", mcpSheetSrc.contains("wss://relay.example.com/_veil_mcp_agent"));
+  }
+
+  @Test
+  public void beta22AiFileUploadStagingAndAttachmentContracts() throws Exception {
+    assertEquals(20023, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.22", BuildInfo.VERSION_NAME);
+
+    // 1. GeckoView FilePickerIntentSpec construction (single MIME, extensions, multiple, */* fallback, READ flag)
+    BrowserController.FilePickerIntentSpec singleSpec =
+        BrowserController.resolveGeckoFilePickerSpec(new String[] {"image/png"}, false);
+    assertEquals("android.intent.action.GET_CONTENT", singleSpec.action);
+    assertEquals("image/png", singleSpec.type);
+    assertNull(singleSpec.extraMimeTypes);
+    assertFalse(singleSpec.allowMultiple);
+    assertTrue(singleSpec.grantReadUriPermission);
+
+    BrowserController.FilePickerIntentSpec extMultiSpec =
+        BrowserController.resolveGeckoFilePickerSpec(
+            new String[] {".pdf", ".jpg", "image/webp"}, true);
+    assertEquals("*/*", extMultiSpec.type);
+    assertNotNull(extMultiSpec.extraMimeTypes);
+    assertEquals(3, extMultiSpec.extraMimeTypes.length);
+    assertEquals("application/pdf", extMultiSpec.extraMimeTypes[0]);
+    assertEquals("image/jpeg", extMultiSpec.extraMimeTypes[1]);
+    assertEquals("image/webp", extMultiSpec.extraMimeTypes[2]);
+    assertTrue(extMultiSpec.allowMultiple);
+    assertTrue(extMultiSpec.grantReadUriPermission);
+
+    BrowserController.FilePickerIntentSpec wildcardSpec =
+        BrowserController.resolveGeckoFilePickerSpec(new String[] {"*/*"}, true);
+    assertEquals("*/*", wildcardSpec.type);
+    assertNull(wildcardSpec.extraMimeTypes);
+    assertTrue(wildcardSpec.allowMultiple);
+    assertTrue(wildcardSpec.grantReadUriPermission);
+
+    // 2. VeilGeckoFileStager filename sanitization, traversal guard, and MIME extension completion
+    assertEquals("passwd", VeilGeckoFileStager.sanitizeFileName("../../etc/passwd"));
+    assertEquals("photo.jpg", VeilGeckoFileStager.sanitizeFileName("DCIM\\Camera\\photo.jpg"));
+    assertEquals("upload", VeilGeckoFileStager.sanitizeFileName(".."));
+    assertEquals("upload", VeilGeckoFileStager.sanitizeFileName("."));
+    assertEquals("upload", VeilGeckoFileStager.sanitizeFileName("   "));
+    assertEquals("upload", VeilGeckoFileStager.sanitizeFileName(null));
+
+    StringBuilder longStem = new StringBuilder();
+    for (int i = 0; i < 150; i++) longStem.append('a');
+    String longSanitized = VeilGeckoFileStager.sanitizeFileName(longStem + ".png");
+    assertTrue(longSanitized.length() <= 120);
+    assertTrue(longSanitized.endsWith(".png"));
+
+    assertEquals("1000012345.jpg",
+        VeilGeckoFileStager.ensureExtensionForMime("1000012345", "image/jpeg"));
+    assertEquals("1000012345.png",
+        VeilGeckoFileStager.ensureExtensionForMime("1000012345", "image/png"));
+    assertEquals("1000012345.webp",
+        VeilGeckoFileStager.ensureExtensionForMime("1000012345", "image/webp"));
+    assertEquals("document.pdf",
+        VeilGeckoFileStager.ensureExtensionForMime("document", "application/pdf"));
+    assertEquals("already.png",
+        VeilGeckoFileStager.ensureExtensionForMime("already.png", "image/jpeg"));
+
+    // 3. Streaming stage copy, content fidelity, deduplication, size limit, and 2h expiry cleanup
+    File tempCacheRoot = Files.createTempDirectory("veil_gecko_stage_test").toFile();
+    try {
+      File uploadsRoot = new File(tempCacheRoot, VeilGeckoFileStager.UPLOAD_CACHE_SUBDIR);
+      File expiredDir = new File(uploadsRoot, "1000_1");
+      assertTrue(expiredDir.mkdirs());
+      File expiredFile = new File(expiredDir, "old.jpg");
+      Files.write(expiredFile.toPath(), new byte[] {1, 2, 3});
+      long nowMs = System.currentTimeMillis();
+      assertTrue(expiredFile.setLastModified(nowMs - VeilGeckoFileStager.STALE_STAGE_MAX_AGE_MS - 60_000L));
+      assertTrue(expiredDir.setLastModified(nowMs - VeilGeckoFileStager.STALE_STAGE_MAX_AGE_MS - 60_000L));
+
+      File freshDir = new File(uploadsRoot, "2000_2");
+      assertTrue(freshDir.mkdirs());
+      File freshFile = new File(freshDir, "recent.png");
+      Files.write(freshFile.toPath(), new byte[] {4, 5, 6});
+      assertTrue(freshFile.setLastModified(nowMs - 5_000L));
+      assertTrue(freshDir.setLastModified(nowMs - 5_000L));
+
+      int cleaned = VeilGeckoFileStager.cleanupExpiredUploads(
+          tempCacheRoot, nowMs, VeilGeckoFileStager.STALE_STAGE_MAX_AGE_MS);
+      assertEquals(1, cleaned);
+      assertFalse("Expired upload dir (>2h) must be cleaned", expiredDir.exists());
+      assertTrue("Fresh upload dir (<2h) must be preserved", freshDir.exists());
+
+      byte[] sampleBytes = "fake-jpeg-payload-for-ai-upload".getBytes(StandardCharsets.UTF_8);
+      File batchDir = new File(uploadsRoot, "batch_live");
+      File staged1 = VeilGeckoFileStager.stageStreamToDir(
+          batchDir,
+          new ByteArrayInputStream(sampleBytes),
+          "1000012345",
+          "image/jpeg",
+          VeilGeckoFileStager.MAX_STAGE_FILE_BYTES);
+      assertEquals("1000012345.jpg", staged1.getName());
+      assertTrue(Arrays.equals(sampleBytes, Files.readAllBytes(staged1.toPath())));
+
+      File staged2 = VeilGeckoFileStager.stageStreamToDir(
+          batchDir,
+          new ByteArrayInputStream(sampleBytes),
+          "1000012345",
+          "image/jpeg",
+          VeilGeckoFileStager.MAX_STAGE_FILE_BYTES);
+      assertEquals("1000012345_1.jpg", staged2.getName());
+
+      boolean threwSizeCap = false;
+      try {
+        VeilGeckoFileStager.stageStreamToDir(
+            batchDir,
+            new ByteArrayInputStream(new byte[64]),
+            "too_big.pdf",
+            "application/pdf",
+            16L);
+      } catch (java.io.IOException expected) {
+        threwSizeCap = true;
+      }
+      assertTrue("Oversized staged file must fail safely", threwSizeCap);
+      assertFalse("Failed oversized file must not linger on disk",
+          new File(batchDir, "too_big.pdf").exists());
+    } finally {
+      deleteDirRecursive(tempCacheRoot);
+    }
+
+    // 4. PromptLatch single-shot + error fallback + AgentAttachmentHelper limits/sanitization
+    VeilGeckoPromptHelper.PromptLatch<String> latch = new VeilGeckoPromptHelper.PromptLatch<>();
+    final AtomicInteger confirmHits = new AtomicInteger(0);
+    final AtomicInteger dismissHits = new AtomicInteger(0);
+    assertEquals("ok", latch.completeOnce(
+        () -> {
+          confirmHits.incrementAndGet();
+          return "ok";
+        },
+        () -> {
+          dismissHits.incrementAndGet();
+          return "dismiss";
+        }));
+    assertNull(latch.dismissIfPending(
+        () -> {
+          dismissHits.incrementAndGet();
+          return "dismiss";
+        }));
+    assertEquals(1, confirmHits.get());
+    assertEquals(0, dismissHits.get());
+
+    List<String> sixItems = Arrays.asList("a", "b", "c", "d", "e", "f");
+    AgentAttachmentHelper.LimitedSelection<String> clampedFromZero =
+        AgentAttachmentHelper.clampToMaxAttachments(sixItems, 0);
+    assertEquals(AgentAttachmentHelper.MAX_ATTACHMENTS, clampedFromZero.accepted.size());
+    assertEquals(1, clampedFromZero.trimmedCount);
+
+    AgentAttachmentHelper.LimitedSelection<String> clampedWithThreePending =
+        AgentAttachmentHelper.clampToMaxAttachments(sixItems, 3);
+    assertEquals(2, clampedWithThreePending.accepted.size());
+    assertEquals(4, clampedWithThreePending.trimmedCount);
+
+    assertEquals("photo.jpg", AgentAttachmentHelper.ensureExtensionFromMime("photo", "image/jpeg"));
+    assertEquals("doc.pdf", AgentAttachmentHelper.ensureExtensionFromMime("doc", "application/pdf"));
+
+    // 5. Source wiring contracts across GeckoView + Built-in Acid Agent
+    File promptHelperFile = resolveGeckoAppFile("src/main/java/com/ziro/veil/gecko/VeilGeckoPromptHelper.java");
+    String promptHelperSrc = new String(Files.readAllBytes(promptHelperFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(promptHelperSrc.contains("VeilGeckoFileStager.stageUrisAsync("));
+    assertTrue(promptHelperSrc.contains("Log.w(TAG,"));
+    assertTrue(promptHelperSrc.contains("session.setActive(true)"));
+
+    File ctrlFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserController.java");
+    String ctrlSrc = new String(Files.readAllBytes(ctrlFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(ctrlSrc.contains("buildGeckoFilePickerIntent(mimeTypes, allowMultiple)"));
+    assertTrue(ctrlSrc.contains("Intent.FLAG_GRANT_READ_URI_PERMISSION"));
+    assertTrue(ctrlSrc.contains("reactivateGeckoTabForFileResult(targetTabId)"));
+
+    File actFile = resolveGeckoAppFile("src/main/java/com/acid/browser/BrowserActivity.java");
+    String actSrc = new String(Files.readAllBytes(actFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(actSrc.contains("new Intent(Intent.ACTION_OPEN_DOCUMENT)"));
+
+    File attachHelperFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AgentAttachmentHelper.java");
+    String attachSrc = new String(Files.readAllBytes(attachHelperFile.toPath()), StandardCharsets.UTF_8);
+    int pickerIdx = attachSrc.indexOf("buildAttachmentPickerIntent(");
+    int pickerEnd = attachSrc.indexOf("clampToMaxAttachments(", pickerIdx);
+    String pickerBody = attachSrc.substring(pickerIdx, pickerEnd);
+    assertTrue(pickerBody.contains("Intent.FLAG_GRANT_READ_URI_PERMISSION"));
+    assertFalse("READ_URI_PERMISSION must not be skipped for ACTION_GET_CONTENT fallback",
+        pickerBody.contains("if (useOpenDocument)"));
+
+    File floatingFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AgentFloatingView.java");
+    String floatingSrc = new String(Files.readAllBytes(floatingFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(floatingSrc.contains("mPendingAttachmentsScroll.requestLayout()"));
+    assertTrue(floatingSrc.contains("未能读取所选文件，请重试"));
+  }
+
+  private static void deleteDirRecursive(File dir) {
+    if (dir == null || !dir.exists()) return;
+    File[] children = dir.listFiles();
+    if (children != null) {
+      for (File c : children) {
+        deleteDirRecursive(c);
+      }
+    }
+    dir.delete();
   }
 
   private static byte[] buildUnmaskedServerFrame(boolean fin, int opcode, byte[] payload) {

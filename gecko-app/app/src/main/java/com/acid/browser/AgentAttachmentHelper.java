@@ -181,9 +181,7 @@ public final class AgentAttachmentHelper {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        if (useOpenDocument) {
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         return intent;
     }
 
@@ -214,7 +212,8 @@ public final class AgentAttachmentHelper {
         ClipData clip = data.getClipData();
         if (clip != null) {
             for (int i = 0; i < clip.getItemCount(); i++) {
-                Uri u = clip.getItemAt(i).getUri();
+                ClipData.Item item = clip.getItemAt(i);
+                Uri u = item != null ? item.getUri() : null;
                 if (u != null && AcidFileProvider.isSafeFileChooserUri(ctx, u)) {
                     rawUris.add(u);
                 }
@@ -642,7 +641,20 @@ public final class AgentAttachmentHelper {
                     name = cursor.getString(idx);
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (cursor != null) {
+                try { cursor.close(); } catch (Throwable ignored) {}
+                cursor = null;
+            }
+            try {
+                cursor = resolver.query(uri, null, null, null, null);
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (idx >= 0) {
+                        name = cursor.getString(idx);
+                    }
+                }
+            } catch (Throwable ignored) {}
         } finally {
             if (cursor != null) {
                 try { cursor.close(); } catch (Throwable ignored) {}
