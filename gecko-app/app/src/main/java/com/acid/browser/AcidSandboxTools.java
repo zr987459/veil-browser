@@ -136,6 +136,8 @@ public class AcidSandboxTools {
                     "- 'containers': List configured privacy/proxy containers (id, name, proxy, tab count).\n" +
                     "- 'container_create': Create an isolated privacy/proxy container ('name', optional 'proxy_mode': 'direct'|'manual', optional 'proxy_url', 'color').\n" +
                     "- 'container_update': Update an existing container's 'name', 'proxy_mode', and/or 'proxy_url' ('container_id', optional 'name', 'proxy_mode', 'proxy_url') and immediately sync Gecko proxy routes.\n" +
+                    "- 'container_profile': Inspect a container's fingerprint & WebRTC profile (optional 'name'/'container'/'container_id'; defaults to active tab's container).\n" +
+                    "- 'set_container_profile': Update a container's fingerprint/WebRTC profile without altering its proxyUrl (optional 'name'/'container'/'container_id', 'preset', 'timezone', 'locale', 'webrtc', 'device', 'desktop', 'randomize', 'reload').\n" +
                     "- 'cookies': Manage container cookies in Gecko ('op': 'get'|'set'|'clear', optional 'container_id', 'url'|'domain', 'cookies').\n" +
                     "- 'tabs': Manage tabs ('tab_action': 'list'|'new'|'switch'|'close'|'cleanup_blanks', optional 'tab_id', 'url', 'container_id', 'background', 'reuse_existing'). Prefer 'reuse_existing'=true on 'new' to reuse an existing tab in the target container without spawning extra tabs.\n" +
                     "- 'back': Navigate back in target tab history.\n" +
@@ -144,7 +146,8 @@ public class AcidSandboxTools {
                     new String[]{
                         "observe", "read", "screenshot", "navigate", "click", "fill", "select",
                         "scroll", "drag", "press", "batch", "wait", "eval", "upload", "download",
-                        "set_mode", "containers", "container_create", "container_update", "cookies", "tabs", "back", "reload", "request_takeover"
+                        "set_mode", "containers", "container_create", "container_update",
+                        "container_profile", "set_container_profile", "cookies", "tabs", "back", "reload", "request_takeover"
                     }
                 ));
                 browserProps.put("url", prop("string", "Target URL for 'navigate', 'download', 'tabs' (new), or 'cookies'."));
@@ -174,9 +177,18 @@ public class AcidSandboxTools {
                 browserProps.put("som", prop("boolean", "Optional for 'screenshot' (draw [e1..eN] element boxes strictly onto the screenshot image without altering the webpage DOM) or 'set_mode'."));
                 browserProps.put("tab_action", prop("string", "Sub-action for 'tabs': 'list', 'new', 'switch', 'close', 'cleanup_blanks'."));
                 browserProps.put("tab_id", prop("integer", "Optional target tab ID for any browser action (allows driving background tabs without switching foreground), or target tab ID for 'tabs' switch/close."));
-                browserProps.put("container_id", prop("string", "Target container ID for 'container_update', 'tabs' (tab_action='new'), or 'cookies', e.g. 'default'/'c1' or an id from action='containers'."));
+                browserProps.put("container_id", prop("string", "Target container ID for 'container_update', 'container_profile', 'set_container_profile', 'tabs' (tab_action='new'), or 'cookies', e.g. 'default'/'c1' or an id from action='containers'."));
+                browserProps.put("container", prop("string", "Optional container ID or label alias for 'container_profile' and 'set_container_profile'."));
                 browserProps.put("reuse_existing", prop("boolean", "Optional for 'tabs' (tab_action='new'): when true and the target container already has a tab, reuse and navigate that tab instead of opening a new one."));
-                browserProps.put("name", prop("string", "Container display name for 'container_create' or 'container_update'."));
+                browserProps.put("name", prop("string", "Container display name for 'container_create' or 'container_update', or container ID/name selector for 'container_profile'/'set_container_profile'."));
+                browserProps.put("preset", prop("string", "Fingerprint preset ID for 'set_container_profile' (e.g. 'native', 'auto', 'cn-zh', 'us-en', 'us-west', 'uk-en', 'jp-ja', 'ca-en', 'au-en')."));
+                browserProps.put("timezone", prop("string", "IANA timezone ID for 'set_container_profile' (e.g. 'America/New_York', 'Asia/Tokyo', or '' for system)."));
+                browserProps.put("locale", prop("string", "BCP-47 locale tag for 'set_container_profile' (e.g. 'en-US', 'zh-CN', or '' for system)."));
+                browserProps.put("webrtc", propEnum("string", "WebRTC leak protection policy for 'set_container_profile': 'sanitize', 'block', or 'off'.", new String[]{"sanitize", "block", "off"}));
+                browserProps.put("device", prop("string", "Device profile ID or model for 'set_container_profile' (e.g. 'pixel-8', 'sm-s921b', 'win-firefox', 'mac-firefox')."));
+                browserProps.put("desktop", prop("boolean", "Whether container defaults to desktop fingerprint/mode in 'set_container_profile'."));
+                browserProps.put("randomize", prop("boolean", "When true in 'set_container_profile', reroll a fresh fingerprint seed and device profile."));
+                browserProps.put("reload", prop("boolean", "When true in 'set_container_profile', reload open tabs in the target container after syncing."));
                 browserProps.put("proxy_mode", propEnum("string", "Proxy mode for 'container_create'/'container_update': 'direct' or 'manual' (auto-inferred as 'manual' if omitted and 'proxy_url' is provided).", new String[]{"direct", "manual"}));
                 browserProps.put("proxy_url", prop("string", "Upstream proxy URL for 'container_create'/'container_update' when proxy_mode='manual' (e.g. 'http://127.0.0.1:7890' or 'socks5://user:pass@host:port')."));
                 browserProps.put("color", prop("string", "Optional hex badge color for 'container_create' (e.g. '#3B82F6')."));
@@ -658,11 +670,17 @@ public class AcidSandboxTools {
         if ("containers".equals(action) || "container_create".equals(action) || "container_update".equals(action)) {
             return -2;
         }
-        if ("cookies".equals(action) && args != null && args.has("container_id")) {
-            String cid = args.optString("container_id", "").trim();
+        if (("cookies".equals(action) || "container_profile".equals(action) || "set_container_profile".equals(action)) && args != null) {
+            String cid = args.optString("container_id", args.optString("container", args.optString("name", ""))).trim();
             BrowserController.TabSession active = controller.getActiveTab();
-            if (!cid.isEmpty() && active != null && !cid.equals(active.containerId)) {
-                return -2;
+            VeilContainerManager.Container activeC = controller.getActiveContainer();
+            if (!cid.isEmpty() && active != null) {
+                String normCid = normalizeContainerIdArg(controller.getContainerManager(), cid);
+                boolean matchesActiveId = normCid.equals(active.containerId);
+                boolean matchesActiveLabel = activeC != null && cid.equalsIgnoreCase(activeC.label);
+                if (!matchesActiveId && !matchesActiveLabel) {
+                    return -2;
+                }
             }
         }
         BrowserController.TabSession target = controller.getTargetTab();
@@ -888,6 +906,103 @@ public class AcidSandboxTools {
               .append(" | route_synced=").append(routeSynced)
               .append("\nResult: ").append(receipt.toString());
             return new ToolExecResult(sb.toString(), false, null);
+        }
+
+        if ("container_profile".equals(action)) {
+            if (mController == null || mController.getContainerManager() == null) {
+                return new ToolExecResult("Error: Browser controller or container manager unavailable", false, null);
+            }
+            VeilContainerManager cm = mController.getContainerManager();
+            BrowserController.TabSession cur = explicitTab != null ? explicitTab : mController.getTargetTab();
+            String fallbackCid = cur != null ? cur.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+            ResolvedContainerTarget target = resolveContainerForProfileAction(cm, args, fallbackCid);
+            if (target.error != null) {
+                return new ToolExecResult(target.error, false, null);
+            }
+            return new ToolExecResult(buildContainerProfileJson(target.container).toString(2), false, null);
+        }
+
+        if ("set_container_profile".equals(action)) {
+            if (mController == null || mController.getContainerManager() == null) {
+                return new ToolExecResult("Error: Browser controller or container manager unavailable", false, null);
+            }
+            VeilContainerManager cm = mController.getContainerManager();
+            BrowserController.TabSession cur = explicitTab != null ? explicitTab : mController.getTargetTab();
+            String fallbackCid = cur != null ? cur.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID;
+            ResolvedContainerTarget target = resolveContainerForProfileAction(cm, args, fallbackCid);
+            if (target.error != null) {
+                return new ToolExecResult(target.error, false, null);
+            }
+            final VeilContainerManager.Container existing = target.container;
+            final String preservedProxyUrl = existing.proxyUrl;
+            ProfileOverrideResult overrideRes = applyProfileOverrides(
+                existing.profile,
+                args,
+                existing.id,
+                preservedProxyUrl
+            );
+            if (overrideRes.error != null) {
+                return new ToolExecResult(overrideRes.error, false, null);
+            }
+            final VeilContainerEnv.Profile nextProfile = overrideRes.profile;
+            final CountDownLatch updateLatch = new CountDownLatch(1);
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        mController.updateContainerAndSync(
+                            existing.id,
+                            existing.label,
+                            nextProfile,
+                            preservedProxyUrl,
+                            existing.keep,
+                            false
+                        );
+                    } finally {
+                        updateLatch.countDown();
+                    }
+                }
+            });
+            updateLatch.await(3000, TimeUnit.MILLISECONDS);
+            cm.saveSync();
+            final CountDownLatch syncLatch = new CountDownLatch(1);
+            runOnMain(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        mController.syncGeckoProxyRoutesAsync(new Runnable() {
+                            @Override
+                            public void run() {
+                                syncLatch.countDown();
+                            }
+                        });
+                    } catch (Throwable t) {
+                        syncLatch.countDown();
+                    }
+                }
+            });
+            syncLatch.await(5000, TimeUnit.MILLISECONDS);
+            if (args.optBoolean("reload", false)) {
+                final CountDownLatch reloadLatch = new CountDownLatch(1);
+                runOnMain(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            for (BrowserController.TabSession t : mController.getTabs()) {
+                                if (t != null && existing.id.equals(t.containerId) && !t.pendingLazyLoad) {
+                                    mController.reloadTab(t);
+                                }
+                            }
+                        } finally {
+                            reloadLatch.countDown();
+                        }
+                    }
+                });
+                reloadLatch.await(2000, TimeUnit.MILLISECONDS);
+            }
+            VeilContainerManager.Container updated = cm.getContainer(existing.id);
+            if (updated == null) updated = existing;
+            return new ToolExecResult(buildContainerProfileJson(updated).toString(2), false, null);
         }
 
         if ("cookies".equals(action)) {
@@ -2712,5 +2827,224 @@ public class AcidSandboxTools {
             );
         }
         return new ResolvedContainerProxyArgs("manual", candidateUrl, null);
+    }
+
+    public static final class ResolvedContainerTarget {
+        public final VeilContainerManager.Container container;
+        public final String error;
+
+        ResolvedContainerTarget(VeilContainerManager.Container container, String error) {
+            this.container = container;
+            this.error = error;
+        }
+    }
+
+    public static ResolvedContainerTarget resolveContainerForProfileAction(
+        VeilContainerManager cm,
+        JSONObject args,
+        String fallbackContainerId
+    ) {
+        if (cm == null) {
+            return new ResolvedContainerTarget(null, "Error: Container manager unavailable");
+        }
+        String rawSelector = "";
+        if (args != null) {
+            if (args.has("container_id") && !args.optString("container_id", "").trim().isEmpty()) {
+                rawSelector = args.optString("container_id", "").trim();
+            } else if (args.has("container") && !args.optString("container", "").trim().isEmpty()) {
+                rawSelector = args.optString("container", "").trim();
+            } else if (args.has("name") && !args.optString("name", "").trim().isEmpty()) {
+                rawSelector = args.optString("name", "").trim();
+            }
+        }
+        if (!rawSelector.isEmpty()) {
+            String normId = normalizeContainerIdArg(cm, rawSelector);
+            if (cm.hasContainer(normId)) {
+                return new ResolvedContainerTarget(cm.getContainer(normId), null);
+            }
+            for (VeilContainerManager.Container c : cm.listContainers()) {
+                if (c != null && c.label != null && c.label.equalsIgnoreCase(rawSelector)) {
+                    return new ResolvedContainerTarget(c, null);
+                }
+            }
+            return new ResolvedContainerTarget(
+                null,
+                "Error: CONTAINER_NOT_FOUND: container '" + rawSelector + "' does not exist."
+            );
+        }
+        String cid = (fallbackContainerId != null && !fallbackContainerId.trim().isEmpty())
+            ? normalizeContainerIdArg(cm, fallbackContainerId)
+            : VeilContainerManager.DEFAULT_CONTAINER_ID;
+        VeilContainerManager.Container resolved = cm.resolveContainer(cid);
+        if (resolved == null) {
+            return new ResolvedContainerTarget(null, "Error: CONTAINER_NOT_FOUND: default container unavailable.");
+        }
+        return new ResolvedContainerTarget(resolved, null);
+    }
+
+    public static final class ProfileOverrideResult {
+        public final VeilContainerEnv.Profile profile;
+        public final String error;
+
+        ProfileOverrideResult(VeilContainerEnv.Profile profile, String error) {
+            this.profile = profile;
+            this.error = error;
+        }
+    }
+
+    public static ProfileOverrideResult applyProfileOverrides(
+        VeilContainerEnv.Profile base,
+        JSONObject args,
+        String containerId,
+        String preservedProxyUrl
+    ) {
+        String cid = (containerId != null && !containerId.trim().isEmpty())
+            ? containerId.trim()
+            : (base != null ? base.containerId : VeilContainerManager.DEFAULT_CONTAINER_ID);
+        String proxy = preservedProxyUrl != null
+            ? preservedProxyUrl
+            : (base != null ? base.proxyUrl : "");
+        VeilContainerEnv.Profile next = VeilContainerEnv.withContainerAndProxy(
+            base != null ? base : VeilContainerEnv.createAuto(),
+            cid,
+            proxy
+        );
+        if (args == null) {
+            return new ProfileOverrideResult(next, null);
+        }
+
+        if (args.has("preset") && !args.isNull("preset")) {
+            String rawPreset = args.optString("preset", "").trim().toLowerCase(Locale.ROOT);
+            boolean knownPreset = VeilContainerEnv.PRESET_NATIVE.equals(rawPreset)
+                || VeilContainerEnv.PRESET_AUTO.equals(rawPreset);
+            if (!knownPreset) {
+                for (VeilContainerEnv.PresetDef def : VeilContainerEnv.allPresets()) {
+                    if (def != null && rawPreset.equals(def.id)) {
+                        knownPreset = true;
+                        break;
+                    }
+                }
+            }
+            if (knownPreset) {
+                next = VeilContainerEnv.switchPreset(next, rawPreset);
+            } else if (VeilContainerEnv.PRESET_CUSTOM.equals(rawPreset)) {
+                long s = next.seed != 0L ? next.seed : VeilContainerEnv.nextSeed();
+                String dev = (next.device != null && !next.device.isEmpty())
+                    ? next.device
+                    : VeilContainerEnv.deviceForSeed(s).id;
+                String rtc = next.isIsolated()
+                    ? VeilContainerEnv.normalizeWebrtcMode(next.webrtcMode, false)
+                    : VeilContainerEnv.WEBRTC_SANITIZE;
+                next = new VeilContainerEnv.Profile(
+                    cid,
+                    VeilContainerEnv.PRESET_CUSTOM,
+                    next.timezone,
+                    next.locale,
+                    next.languages,
+                    next.acceptLanguage,
+                    dev,
+                    s,
+                    rtc,
+                    next.desktop,
+                    proxy
+                );
+            } else {
+                return new ProfileOverrideResult(
+                    null,
+                    "Error: INVALID_PRESET: Unknown preset '" + rawPreset + "'."
+                );
+            }
+        }
+
+        if (args.optBoolean("randomize", false)) {
+            next = VeilContainerEnv.randomize(next);
+        }
+
+        if (args.has("timezone") && !args.isNull("timezone")) {
+            String rawTz = args.optString("timezone", "").trim();
+            String normTz = VeilContainerEnv.normalizeTimezone(rawTz);
+            if (normTz == null) {
+                return new ProfileOverrideResult(
+                    null,
+                    "Error: INVALID_TIMEZONE: Invalid IANA timezone '" + rawTz + "'."
+                );
+            }
+            next = next.withTimezone(normTz);
+        }
+
+        if (args.has("locale") && !args.isNull("locale")) {
+            String rawLoc = args.optString("locale", "").trim().replace('_', '-');
+            next = next.withLocale(rawLoc, null, null);
+        }
+
+        if ((args.has("webrtc") && !args.isNull("webrtc"))
+            || (args.has("webrtc_mode") && !args.isNull("webrtc_mode"))) {
+            String rawRtc = (args.has("webrtc") && !args.isNull("webrtc")
+                ? args.optString("webrtc", "")
+                : args.optString("webrtc_mode", "")).trim().toLowerCase(Locale.ROOT);
+            if (!VeilContainerEnv.WEBRTC_SANITIZE.equals(rawRtc)
+                && !VeilContainerEnv.WEBRTC_BLOCK.equals(rawRtc)
+                && !VeilContainerEnv.WEBRTC_OFF.equals(rawRtc)) {
+                return new ProfileOverrideResult(
+                    null,
+                    "Error: INVALID_WEBRTC_MODE: webrtc must be 'sanitize', 'block', or 'off'."
+                );
+            }
+            next = next.withWebrtcMode(rawRtc);
+        }
+
+        if (args.has("device") && !args.isNull("device")) {
+            String rawDev = args.optString("device", "").trim();
+            if (rawDev.isEmpty()) {
+                long s = next.seed != 0L ? next.seed : VeilContainerEnv.nextSeed();
+                next = next.withDevice(VeilContainerEnv.deviceForSeed(s).id);
+            } else {
+                VeilContainerEnv.DeviceSpec spec = VeilContainerEnv.findDevice(rawDev);
+                if (spec == null) {
+                    return new ProfileOverrideResult(
+                        null,
+                        "Error: INVALID_DEVICE: Unknown device '" + rawDev + "'."
+                    );
+                }
+                next = next.withDevice(spec.id);
+            }
+        }
+
+        if (args.has("desktop") && !args.isNull("desktop")) {
+            next = next.withDesktop(args.optBoolean("desktop", false));
+        }
+
+        next = VeilContainerEnv.withContainerAndProxy(next, cid, proxy);
+        return new ProfileOverrideResult(next, null);
+    }
+
+    public static JSONObject buildContainerProfileJson(VeilContainerManager.Container c) throws Exception {
+        VeilContainerEnv.Profile p = c.profile != null ? c.profile : VeilContainerEnv.NATIVE;
+        JSONObject profObj = new JSONObject();
+        profObj.put("preset", p.preset);
+        profObj.put("isolated", p.isIsolated());
+        profObj.put("timezone", p.timezone != null ? p.timezone : "");
+        profObj.put("locale", p.locale != null ? p.locale : "");
+        JSONArray langsArr = new JSONArray();
+        if (p.languages != null) {
+            for (String l : p.languages) {
+                langsArr.put(l);
+            }
+        }
+        profObj.put("languages", langsArr);
+        profObj.put("acceptLanguage", p.acceptLanguage != null ? p.acceptLanguage : "");
+        profObj.put("device", p.device != null ? p.device : "");
+        profObj.put("seed", p.seed);
+        profObj.put("webrtc", p.webrtcMode != null ? p.webrtcMode : VeilContainerEnv.WEBRTC_OFF);
+        profObj.put("desktop", p.desktop);
+
+        JSONObject out = new JSONObject();
+        out.put("success", true);
+        out.put("id", c.id);
+        out.put("label", c.label);
+        out.put("proxy", c.hasProxy() ? c.maskedProxyDisplay() : "direct");
+        out.put("keep", c.keep);
+        out.put("profile", profObj);
+        return out;
     }
 }

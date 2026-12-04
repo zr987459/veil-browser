@@ -2966,8 +2966,8 @@ public class VeilGeckoUnitTest {
     assertTrue(envAuto.getLong("canvasSeed") != 0L);
     assertTrue(envAuto.getLong("audioSeed") != 0L);
 
-    assertEquals(20024, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.23", BuildInfo.VERSION_NAME);
+    assertEquals(20025, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.24", BuildInfo.VERSION_NAME);
 
     File manifestFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/manifest.json");
     String manifestSrc = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
@@ -2983,6 +2983,109 @@ public class VeilGeckoUnitTest {
     File cfgFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/cfg.json");
     assertTrue(cfgFile.isFile());
     assertEquals("{}", new String(Files.readAllBytes(cfgFile.toPath()), StandardCharsets.UTF_8).trim());
+  }
+
+  @Test
+  public void beta24XrayWrapperFixesAndContainerProfileActionsContract() throws Exception {
+    assertEquals(20025, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.24", BuildInfo.VERSION_NAME);
+
+    // 1. fp_stealth.js XrayWrapper & compartment isolation source contracts
+    File stealthFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/fp_stealth.js");
+    String stealthSrc = new String(Files.readAllBytes(stealthFile.toPath()), StandardCharsets.UTF_8);
+    assertFalse("Must not compare Xray getter identity against page getter identity",
+        stealthSrc.contains("xDesc.get !== pDesc.get"));
+    assertFalse("Must not compare Xray vs page descriptors via sandbox Object.getOwnPropertyDescriptor",
+        stealthSrc.contains("xDesc && pDesc && xDesc.get && pDesc.get"));
+    assertTrue("Must track cross-sandbox state on Xray expando __veilFpStealthDone",
+        stealthSrc.contains("xray.__veilFpStealthDone === true")
+            && stealthSrc.contains("xray.__veilFpStealthDone = true"));
+    assertTrue("defineProp must use page-realm W.Object.defineProperty",
+        stealthSrc.contains("var Obj = (W && W.Object) || Object;"));
+    assertTrue("defineProp must bridge page-domain Proxy values via new Obj()",
+        stealthSrc.contains("desc && desc.isPageValue") && stealthSrc.contains("var pageDesc = new Obj();"));
+
+    // 2. AcidSandboxTools container_profile & set_container_profile source contracts
+    File toolsFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AcidSandboxTools.java");
+    String toolsSrc = new String(Files.readAllBytes(toolsFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(toolsSrc.contains("\"container_profile\".equals(action)"));
+    assertTrue(toolsSrc.contains("\"set_container_profile\".equals(action)"));
+    assertTrue(toolsSrc.contains("\"container_profile\", \"set_container_profile\""));
+    assertTrue(toolsSrc.contains("mController.updateContainerAndSync("));
+    assertTrue(toolsSrc.contains("mController.syncGeckoProxyRoutesAsync("));
+    assertTrue(toolsSrc.contains("mController.reloadTab("));
+
+    // 3. Pure Java behavioral verification for resolveContainerForProfileAction / applyProfileOverrides / buildContainerProfileJson
+    File tmpDir = Files.createTempDirectory("veil_beta24_profile_test").toFile();
+    try {
+      VeilContainerManager cm = new VeilContainerManager(tmpDir);
+      VeilContainerManager.Container c = cm.createContainer(
+          "SurveyUS",
+          "http://127.0.0.1:7890",
+          "#3B82F6",
+          true,
+          VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_AUTO, 12345L)
+      );
+      assertNotNull(c);
+
+      AcidSandboxTools.ResolvedContainerTarget byLabel =
+          AcidSandboxTools.resolveContainerForProfileAction(cm, new JSONObject().put("name", "SurveyUS"), "default");
+      assertNull(byLabel.error);
+      assertEquals(c.id, byLabel.container.id);
+
+      AcidSandboxTools.ResolvedContainerTarget byFallback =
+          AcidSandboxTools.resolveContainerForProfileAction(cm, new JSONObject(), c.id);
+      assertNull(byFallback.error);
+      assertEquals(c.id, byFallback.container.id);
+
+      JSONObject patchArgs = new JSONObject()
+          .put("preset", "us-en")
+          .put("timezone", "America/Chicago")
+          .put("locale", "en-US")
+          .put("webrtc", "block")
+          .put("device", "sm-s921b")
+          .put("desktop", true)
+          .put("randomize", true);
+      AcidSandboxTools.ProfileOverrideResult overridden = AcidSandboxTools.applyProfileOverrides(
+          c.profile, patchArgs, c.id, c.proxyUrl);
+      assertNull(overridden.error);
+      assertNotNull(overridden.profile);
+      assertEquals("http://127.0.0.1:7890", overridden.profile.proxyUrl);
+      assertEquals("us-en", overridden.profile.preset);
+      assertEquals("America/Chicago", overridden.profile.timezone);
+      assertEquals("en-US", overridden.profile.locale);
+      assertEquals("block", overridden.profile.webrtcMode);
+      assertEquals("sm-s921b", overridden.profile.device);
+      assertTrue(overridden.profile.desktop);
+      assertTrue(overridden.profile.seed != 0L);
+
+      cm.updateContainer(c.id, c.label, overridden.profile, c.proxyUrl, c.keep);
+      JSONObject profJson = AcidSandboxTools.buildContainerProfileJson(cm.getContainer(c.id));
+      assertTrue(profJson.getBoolean("success"));
+      assertEquals(c.id, profJson.getString("id"));
+      assertEquals("SurveyUS", profJson.getString("label"));
+      assertTrue(profJson.getBoolean("keep"));
+      JSONObject prof = profJson.getJSONObject("profile");
+      assertEquals("us-en", prof.getString("preset"));
+      assertTrue(prof.getBoolean("isolated"));
+      assertEquals("America/Chicago", prof.getString("timezone"));
+      assertEquals("en-US", prof.getString("locale"));
+      assertEquals("block", prof.getString("webrtc"));
+      assertEquals("sm-s921b", prof.getString("device"));
+      assertTrue(prof.getBoolean("desktop"));
+
+      // Validation errors
+      assertNotNull(AcidSandboxTools.applyProfileOverrides(
+          c.profile, new JSONObject().put("timezone", "Mars/Olympus"), c.id, c.proxyUrl).error);
+      assertNotNull(AcidSandboxTools.applyProfileOverrides(
+          c.profile, new JSONObject().put("webrtc", "invalid"), c.id, c.proxyUrl).error);
+      assertNotNull(AcidSandboxTools.applyProfileOverrides(
+          c.profile, new JSONObject().put("device", "no-such-device"), c.id, c.proxyUrl).error);
+      assertNotNull(AcidSandboxTools.applyProfileOverrides(
+          c.profile, new JSONObject().put("preset", "no-such-preset"), c.id, c.proxyUrl).error);
+    } finally {
+      deleteDirRecursive(tmpDir);
+    }
   }
 
   private static void deleteDirRecursive(File dir) {

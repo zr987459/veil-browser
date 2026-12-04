@@ -748,6 +748,285 @@ async function testWebRtcModesAndIframeSync() {
   assert.strictEqual(childWin.navigator.webdriver, false);
 }
 
+const sharedXrayUnwrapMap = new WeakMap();
+const sharedPageProxySet = new WeakSet();
+
+function createStrictXraySetup(env, nativeUa) {
+  const W = createMockWindow({ nativeUa: nativeUa || 'Mozilla/5.0 (Android 10; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0' });
+  const xrayUnwrapMap = sharedXrayUnwrapMap;
+  const pageProxySet = sharedPageProxySet;
+
+  // Enforce strict page-realm object checks on W.Object.defineProperty and W.Proxy
+  const origWProxy = W.Proxy;
+  const origWDefineProperty = W.Object.defineProperty;
+  const origWObject = W.Object;
+  function unwrapXray(val) {
+    return val && typeof val === 'object' && xrayUnwrapMap.has(val) ? xrayUnwrapMap.get(val) : val;
+  }
+  W.Object.defineProperty = function (target, prop, desc) {
+    const u = unwrapXray(desc);
+    if (!u || !(u instanceof origWObject)) {
+      throw new Error('Permission denied to access property "enumerable"');
+    }
+    return origWDefineProperty.call(origWObject, target, prop, u);
+  };
+  W.Proxy = new origWProxy(origWProxy, {
+    construct(target, args) {
+      const handler = unwrapXray(args[1]);
+      if (!handler || !(handler instanceof origWObject)) {
+        throw new Error('Permission denied to access property "apply"');
+      }
+      const p = new target(args[0], handler);
+      pageProxySet.add(p);
+      return p;
+    }
+  });
+
+  // Create XrayWrapper around W whose Navigator.prototype getters return DIFFERENT function identities
+  const xrayExpandos = Object.create(null);
+  const xrayNavProto = new Proxy(W.Navigator.prototype, {
+    getOwnPropertyDescriptor(target, prop) {
+      const d = Object.getOwnPropertyDescriptor(target, prop);
+      if (!d) return undefined;
+      if ('get' in d || 'set' in d) {
+        return {
+          configurable: d.configurable,
+          enumerable: d.enumerable,
+          get: d.get ? function xrayCompartmentGetter() { return d.get.call(this); } : undefined,
+          set: d.set ? function xrayCompartmentSetter(v) { return d.set.call(this, v); } : undefined,
+        };
+      }
+      return d;
+    }
+  });
+
+  const xrayWin = new Proxy(W, {
+    get(target, prop) {
+      if (prop === 'wrappedJSObject') return W;
+      if (prop === 'Navigator') return { prototype: xrayNavProto };
+      if (prop in xrayExpandos) return xrayExpandos[prop];
+      return target[prop];
+    },
+    set(target, prop, value) {
+      if (typeof prop === 'string' && prop.startsWith('__veil')) {
+        xrayExpandos[prop] = value;
+        return true;
+      }
+      target[prop] = value;
+      return true;
+    },
+    has(target, prop) {
+      if (prop === 'wrappedJSObject' || prop in xrayExpandos) return true;
+      return prop in target;
+    }
+  });
+
+  function runSandbox(envObj) {
+    const sb = {
+      console,
+      window: xrayWin,
+      self: xrayWin,
+      location: { href: 'https://example.test/fp' },
+      XMLHttpRequest: function XMLHttpRequest() {
+        this.status = 0;
+        this.responseText = '';
+        this.open = function () {};
+        this.send = function () {
+          this.status = 200;
+          this.responseText = JSON.stringify(envObj);
+        };
+      },
+      exportFunction: function exportFunction(fn, targetWin) {
+        if (typeof fn !== 'function') throw new TypeError('exportFunction requires a function');
+        if (pageProxySet.has(fn)) throw new TypeError('Cannot export a page Proxy');
+        const tw = (targetWin && targetWin.wrappedJSObject) || targetWin || W;
+        const exported = vm.runInContext('(function(hostFn) { return function() { return hostFn.apply(this, arguments); }; })', tw)(fn);
+        return exported;
+      },
+      cloneInto: function cloneInto(obj, targetWin, opts) {
+        if (obj === null || typeof obj !== 'object') return obj;
+        if (pageProxySet.has(obj)) throw new Error('DataCloneError: The object could not be cloned.');
+        const tw = (targetWin && targetWin.wrappedJSObject) || targetWin || W;
+        const cloneFn = !!(opts && opts.cloneFunctions);
+        const pageObj = Array.isArray(obj) ? new tw.Array() : new tw.Object();
+        for (const k of Object.keys(obj)) {
+          const v = obj[k];
+          if (typeof v === 'function') {
+            if (v instanceof tw.Function) {
+              pageObj[k] = v;
+            } else if (cloneFn) {
+              pageObj[k] = sb.exportFunction(v, tw);
+            }
+          } else if (v && typeof v === 'object') {
+            pageObj[k] = unwrapXray(cloneInto(v, tw, opts));
+          } else {
+            pageObj[k] = v;
+          }
+        }
+        // Real Firefox Xray wrapper hides cloned function properties when accessed from sandbox!
+        const xrayClone = new Proxy(pageObj, {
+          get(t, p) {
+            const val = t[p];
+            if (typeof val === 'function') return undefined;
+            return val;
+          },
+          getOwnPropertyDescriptor(t, p) {
+            const d = Object.getOwnPropertyDescriptor(t, p);
+            if (!d) return undefined;
+            if (typeof d.value === 'function') return undefined;
+            return d;
+          }
+        });
+        xrayUnwrapMap.set(xrayClone, pageObj);
+        return xrayClone;
+      }
+    };
+    vm.createContext(sb);
+    // Simulate real GeckoView 161 bug: sandbox Object.defineProperty ignores getters/values on cloneInto objects!
+    vm.runInContext(`
+      (function() {
+        var origDefProp = Object.defineProperty;
+        Object.defineProperty = function(target, prop, desc) {
+          if (desc && typeof desc === 'object' && target === globalThis) {
+            return origDefProp.call(Object, target, prop, desc);
+          }
+          // If desc is an Xray-cloned object (so sandbox sees desc.get === undefined), drop get/set/value!
+          if (desc && typeof desc === 'object' && !desc.hasOwnProperty('get') && !desc.hasOwnProperty('set') && !desc.hasOwnProperty('value')) {
+            return origDefProp.call(Object, target, prop, { enumerable: !!desc.enumerable, configurable: !!desc.configurable });
+          }
+          return origDefProp.call(Object, target, prop, desc);
+        };
+      })();
+    `, sb);
+    vm.runInContext(stealthCode, sb, { filename: 'fp_stealth.js' });
+    return sb;
+  }
+
+  return { W, xrayWin, xrayExpandos, runSandbox };
+}
+
+function testStrictGeckoView161XraySimulation() {
+  const env = {
+    isolated: true,
+    desktop: false,
+    gpc: true,
+    seed: 133742,
+    ua: 'Mozilla/5.0 (Android 14; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0',
+    platform: 'Linux aarch64',
+    oscpu: 'Linux aarch64',
+    appVersion: '5.0 (Android 14)',
+    hardwareConcurrency: 8,
+    maxTouchPoints: 5,
+    screenWidth: 412,
+    screenHeight: 915,
+    availWidth: 412,
+    availHeight: 915,
+    dpr: 2.625,
+    colorDepth: 24,
+    webglVendor: 'ARM',
+    webglRenderer: 'Mali-G715',
+    timezone: 'America/New_York',
+    language: 'en-US',
+    languages: ['en-US', 'en'],
+    webrtcMode: 'sanitize',
+    desktopSpec: {
+      ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.0) Gecko/161.0 Firefox/161.0',
+      platform: 'MacIntel',
+      oscpu: 'Intel Mac OS X 10.15',
+      appVersion: '5.0 (Macintosh)',
+      hardwareConcurrency: 8,
+      maxTouchPoints: 0,
+      screenW: 1440,
+      screenH: 900,
+      availW: 1440,
+      availH: 875,
+      dpr: 2,
+      colorDepth: 24,
+      glVendor: 'Apple',
+      glRenderer: 'Apple M2'
+    }
+  };
+
+  const setup = createStrictXraySetup(env);
+  const { W, xrayWin, xrayExpandos, runSandbox } = setup;
+
+  // Verify precondition: Xray Nav getter !== Page Nav getter (the GeckoView 161 trap)
+  const xGet = Object.getOwnPropertyDescriptor(xrayWin.Navigator.prototype, 'hardwareConcurrency').get;
+  const pGet = Object.getOwnPropertyDescriptor(W.Navigator.prototype, 'hardwareConcurrency').get;
+  assert.notStrictEqual(xGet, pGet);
+
+  // 1. Run fp_stealth.js inside strict Xray sandbox
+  runSandbox(env);
+
+  // Verify expando lives on xrayWin ONLY and ZERO leaks on W
+  assert.strictEqual(xrayExpandos.__veilFpStealthDone, true);
+  assert.strictEqual(W.__veilFpStealthDone, undefined);
+  assert.strictEqual(Object.getOwnPropertyNames(W).includes('__veilFpStealthDone'), false);
+
+  // Verify Navigator, Screen, WebGL, Date, Intl, WebRTC all hooked in page world
+  assert.strictEqual(W.navigator.hardwareConcurrency, 8);
+  assert.strictEqual(W.navigator.platform, 'Linux aarch64');
+  assert.strictEqual(W.navigator.webdriver, false);
+  assert.strictEqual(W.navigator.globalPrivacyControl, true);
+  assert.strictEqual(W.screen.width, 412);
+  assert.strictEqual(W.devicePixelRatio, 2.625);
+  assert.strictEqual(new W.WebGLRenderingContext().getParameter(0x9245), 'ARM');
+  assert.strictEqual(typeof W.Date.now(), 'number');
+  assert.strictEqual(W.Date.UTC(2025, 0, 1), Date.UTC(2025, 0, 1));
+  assert.strictEqual(new W.Date('2025-01-15T12:00:00Z').getTimezoneOffset(), 300);
+  assert.strictEqual(new W.Intl.DateTimeFormat().resolvedOptions().timeZone, 'America/New_York');
+  const pc = new W.RTCPeerConnection({ iceTransportPolicy: 'all' });
+  assert.strictEqual(pc.getConfiguration().iceTransportPolicy, 'relay');
+
+  // Verify Function.prototype.toString works cleanly on patched getters
+  const hwGetter = Object.getOwnPropertyDescriptor(W.Navigator.prototype, 'hardwareConcurrency').get;
+  assert.ok(W.Function.prototype.toString.call(hwGetter).includes('[native code]'));
+
+  // Capture canvas & audio outputs before second injection
+  const canvasBefore = new W.HTMLCanvasElement().toDataURL();
+  const audioBefore = Array.from(new W.AudioBuffer(48).getChannelData(0));
+
+  // 2. Second injection from a brand-new sandbox must skip idempotently (no double-noise)
+  runSandbox(env);
+  const canvasAfter = new W.HTMLCanvasElement().toDataURL();
+  const audioAfter = Array.from(new W.AudioBuffer(48).getChannelData(0));
+  assert.strictEqual(canvasAfter, canvasBefore, 'Canvas must not be double-noised across sandboxes');
+  assert.deepStrictEqual(audioAfter, audioBefore, 'Audio must not be double-noised across sandboxes');
+
+  // 3. Single-tab set-mode desktop linkage (env.desktop=false, native UA is desktop macOS / Windows)
+  const macSetup = createStrictXraySetup(env, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.0) Gecko/161.0 Firefox/161.0');
+  macSetup.runSandbox(env);
+  assert.strictEqual(macSetup.W.navigator.platform, 'MacIntel');
+  assert.strictEqual(macSetup.W.navigator.oscpu, 'Intel Mac OS X 10.15');
+  assert.strictEqual(macSetup.W.navigator.appVersion.includes('Android'), false);
+  assert.strictEqual(macSetup.W.navigator.maxTouchPoints, 0);
+  assert.strictEqual(macSetup.W.screen.width, 1440);
+  assert.strictEqual(macSetup.W.devicePixelRatio, 2);
+  assert.strictEqual(new macSetup.W.WebGLRenderingContext().getParameter(0x9245), 'Apple');
+
+  const winSetup = createStrictXraySetup(env, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/161.0 Firefox/161.0');
+  winSetup.runSandbox(env);
+  assert.strictEqual(winSetup.W.navigator.platform, 'Win32');
+  assert.strictEqual(winSetup.W.navigator.oscpu, 'Windows NT 10.0; Win64; x64');
+  assert.strictEqual(winSetup.W.navigator.appVersion.includes('Android'), false);
+  assert.strictEqual(winSetup.W.navigator.maxTouchPoints, 0);
+  assert.strictEqual(winSetup.W.screen.width, 1920);
+  assert.strictEqual(winSetup.W.devicePixelRatio, 1);
+
+  // 4. about:blank / about:srcdoc child iframe Xray Canvas hash consistency
+  const childSetup = createStrictXraySetup(env);
+  const iframe = new W.HTMLIFrameElement();
+  iframe._cw = childSetup.xrayWin;
+  W.Node.prototype.appendChild.call({}, iframe);
+  assert.strictEqual(childSetup.xrayExpandos.__veilFpStealthDone, true);
+  assert.strictEqual(childSetup.W.__veilFpStealthDone, undefined);
+  // Child's own content script injection skips idempotently
+  childSetup.runSandbox(env);
+  const parentCanvas = new W.HTMLCanvasElement().toDataURL();
+  const childCanvas = new childSetup.W.HTMLCanvasElement().toDataURL();
+  assert.strictEqual(childCanvas, parentCanvas, 'about:blank/srcdoc iframe Canvas hash must match parent');
+}
+
 async function run() {
   // Syntax check of raw file via vm.Script
   new vm.Script(stealthCode, { filename: 'fp_stealth.js' });
@@ -758,6 +1037,7 @@ async function run() {
   await testCanvasAndAudioDeterminism();
   testTimezoneDstProxyAndInstanceof();
   await testWebRtcModesAndIframeSync();
+  testStrictGeckoView161XraySimulation();
   console.log('ALL fp_stealth.js TESTS PASS');
 }
 

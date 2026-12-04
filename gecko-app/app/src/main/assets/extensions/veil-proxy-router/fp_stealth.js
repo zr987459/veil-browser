@@ -206,11 +206,21 @@
     function defineProp(W, target, prop, desc, origToString, nativeBody, spoofName) {
       if (!target) return false;
       try {
-        var Obj = W.Object || Object;
+        var Obj = (W && W.Object) || Object;
         var prevDesc = null;
         try {
           prevDesc = Obj.getOwnPropertyDescriptor(target, prop);
         } catch (e) {}
+
+        if (desc && desc.isPageValue) {
+          var pageDesc = new Obj();
+          pageDesc.value = desc.value;
+          if ("writable" in desc) pageDesc.writable = !!desc.writable;
+          if ("enumerable" in desc) pageDesc.enumerable = !!desc.enumerable;
+          if ("configurable" in desc) pageDesc.configurable = !!desc.configurable;
+          Obj.defineProperty(target, prop, pageDesc);
+          return true;
+        }
 
         var d = {};
         if ("value" in desc) {
@@ -268,20 +278,14 @@
       }
     }
 
-    function isAlreadyPatchedAcrossSandboxes(win, W, env) {
+    function isAlreadyPatchedAcrossSandboxes(win, W) {
       if (patchedWindows.has(W)) return true;
       var xray = getXrayWin(win);
-      if (!xray) return false;
-      try {
-        var Obj = Object;
-        if (env && env.isolated && xray.Navigator && W.Navigator) {
-          var xDesc = Obj.getOwnPropertyDescriptor(xray.Navigator.prototype, "hardwareConcurrency");
-          var pDesc = Obj.getOwnPropertyDescriptor(W.Navigator.prototype, "hardwareConcurrency");
-          if (xDesc && pDesc && xDesc.get && pDesc.get && xDesc.get !== pDesc.get) {
-            return true;
-          }
-        }
-      } catch (e) {}
+      if (xray) {
+        try {
+          if (xray.__veilFpStealthDone === true) return true;
+        } catch (e) {}
+      }
       return false;
     }
 
@@ -671,7 +675,7 @@
 
       var origMatchMedia = W.matchMedia;
       if (typeof origMatchMedia === "function") {
-        var ProxyCtor = W.Proxy || Proxy;
+        var ProxyCtor = (W && W.Proxy) || Proxy;
         var wrappedMatchMedia = function matchMedia(query) {
           var mql = origMatchMedia.call(W, query);
           var override = evaluateMediaQueryList(query, eff);
@@ -680,11 +684,13 @@
           }
           try {
             return new ProxyCtor(mql, makePageObj({
-              get: function (target, prop) {
+              get: exportFn(function (target, prop) {
                 if (prop === "matches") return override;
                 var val = target[prop];
-                return typeof val === "function" ? exportFn(val.bind(target), W) : val;
-              }
+                return typeof val === "function"
+                  ? exportFn(function () { return val.apply(target, arguments); }, W)
+                  : val;
+              }, W)
             }, W, true));
           } catch (e) {
             return mql;
@@ -1040,7 +1046,7 @@
             timeZone: targetTz,
             timeZoneName: "long"
           });
-          localeStrFmt = new OrigDTF(eff.language, {
+          localeStrFmt = new OrigDTF(eff.language || undefined, {
             timeZone: targetTz,
             year: "numeric",
             month: "numeric",
@@ -1049,13 +1055,13 @@
             minute: "2-digit",
             second: "2-digit"
           });
-          localeDateFmt = new OrigDTF(eff.language, {
+          localeDateFmt = new OrigDTF(eff.language || undefined, {
             timeZone: targetTz,
             year: "numeric",
             month: "numeric",
             day: "numeric"
           });
-          localeTimeFmt = new OrigDTF(eff.language, {
+          localeTimeFmt = new OrigDTF(eff.language || undefined, {
             timeZone: targetTz,
             hour: "numeric",
             minute: "2-digit",
@@ -1153,27 +1159,32 @@
       // 1. Wrap Intl.DateTimeFormat
       if (typeof OrigDTF === "function") {
         var dtfHandler = makePageObj({
-          apply: function (target, thisArg, args) {
-            var loc = args.length > 0 && args[0] !== undefined ? args[0] : eff.language;
-            var opts = args.length > 1 && args[1] && typeof args[1] === "object"
-              ? Object.assign({}, args[1])
-              : {};
+          apply: exportFn(function (target, thisArg, args) {
+            var ObjCtor = (W && W.Object) || Object;
+            var loc = args.length > 0 && args[0] !== undefined ? args[0] : (eff.language || undefined);
+            var opts = new ObjCtor();
+            if (args.length > 1 && args[1] && typeof args[1] === "object") {
+              try { ObjCtor.assign(opts, args[1]); } catch (e) {}
+            }
             if (!opts.timeZone) opts.timeZone = targetTz;
-            return new target(loc, makePageObj(opts, W, false));
-          },
-          construct: function (target, args, newTarget) {
-            var loc = args.length > 0 && args[0] !== undefined ? args[0] : eff.language;
-            var opts = args.length > 1 && args[1] && typeof args[1] === "object"
-              ? Object.assign({}, args[1])
-              : {};
+            return new target(loc, opts);
+          }, W),
+          construct: exportFn(function (target, args, newTarget) {
+            var ObjCtor = (W && W.Object) || Object;
+            var loc = args.length > 0 && args[0] !== undefined ? args[0] : (eff.language || undefined);
+            var opts = new ObjCtor();
+            if (args.length > 1 && args[1] && typeof args[1] === "object") {
+              try { ObjCtor.assign(opts, args[1]); } catch (e) {}
+            }
             if (!opts.timeZone) opts.timeZone = targetTz;
-            return new target(loc, makePageObj(opts, W, false));
-          }
+            return new target(loc, opts);
+          }, W)
         }, W, true);
         var proxiedDTF = new ProxyCtor(OrigDTF, dtfHandler);
         registerNativeTemplate(proxiedDTF, "DateTimeFormat", OrigDTF, origToString, nativeBody);
         defineProp(W, W.Intl, "DateTimeFormat", {
           value: proxiedDTF,
+          isPageValue: true,
           writable: true,
           enumerable: false,
           configurable: true
@@ -1347,10 +1358,14 @@
           if (arguments.length === 0 && localeStrFmt) {
             return localeStrFmt.format(this);
           }
-          var l = loc !== undefined ? loc : eff.language;
-          var o = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
+          var ObjCtor = (W && W.Object) || Object;
+          var l = loc !== undefined ? loc : (eff.language || undefined);
+          var o = new ObjCtor();
+          if (opts && typeof opts === "object") {
+            try { ObjCtor.assign(o, opts); } catch (e) {}
+          }
           if (!o.timeZone) o.timeZone = targetTz;
-          return origToLocaleString.call(this, l, makePageObj(o, W, false));
+          return origToLocaleString.call(this, l, o);
         },
         writable: true,
         enumerable: false,
@@ -1364,10 +1379,14 @@
           if (arguments.length === 0 && localeDateFmt) {
             return localeDateFmt.format(this);
           }
-          var l = loc !== undefined ? loc : eff.language;
-          var o = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
+          var ObjCtor = (W && W.Object) || Object;
+          var l = loc !== undefined ? loc : (eff.language || undefined);
+          var o = new ObjCtor();
+          if (opts && typeof opts === "object") {
+            try { ObjCtor.assign(o, opts); } catch (e) {}
+          }
           if (!o.timeZone) o.timeZone = targetTz;
-          return origToLocaleDateString.call(this, l, makePageObj(o, W, false));
+          return origToLocaleDateString.call(this, l, o);
         },
         writable: true,
         enumerable: false,
@@ -1381,10 +1400,14 @@
           if (arguments.length === 0 && localeTimeFmt) {
             return localeTimeFmt.format(this);
           }
-          var l = loc !== undefined ? loc : eff.language;
-          var o = opts && typeof opts === "object" ? Object.assign({}, opts) : {};
+          var ObjCtor = (W && W.Object) || Object;
+          var l = loc !== undefined ? loc : (eff.language || undefined);
+          var o = new ObjCtor();
+          if (opts && typeof opts === "object") {
+            try { ObjCtor.assign(o, opts); } catch (e) {}
+          }
           if (!o.timeZone) o.timeZone = targetTz;
-          return origToLocaleTimeString.call(this, l, makePageObj(o, W, false));
+          return origToLocaleTimeString.call(this, l, o);
         },
         writable: true,
         enumerable: false,
@@ -1400,10 +1423,10 @@
       }
 
       var dateHandler = makePageObj({
-        apply: function () {
+        apply: exportFn(function () {
           return formatFullDateString(OrigDate.now());
-        },
-        construct: function (target, args, newTarget) {
+        }, W),
+        construct: exportFn(function (target, args, newTarget) {
           var ReflectObj = W.Reflect || Reflect;
           var makeInst = function (cArgs) {
             if (newTarget && newTarget !== proxiedDate && newTarget !== target && ReflectObj && typeof ReflectObj.construct === "function") {
@@ -1439,7 +1462,7 @@
           var ss = args.length > 5 ? Number(args[5]) : 0;
           var ms2 = args.length > 6 ? Number(args[6]) : 0;
           return makeInst([resolveWallToUtcMs(y, m, d, hh, mm, ss, ms2)]);
-        }
+        }, W)
       }, W, true);
 
       var origParse = OrigDate.parse;
@@ -1464,6 +1487,7 @@
       registerNativeTemplate(proxiedDate, "Date", OrigDate, origToString, nativeBody);
       defineProp(W, W, "Date", {
         value: proxiedDate,
+        isPageValue: true,
         writable: true,
         enumerable: false,
         configurable: true
@@ -1522,7 +1546,7 @@
       var ObjCtor = (W && W.Object) || Object;
       var out = new ObjCtor();
       if (rawCfg && typeof rawCfg === "object") {
-        var keys = Object.keys(rawCfg);
+        var keys = typeof ObjCtor.keys === "function" ? ObjCtor.keys(rawCfg) : Object.keys(rawCfg);
         for (var i = 0; i < keys.length; i++) {
           var k = keys[i];
           try {
@@ -1548,22 +1572,23 @@
           var OrigRTC = W[rName];
           if (typeof OrigRTC !== "function" || typeof ProxyCtor !== "function") continue;
           var blockProxy = new ProxyCtor(OrigRTC, makePageObj({
-            construct: function () {
+            construct: exportFn(function () {
               if (typeof W.DOMException === "function") {
                 throw new W.DOMException("RTCPeerConnection is disabled", "NotAllowedError");
               }
               throw new W.Error("RTCPeerConnection is disabled");
-            },
-            apply: function () {
+            }, W),
+            apply: exportFn(function () {
               if (typeof W.DOMException === "function") {
                 throw new W.DOMException("RTCPeerConnection is disabled", "NotAllowedError");
               }
               throw new W.Error("RTCPeerConnection is disabled");
-            }
+            }, W)
           }, W, true));
           registerNativeTemplate(blockProxy, rName, OrigRTC, origToString, nativeBody);
           defineProp(W, W, rName, {
             value: blockProxy,
+            isPageValue: true,
             writable: true,
             enumerable: false,
             configurable: true
@@ -1786,7 +1811,7 @@
           if (typeof Ctor !== "function") continue;
           (function (rName, BaseCtor) {
             var sanProxy = new ProxyCtor(BaseCtor, makePageObj({
-              construct: function (target, args, newTarget) {
+              construct: exportFn(function (target, args, newTarget) {
                 var sanCfg = buildSanitizedRtcConfig(args && args[0], W);
                 var ReflectObj = W.Reflect || Reflect;
                 if (newTarget && newTarget !== sanProxy && newTarget !== target && ReflectObj && typeof ReflectObj.construct === "function") {
@@ -1794,11 +1819,12 @@
                   return ReflectObj.construct(target, makePageObj(cArgs, W, false), newTarget);
                 }
                 return args && args.length > 1 ? new target(sanCfg, args[1]) : new target(sanCfg);
-              }
+              }, W)
             }, W, true));
             registerNativeTemplate(sanProxy, rName, BaseCtor, origToString, nativeBody);
             defineProp(W, W, rName, {
               value: sanProxy,
+              isPageValue: true,
               writable: true,
               enumerable: false,
               configurable: true
@@ -1853,9 +1879,34 @@
         }
       }
 
+      var elemProto = W.Element && W.Element.prototype;
+      if (elemProto) {
+        var elemMutMethods = ["append", "prepend"];
+        for (var em = 0; em < elemMutMethods.length; em++) {
+          var emName = elemMutMethods[em];
+          var origElemMut = elemProto[emName];
+          if (typeof origElemMut === "function") {
+            (function (baseFn, fnName) {
+              defineProp(W, elemProto, fnName, {
+                value: function () {
+                  var res = baseFn.apply(this, arguments);
+                  for (var a = 0; a < arguments.length; a++) {
+                    patchChildFromElement(arguments[a]);
+                  }
+                  return res;
+                },
+                writable: true,
+                enumerable: true,
+                configurable: true
+              }, origToString, nativeBody, fnName);
+            })(origElemMut, emName);
+          }
+        }
+      }
+
       var iframeProto = W.HTMLIFrameElement && W.HTMLIFrameElement.prototype;
       if (iframeProto) {
-        var Obj = W.Object || Object;
+        var Obj = (W && W.Object) || Object;
         var cwDesc = Obj.getOwnPropertyDescriptor(iframeProto, "contentWindow");
         if (cwDesc && typeof cwDesc.get === "function") {
           var origCwGet = cwDesc.get;
@@ -1893,8 +1944,20 @@
     function patchWindow(win, env) {
       if (!win || !env || typeof env !== "object") return false;
       var W = getPageWin(win);
-      if (!W || isAlreadyPatchedAcrossSandboxes(win, W, env)) return false;
+      if (!W) return false;
+      try {
+        if (!W.Object) return false;
+      } catch (e) {
+        return false;
+      }
+      if (isAlreadyPatchedAcrossSandboxes(win, W)) return false;
       patchedWindows.add(W);
+      var xray = getXrayWin(win);
+      if (xray) {
+        try {
+          xray.__veilFpStealthDone = true;
+        } catch (e) {}
+      }
 
       var origToString = (W.Function && W.Function.prototype && W.Function.prototype.toString) || Function.prototype.toString;
       var nativeBody = computeNativeBody(W, origToString);

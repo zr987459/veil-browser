@@ -232,6 +232,52 @@ public final class VeilContainerEnv {
             );
         }
 
+        public Profile withTimezone(String nextTimezone) {
+            String tz = nextTimezone == null ? "" : nextTimezone.trim();
+            String nextPreset = (PRESET_NATIVE.equals(preset) && !tz.isEmpty()) ? PRESET_CUSTOM : preset;
+            long nextSeedVal = PRESET_NATIVE.equals(nextPreset) ? 0L : (seed != 0L ? seed : nextSeed());
+            String nextRtc = (PRESET_NATIVE.equals(preset) && PRESET_CUSTOM.equals(nextPreset) && WEBRTC_OFF.equals(webrtcMode))
+                ? WEBRTC_SANITIZE : webrtcMode;
+            String nextDev = (!PRESET_NATIVE.equals(nextPreset) && (device == null || device.isEmpty()))
+                ? deviceForSeed(nextSeedVal).id : device;
+            return new Profile(
+                containerId, nextPreset, tz, locale, languages, acceptLanguage,
+                nextDev, nextSeedVal, nextRtc, desktop, proxyUrl
+            );
+        }
+
+        public Profile withLocale(String nextLocale, List<String> nextLanguages, String nextAcceptLanguage) {
+            String loc = nextLocale == null ? "" : nextLocale.trim();
+            List<String> langs = nextLanguages != null
+                ? nextLanguages
+                : deriveLanguagesForLocale(loc);
+            String al = nextAcceptLanguage != null
+                ? nextAcceptLanguage.trim()
+                : buildAcceptLanguage(langs);
+            String nextPreset = (PRESET_NATIVE.equals(preset) && !loc.isEmpty()) ? PRESET_CUSTOM : preset;
+            long nextSeedVal = PRESET_NATIVE.equals(nextPreset) ? 0L : (seed != 0L ? seed : nextSeed());
+            String nextRtc = (PRESET_NATIVE.equals(preset) && PRESET_CUSTOM.equals(nextPreset) && WEBRTC_OFF.equals(webrtcMode))
+                ? WEBRTC_SANITIZE : webrtcMode;
+            String nextDev = (!PRESET_NATIVE.equals(nextPreset) && (device == null || device.isEmpty()))
+                ? deviceForSeed(nextSeedVal).id : device;
+            return new Profile(
+                containerId, nextPreset, timezone, loc, langs, al,
+                nextDev, nextSeedVal, nextRtc, desktop, proxyUrl
+            );
+        }
+
+        public Profile withDevice(String nextDevice) {
+            String dev = nextDevice == null ? "" : nextDevice.trim();
+            String nextPreset = (PRESET_NATIVE.equals(preset) && !dev.isEmpty()) ? PRESET_CUSTOM : preset;
+            long nextSeedVal = PRESET_NATIVE.equals(nextPreset) ? 0L : (seed != 0L ? seed : nextSeed());
+            String nextRtc = (PRESET_NATIVE.equals(preset) && PRESET_CUSTOM.equals(nextPreset) && WEBRTC_OFF.equals(webrtcMode))
+                ? WEBRTC_SANITIZE : webrtcMode;
+            return new Profile(
+                containerId, nextPreset, timezone, locale, languages, acceptLanguage,
+                dev, nextSeedVal, nextRtc, desktop, proxyUrl
+            );
+        }
+
         public void applyToWebSettings(WebSettings ws, boolean desktopMode) {
             VeilContainerEnv.applyToWebSettings(null, ws, this, desktopMode, null);
         }
@@ -561,6 +607,29 @@ public final class VeilContainerEnv {
             cid, b.preset, b.timezone, b.locale, b.languages, b.acceptLanguage,
             b.device, b.seed, b.webrtcMode, b.desktop, proxy
         );
+    }
+
+    public static List<String> deriveLanguagesForLocale(String locale) {
+        if (locale == null || locale.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        String norm = locale.trim().replace('_', '-');
+        for (PresetDef def : PRESETS.values()) {
+            if (def.locale != null && !def.locale.isEmpty() && def.locale.equalsIgnoreCase(norm)) {
+                return def.languages;
+            }
+        }
+        List<String> out = new ArrayList<String>();
+        out.add(norm);
+        int dash = norm.indexOf('-');
+        String base = dash > 0 ? norm.substring(0, dash).toLowerCase(Locale.ROOT) : norm.toLowerCase(Locale.ROOT);
+        if (!base.isEmpty() && !base.equalsIgnoreCase(norm)) {
+            out.add(base);
+        }
+        if (!"en".equalsIgnoreCase(base)) {
+            out.add("en-US");
+        }
+        return Collections.unmodifiableList(out);
     }
 
     private static String buildAcceptLanguage(List<String> langs) {
