@@ -1435,6 +1435,7 @@ public class AcidSandboxTools {
             if (driver == null || mController == null) {
                 return new ToolExecResult("Error: Browser controller or automation driver unavailable", false, null);
             }
+            final int targetTabId = explicitTab != null ? explicitTab.id : args.optInt("tab_id", -1);
             final CountDownLatch latch = new CountDownLatch(1);
             runOnMain(new Runnable() {
                 @Override
@@ -1443,7 +1444,11 @@ public class AcidSandboxTools {
                         if (args.has("mode")) {
                             String m = args.optString("mode", "mobile").toLowerCase();
                             boolean desktop = "desktop".equals(m) || "pc".equals(m);
-                            mController.setDesktopMode(desktop, true, true);
+                            if (targetTabId > 0) {
+                                mController.setDesktopModeForTab(targetTabId, desktop, true);
+                            } else {
+                                mController.setDesktopMode(desktop, true, true);
+                            }
                         }
                         if (args.has("som")) {
                             mController.setSomEnabled(args.optBoolean("som", false));

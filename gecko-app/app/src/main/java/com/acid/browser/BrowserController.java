@@ -6659,6 +6659,21 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         setDesktopMode(desktop, reloadCurrent, false);
     }
 
+    public boolean setDesktopModeForTab(int tabId, boolean desktop, boolean reloadTarget) {
+        TabSession target = getTabById(tabId);
+        if (target == null) return false;
+        mAutomationDriver.clearAllScreenshotFrames();
+        applyDesktopModeToTab(target, desktop);
+        if (reloadTarget) {
+            reloadTab(target);
+        }
+        if (target == mActiveTab && mListener != null) {
+            mListener.onModeChanged(isDesktopMode(), mOverlayView.getControlMode(), mSomEnabled);
+        }
+        schedulePersistTabSession();
+        return true;
+    }
+
     public void setDesktopMode(boolean desktop, boolean reloadTarget, boolean targetBoundOnly) {
         TabSession boundTab = mAgentBoundTabId > 0 ? getTabById(mAgentBoundTabId) : null;
         if (targetBoundOnly && boundTab != null) {

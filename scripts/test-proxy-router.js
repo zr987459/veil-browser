@@ -1812,6 +1812,32 @@ async function testPerContainerEnvSyncAndHeaderSanitization() {
     undefined
   );
 
+  // 6. Loopback requests pass through handleBeforeSendHeaders untouched & evalInTab with contextId never crosses to unmapped same-URL tab
+  const lbRes = h.emitBeforeSendHeaders({
+    url: 'http://127.0.0.1:3090/mcp',
+    tabId: 501,
+    cookieStoreId: 'firefox-default',
+    requestHeaders: [{ name: 'User-Agent', value: 'VeilBridge/1.0' }],
+  });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(lbRes)), {});
+
+  const crossHarness = createHarness({
+    tabs: [
+      { id: 801, cookieStoreId: 'firefox-container-99', url: 'https://survey.example.com/q1', active: true, status: 'complete' },
+    ],
+  });
+  await crossHarness.emitPortMessage({
+    type: 'evalInTab',
+    reqId: 'ev-no-cross',
+    contextId: 'veil_c5',
+    url: 'https://survey.example.com/q1',
+    code: '1+1',
+  });
+  await new Promise((r) => setTimeout(r, 80));
+  const evNoCross = crossHarness.portMessages.find((m) => m.type === 'evalInTabResult' && m.reqId === 'ev-no-cross');
+  assert.ok(evNoCross && evNoCross.ok === false && evNoCross.error === 'GECKO_TAB_NOT_FOUND',
+    'Expected evalInTab with explicit contextId to never cross into unmapped same-URL tab');
+
   console.log('testPerContainerEnvSyncAndHeaderSanitization PASS');
 }
 

@@ -97,14 +97,30 @@ function createMockWindow(options) {
         colorDepth: { get: function() { return 24; }, enumerable: true, configurable: true },
         pixelDepth: { get: function() { return 24; }, enumerable: true, configurable: true },
       });
+      globalThis.ScreenOrientation = function ScreenOrientation() {};
+      Object.defineProperties(ScreenOrientation.prototype, {
+        type: { get: function() { return 'landscape-primary'; }, enumerable: true, configurable: true },
+        angle: { get: function() { return 90; }, enumerable: true, configurable: true },
+      });
+      Screen.prototype.orientation = new ScreenOrientation();
       globalThis.screen = new Screen();
+      globalThis.__rawViewport = { innerW: 360, innerH: 680, clientW: 360, clientH: 680, vvW: 360, vvH: 680 };
       Object.defineProperty(globalThis, 'devicePixelRatio', { get: function() { return 3; }, configurable: true });
       Object.defineProperty(globalThis, 'outerWidth', { get: function() { return 360; }, configurable: true });
       Object.defineProperty(globalThis, 'outerHeight', { get: function() { return 800; }, configurable: true });
+      Object.defineProperty(globalThis, 'innerWidth', { get: function() { return globalThis.__rawViewport.innerW; }, configurable: true });
+      Object.defineProperty(globalThis, 'innerHeight', { get: function() { return globalThis.__rawViewport.innerH; }, configurable: true });
       Object.defineProperty(globalThis, 'screenX', { get: function() { return 0; }, configurable: true });
       Object.defineProperty(globalThis, 'screenY', { get: function() { return 0; }, configurable: true });
       Object.defineProperty(globalThis, 'screenLeft', { get: function() { return 0; }, configurable: true });
       Object.defineProperty(globalThis, 'screenTop', { get: function() { return 0; }, configurable: true });
+
+      globalThis.VisualViewport = function VisualViewport() {};
+      Object.defineProperties(VisualViewport.prototype, {
+        width: { get: function() { return globalThis.__rawViewport.vvW; }, enumerable: true, configurable: true },
+        height: { get: function() { return globalThis.__rawViewport.vvH; }, enumerable: true, configurable: true },
+      });
+      globalThis.visualViewport = new VisualViewport();
 
       globalThis.MediaQueryList = function MediaQueryList(q, m) {
         this.media = q;
@@ -118,7 +134,11 @@ function createMockWindow(options) {
         return new MediaQueryList(q, false);
       };
 
-      globalThis.Element = function Element() {};
+      globalThis.Element = function Element(tag) { this.tagName = tag || 'DIV'; this._cw = 120; this._ch = 40; };
+      Object.defineProperties(Element.prototype, {
+        clientWidth: { get: function() { return this === globalThis.document.documentElement ? globalThis.__rawViewport.clientW : (this._cw || 0); }, enumerable: true, configurable: true },
+        clientHeight: { get: function() { return this === globalThis.document.documentElement ? globalThis.__rawViewport.clientH : (this._ch || 0); }, enumerable: true, configurable: true },
+      });
       var origRect = function getBoundingClientRect() { return { x: 1, y: 2, width: 100, height: 20 }; };
       var origRects = function getClientRects() { return [{ x: 1, y: 2, width: 100, height: 20 }]; };
       Element.prototype.getBoundingClientRect = origRect;
@@ -129,6 +149,7 @@ function createMockWindow(options) {
       globalThis.WebGLRenderingContext = function WebGLRenderingContext() {};
       WebGLRenderingContext.prototype.getParameter = function getParameter(p) {
         if (p === 0x1F00) return 'Mozilla';
+        if (p === 0x1F01) return 'Mali-T760, or similar';
         if (p === 0x9245) return 'RawVendor';
         if (p === 0x9246) return 'RawRenderer';
         return null;
@@ -193,10 +214,12 @@ function createMockWindow(options) {
         return Promise.resolve({ bytes: Array.from(this._pixels) });
       };
 
+      var docRootEl = new Element('HTML');
       globalThis.document = {
+        documentElement: docRootEl,
         createElement: function createElement(tag) {
           if (String(tag).toLowerCase() === 'canvas') return new HTMLCanvasElement();
-          return { tagName: String(tag).toUpperCase() };
+          return new Element(String(tag).toUpperCase());
         }
       };
 
@@ -219,9 +242,17 @@ function createMockWindow(options) {
         }
       };
 
-      globalThis.OfflineAudioContext = function OfflineAudioContext() {};
+      globalThis.OfflineAudioContext = function OfflineAudioContext(channels, length) {
+        this._len = typeof length === 'number' && length > 0 ? length : 64;
+      };
       OfflineAudioContext.prototype.startRendering = function startRendering() {
-        return Promise.resolve(new AudioBuffer(64));
+        var len = this._len || 64;
+        var buf = new AudioBuffer(len);
+        for (var i = 0; i < len; i++) {
+          buf._channels[0][i] = Math.sin(i * 0.05) * 0.5 + 0.1;
+          buf._channels[1][i] = Math.cos(i * 0.05) * 0.5 - 0.1;
+        }
+        return Promise.resolve(buf);
       };
 
       globalThis.RTCPeerConnection = function RTCPeerConnection(cfg) {
@@ -857,9 +888,27 @@ function createStrictXraySetup(env, nativeUa) {
   const origWObject = W.Object;
   const origWApply = W.Function.prototype.apply;
   const origWReflectConstruct = W.Reflect.construct;
+  const origWDtf = W.Intl.DateTimeFormat;
   function unwrapXray(val) {
     return val && typeof val === 'object' && xrayUnwrapMap.has(val) ? xrayUnwrapMap.get(val) : val;
   }
+  // Enforce page-realm options object on Intl.DateTimeFormat (simulating SpiderMonkey Xray Permission denied)
+  W.Intl.DateTimeFormat = new origWProxy(origWDtf, {
+    apply(target, thisArg, args) {
+      const opts = unwrapXray(args && args[1]);
+      if (opts !== undefined && opts !== null && !(opts instanceof origWObject)) {
+        throw new Error('Permission denied to access property "timeZone"');
+      }
+      return Reflect.apply(target, thisArg, [args && args[0], opts]);
+    },
+    construct(target, args, newTarget) {
+      const opts = unwrapXray(args && args[1]);
+      if (opts !== undefined && opts !== null && !(opts instanceof origWObject)) {
+        throw new Error('Permission denied to access property "timeZone"');
+      }
+      return new target(args && args[0], opts);
+    }
+  });
   W.Object.defineProperty = function (target, prop, desc) {
     const u = unwrapXray(desc);
     if (!u || !(u instanceof origWObject)) {
@@ -1241,6 +1290,146 @@ async function testStrictGeckoView161XraySimulation() {
   assert.strictEqual(childWaivedCanvas, parentCanvas, 'waived about:blank iframe Canvas hash must match parent');
 }
 
+async function testBeta26TimezoneAudioWebGLScreenOrientationAndViewport() {
+  // 1. Asia/Shanghai under strict Xray Intl.DateTimeFormat + about:blank child iframe inheritance
+  const shEnv = {
+    isolated: true,
+    desktop: false,
+    seed: 901122,
+    ua: 'Mozilla/5.0 (Android 14; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0',
+    platform: 'Linux aarch64',
+    oscpu: 'Linux aarch64',
+    hardwareConcurrency: 8,
+    maxTouchPoints: 5,
+    screenW: 412,
+    screenH: 915,
+    availW: 412,
+    availH: 915,
+    dpr: 2.625,
+    glVendor: 'Qualcomm',
+    glRenderer: 'Adreno (TM) 740',
+    timezone: 'Asia/Shanghai',
+    timezoneOffsetMin: -480,
+    language: 'zh-CN',
+    languages: ['zh-CN', 'zh'],
+    webrtcMode: 'sanitize',
+  };
+  const shSetup = createStrictXraySetup(shEnv);
+  const Wsh = shSetup.W;
+  shSetup.runSandbox(shEnv);
+
+  const dSh = new Wsh.Date('2025-01-15T12:00:00Z');
+  assert.strictEqual(dSh.getTimezoneOffset(), -480, 'Asia/Shanghai must return -480 under strict Xray');
+  assert.strictEqual(dSh.getHours(), 20);
+  const dStr = dSh.toString();
+  const dTimeStr = dSh.toTimeString();
+  assert.ok(dStr.includes('GMT+0800'), 'Date.toString() must include GMT+0800: ' + dStr);
+  assert.ok(!dStr.includes('GMT+0000'), 'Date.toString() must not contain GMT+0000: ' + dStr);
+  assert.ok(dTimeStr.includes('GMT+0800'), 'Date.toTimeString() must include GMT+0800: ' + dTimeStr);
+  assert.ok(dSh.toLocaleString().length > 0);
+  assert.strictEqual(Wsh.Intl.DateTimeFormat().resolvedOptions().timeZone, 'Asia/Shanghai');
+
+  const shChildSetup = createStrictXraySetup(shEnv);
+  const shIframe = new Wsh.HTMLIFrameElement();
+  shIframe._cw = shChildSetup.xrayWin;
+  Wsh.Node.prototype.appendChild.call({}, shIframe);
+  assert.strictEqual(new shChildSetup.W.Date('2025-01-15T12:00:00Z').getTimezoneOffset(), -480);
+
+  // 2. WebGL 0x1F00/0x1F01 & 0x9245/0x9246 consistency (zero Mali-T760 contradiction)
+  const glSh = new Wsh.WebGLRenderingContext();
+  assert.strictEqual(glSh.getParameter(0x1F00), 'Mozilla');
+  assert.strictEqual(glSh.getParameter(0x1F01), 'Adreno (TM) 740');
+  assert.strictEqual(glSh.getParameter(0x9245), 'Qualcomm');
+  assert.strictEqual(glSh.getParameter(0x9246), 'Adreno (TM) 740');
+
+  // 3. OfflineAudioContext [4500, 5000) slice hash differentiation & determinism
+  const shEnv2 = Object.assign({}, shEnv, { seed: 334455, audioSeed: 554433 });
+  const shSetup2 = createStrictXraySetup(shEnv2);
+  shSetup2.runSandbox(shEnv2);
+  const bufA1 = await new Wsh.OfflineAudioContext(1, 5000).startRendering();
+  const bufA2 = await new Wsh.OfflineAudioContext(1, 5000).startRendering();
+  const bufB = await new shSetup2.W.OfflineAudioContext(1, 5000).startRendering();
+  function fpAudioSum(buf) {
+    const ch = buf.getChannelData(0);
+    let sum = 0;
+    for (let i = 4500; i < 5000; i++) sum += Math.abs(ch[i]);
+    return sum;
+  }
+  const sumA1 = fpAudioSum(bufA1);
+  const sumA2 = fpAudioSum(bufA2);
+  const sumB = fpAudioSum(bufB);
+  assert.strictEqual(sumA1, sumA2, 'Same audioSeed must yield identical [4500, 5000) fingerprint');
+  assert.notStrictEqual(sumA1, sumB, 'Different audioSeed must yield distinct [4500, 5000) fingerprint');
+
+  // 4. screen.orientation portrait-primary/0 vs desktop landscape-primary/0
+  assert.strictEqual(Wsh.screen.orientation.type, 'portrait-primary');
+  assert.strictEqual(Wsh.screen.orientation.angle, 0);
+  const deskEnv = Object.assign({}, shEnv, {
+    desktop: true,
+    desktopSpec: {
+      screenW: 1920,
+      screenH: 1080,
+      availW: 1920,
+      availH: 1040,
+      dpr: 1,
+      glVendor: 'Google Inc. (NVIDIA)',
+      glRenderer: 'ANGLE (NVIDIA, RTX 3060)',
+      platform: 'Win32',
+      oscpu: 'Windows NT 10.0; Win64; x64',
+      maxTouchPoints: 0,
+      ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0',
+    },
+  });
+  const deskSetup = createStrictXraySetup(deskEnv, deskEnv.desktopSpec.ua);
+  deskSetup.runSandbox(deskEnv);
+  assert.strictEqual(deskSetup.W.screen.orientation.type, 'landscape-primary');
+  assert.strictEqual(deskSetup.W.screen.orientation.angle, 0);
+
+  // 5. Background 0x0 and anomalous 935x1067 viewport guard + foreground preservation + [native code]
+  Wsh.__rawViewport.innerW = 0;
+  Wsh.__rawViewport.innerH = 0;
+  Wsh.__rawViewport.clientW = 0;
+  Wsh.__rawViewport.clientH = 0;
+  Wsh.__rawViewport.vvW = 0;
+  Wsh.__rawViewport.vvH = 0;
+  assert.strictEqual(Wsh.innerWidth, 412);
+  assert.strictEqual(Wsh.innerHeight, 819);
+  assert.strictEqual(Wsh.document.documentElement.clientWidth, 412);
+  assert.strictEqual(Wsh.document.documentElement.clientHeight, 819);
+  assert.strictEqual(Wsh.visualViewport.width, 412);
+  assert.strictEqual(Wsh.visualViewport.height, 819);
+  // Non-documentElement elements (e.g. div) must retain their own clientWidth
+  const divEl = Wsh.document.createElement('div');
+  assert.strictEqual(divEl.clientWidth, 120);
+
+  // Anomalous wide mobile viewport (935x1067 on 412x915 mobile screen)
+  Wsh.__rawViewport.innerW = 935;
+  Wsh.__rawViewport.innerH = 1067;
+  assert.strictEqual(Wsh.innerWidth, 412);
+  assert.strictEqual(Wsh.innerHeight, 819);
+
+  // Valid foreground mobile viewport is respected
+  Wsh.__rawViewport.innerW = 412;
+  Wsh.__rawViewport.innerH = 780;
+  assert.strictEqual(Wsh.innerWidth, 412);
+  assert.strictEqual(Wsh.innerHeight, 780);
+
+  // Desktop 0x0 fallback -> 1280x800
+  deskSetup.W.__rawViewport.innerW = 0;
+  deskSetup.W.__rawViewport.innerH = 0;
+  assert.strictEqual(deskSetup.W.innerWidth, 1280);
+  assert.strictEqual(deskSetup.W.innerHeight, 800);
+
+  // Native toString checks on newly patched getters & zero __veil* leaks
+  const orientDesc = Object.getOwnPropertyDescriptor(Wsh.ScreenOrientation.prototype, 'type');
+  assert.ok(Wsh.Function.prototype.toString.call(orientDesc.get).includes('[native code]'));
+  const iwDesc = Object.getOwnPropertyDescriptor(Wsh, 'innerWidth');
+  assert.ok(Wsh.Function.prototype.toString.call(iwDesc.get).includes('[native code]'));
+  const cwDesc = Object.getOwnPropertyDescriptor(Wsh.Element.prototype, 'clientWidth');
+  assert.ok(Wsh.Function.prototype.toString.call(cwDesc.get).includes('[native code]'));
+  assert.ok(!Object.getOwnPropertyNames(Wsh).some((k) => k.toLowerCase().includes('__veil')));
+}
+
 async function run() {
   // Syntax check of raw file via vm.Script
   new vm.Script(stealthCode, { filename: 'fp_stealth.js' });
@@ -1253,6 +1442,7 @@ async function run() {
   testTimezoneDstProxyAndInstanceof();
   await testWebRtcModesAndIframeSync();
   await testStrictGeckoView161XraySimulation();
+  await testBeta26TimezoneAudioWebGLScreenOrientationAndViewport();
   console.log('ALL fp_stealth.js TESTS PASS');
 }
 

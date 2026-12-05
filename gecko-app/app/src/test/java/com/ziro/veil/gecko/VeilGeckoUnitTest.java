@@ -2960,14 +2960,23 @@ public class VeilGeckoUnitTest {
     JSONObject envAuto = VeilContainerEnv.toGeckoEnvJson(null, autoProfile, true);
     assertTrue(envAuto.getBoolean("isolated"));
     assertEquals("", envAuto.getString("timezone"));
+    assertFalse(envAuto.has("timezoneOffsetMin"));
     assertEquals("", envAuto.getString("language"));
     assertEquals(0, envAuto.getJSONArray("languages").length());
     assertEquals("", envAuto.getString("acceptLanguage"));
     assertTrue(envAuto.getLong("canvasSeed") != 0L);
     assertTrue(envAuto.getLong("audioSeed") != 0L);
 
-    assertEquals(20026, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.25", BuildInfo.VERSION_NAME);
+    // Asia/Shanghai emits exact timezoneOffsetMin (-480); America/New_York emits 240 or 300
+    VeilContainerEnv.Profile cnProfile = VeilContainerEnv.createPreset(VeilContainerEnv.PRESET_CN_ZH, 777L);
+    JSONObject envCn = VeilContainerEnv.toGeckoEnvJson(null, cnProfile, true);
+    assertEquals("Asia/Shanghai", envCn.getString("timezone"));
+    assertEquals(-480, envCn.getInt("timezoneOffsetMin"));
+    int nyOff = envSanitize.getInt("timezoneOffsetMin");
+    assertTrue("Expected America/New_York offset 240 or 300, got " + nyOff, nyOff == 240 || nyOff == 300);
+
+    assertEquals(20027, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.26", BuildInfo.VERSION_NAME);
 
     File manifestFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/manifest.json");
     String manifestSrc = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
@@ -2987,8 +2996,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta24XrayWrapperFixesAndContainerProfileActionsContract() throws Exception {
-    assertEquals(20026, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.25", BuildInfo.VERSION_NAME);
+    assertEquals(20027, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.26", BuildInfo.VERSION_NAME);
 
     // 1. fp_stealth.js XrayWrapper, safeApply, content.XMLHttpRequest & compartment isolation source contracts
     File stealthFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/fp_stealth.js");
@@ -3101,6 +3110,18 @@ public class VeilGeckoUnitTest {
       cm.shutdown();
       deleteDirRecursive(tmpDir);
     }
+
+    // 4. beta.26 ETP / CookieBehavior & per-tab set_mode contracts
+    File rtFile = resolveGeckoAppFile("src/main/java/com/ziro/veil/gecko/VeilGeckoRuntime.java");
+    String rtSrc = new String(Files.readAllBytes(rtFile.toPath()), StandardCharsets.UTF_8);
+    assertFalse("Must not enable Gecko ETP FINGERPRINTING that clashes with fp_stealth.js",
+        rtSrc.contains("AntiTracking.FINGERPRINTING"));
+    assertFalse("Must not enable Gecko EtpLevel.STRICT",
+        rtSrc.contains("EtpLevel.STRICT"));
+    assertTrue("Must accept third-party cookies within isolated container stores",
+        rtSrc.contains("CookieBehavior.ACCEPT_ALL"));
+    assertTrue("set_mode must route explicit tab_id via setDesktopModeForTab",
+        toolsSrc.contains("mController.setDesktopModeForTab("));
   }
 
   private static void deleteDirRecursive(File dir) {

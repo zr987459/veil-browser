@@ -939,7 +939,13 @@ public final class VeilContainerEnv {
             out.put("seed", normSeed);
             out.put("canvasSeed", canvasSeed);
             out.put("audioSeed", audioSeed);
-            out.put("timezone", p.timezone != null ? p.timezone : "");
+            String tzId = p.timezone != null ? p.timezone.trim() : "";
+            out.put("timezone", tzId);
+            if (!tzId.isEmpty()) {
+                TimeZone tz = TimeZone.getTimeZone(tzId);
+                int tzOffsetMin = -(tz.getOffset(System.currentTimeMillis()) / 60000);
+                out.put("timezoneOffsetMin", tzOffsetMin);
+            }
             out.put("locale", p.locale != null ? p.locale : "");
             JSONArray langs = new JSONArray();
             String primaryLang = "";

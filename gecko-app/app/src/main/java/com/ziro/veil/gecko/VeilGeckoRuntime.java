@@ -199,10 +199,9 @@ public final class VeilGeckoRuntime {
                 ContentBlocking.AntiTracking.AD
                     | ContentBlocking.AntiTracking.SOCIAL
                     | ContentBlocking.AntiTracking.CRYPTOMINING
-                    | ContentBlocking.AntiTracking.FINGERPRINTING
             )
-            .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS)
-            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS)
+            .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_ALL)
+            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_ALL)
             .build();
 
         GeckoRuntimeSettings settings = new GeckoRuntimeSettings.Builder()
@@ -246,22 +245,17 @@ public final class VeilGeckoRuntime {
     public void applyPrivacySettings(boolean antiTrackingEnabled, boolean blockThirdPartyCookies) {
         try {
             ContentBlocking.Settings cb = mRuntime.getSettings().getContentBlocking();
-            cb.setEnhancedTrackingProtectionLevel(
-                antiTrackingEnabled ? ContentBlocking.EtpLevel.STRICT : ContentBlocking.EtpLevel.DEFAULT
-            );
+            cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT);
             cb.setAntiTracking(
                 antiTrackingEnabled
                     ? (ContentBlocking.AntiTracking.AD
                         | ContentBlocking.AntiTracking.SOCIAL
-                        | ContentBlocking.AntiTracking.CRYPTOMINING
-                        | ContentBlocking.AntiTracking.FINGERPRINTING)
+                        | ContentBlocking.AntiTracking.CRYPTOMINING)
                     : ContentBlocking.AntiTracking.NONE
             );
             int cookieBehavior = blockThirdPartyCookies
                 ? ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY
-                : (antiTrackingEnabled
-                    ? ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS
-                    : ContentBlocking.CookieBehavior.ACCEPT_ALL);
+                : ContentBlocking.CookieBehavior.ACCEPT_ALL;
             cb.setCookieBehavior(cookieBehavior);
             cb.setCookieBehaviorPrivateMode(cookieBehavior);
         } catch (Throwable t) {

@@ -1119,6 +1119,7 @@ function handleBeforeSendHeaders(details) {
   try {
     if (!details || !details.url) return {};
     if (String(details.url).startsWith(FP_CONFIG_ORIGIN)) return {};
+    if (isLoopbackRequest(details)) return {};
     const urlInfo = extractUrlInfo(details.url);
     if (!urlInfo) return {};
 
@@ -2001,10 +2002,11 @@ async function findTargetGeckoTab(msg, excludeTabIds) {
     if (tUrl && tUrl !== "about:blank") {
       score += 10;
     }
-    // Require at least container match (>=1000), URL/origin match (>=100),
-    // or active tab match when no container/URL constraint was given.
-    const hasMatch = score >= 1000
-      || (score >= 100 && (wantUrl || (!wantCtx && wantActive && tab.active)));
+    // Require at least container match (>=1000) when contextId is specified,
+    // or URL/origin match (>=100) / active tab match when no container constraint was given.
+    const hasMatch = normWantCtx
+      ? score >= 1000
+      : (score >= 100 && (wantUrl || (wantActive && tab.active)));
     if (hasMatch && score > bestScore) {
       bestScore = score;
       bestTab = tab;
