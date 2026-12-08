@@ -3297,6 +3297,81 @@ public class VeilGeckoUnitTest {
         stealthSrc.contains("function isDocElement(") && stealthSrc.contains("el.wrappedJSObject || el"));
   }
 
+  @Test
+  public void beta28DragThreadSafetyAndDirectCssContracts() throws Exception {
+    assertTrue(BuildInfo.VERSION_CODE >= 20029);
+
+    File driverFile = resolveGeckoAppFile("src/main/java/com/acid/browser/WebAutomationDriver.java");
+    String driverSrc = new String(Files.readAllBytes(driverFile.toPath()), StandardCharsets.UTF_8);
+
+    // 1. getSafeWebViewScale must guard MainLooper and post to mMainHandler when off-thread
+    int scaleStart = driverSrc.indexOf("private float getSafeWebViewScale(");
+    int scaleEnd = driverSrc.indexOf("private int getDisplayWidthPx(");
+    assertTrue(scaleStart > 0 && scaleEnd > scaleStart);
+    String scaleSrc = driverSrc.substring(scaleStart, scaleEnd);
+    assertTrue("getSafeWebViewScale must check isMainLooper()", scaleSrc.contains("isMainLooper()"));
+    assertTrue("getSafeWebViewScale must dispatch off-thread calls via mMainHandler.post",
+        scaleSrc.contains("mMainHandler.post(") && scaleSrc.contains("CountDownLatch"));
+    assertTrue("getSafeWebViewScale must fall back to getDisplayDensity()",
+        scaleSrc.contains("getDisplayDensity()"));
+
+    // 2. dragCoordinateSync background branch must never touch bgTab.webView when bgTab.usingGecko == true
+    int dragStart = driverSrc.indexOf("public JSONObject dragCoordinateSync(");
+    int dragBodyMid = driverSrc.indexOf("final AtomicReference<View> targetViewRef", dragStart);
+    assertTrue(dragStart > 0 && dragBodyMid > dragStart);
+    String bgDragSrc = driverSrc.substring(dragStart, dragBodyMid);
+    assertTrue("dragCoordinateSync bg branch must bypass bgTab.webView when bgTab.usingGecko",
+        bgDragSrc.contains("bgTab.usingGecko") && bgDragSrc.contains("getDisplayDensity()"));
+
+    // 3. Background coord_space="css" (!trusted) must direct-pass CSS coordinates to jsDragAsync
+    int resolveDragStart = driverSrc.indexOf("private JSONObject resolveAndExecuteDragInternal(");
+    int resolveDragEnd = driverSrc.indexOf("public ScreenshotCaptureHelper.CaptureResult captureScreenshotSync(", resolveDragStart);
+    assertTrue(resolveDragStart > 0 && resolveDragEnd > resolveDragStart);
+    String resolveDragSrc = driverSrc.substring(resolveDragStart, resolveDragEnd);
+    assertTrue("resolveAndExecuteDragInternal must route background css drag directly to dragBackgroundCssSync",
+        resolveDragSrc.contains("\"css\".equals(space) && !isEffectiveTargetTabActive()")
+            && resolveDragSrc.contains("dragBackgroundCssSync(fromX, fromY, toX, toY, durationMs)"));
+
+    int bgCssStart = driverSrc.indexOf("private JSONObject dragBackgroundCssSync(");
+    assertTrue(bgCssStart > 0 && bgCssStart < resolveDragStart);
+    String bgCssSrc = driverSrc.substring(bgCssStart, resolveDragStart);
+    assertTrue("dragBackgroundCssSync must invoke jsDragAsync directly without /sc division",
+        bgCssSrc.contains("window.__acidBridge.jsDragAsync(")
+            && !bgCssSrc.contains("/sc")
+            && !bgCssSrc.contains("getSafeWebViewScale"));
+
+    // 4. Runtime smoke check: background Gecko tab untrusted drag (css & view) never touches WebView
+    BrowserController.TabSession bgGeckoTab = new BrowserController.TabSession(3, null, "c3");
+    bgGeckoTab.usingGecko = true;
+    bgGeckoTab.url = "https://example.com";
+    BrowserController.TabSession fgTab = new BrowserController.TabSession(1, null, "default");
+    fgTab.usingGecko = true;
+    WebAutomationDriver bgDriver = new WebAutomationDriver(null, new WebAutomationDriver.AutomationHost() {
+      @Override public BrowserController.TabSession getActiveTab() { return fgTab; }
+      @Override public BrowserController.TabSession getTargetTab() { return bgGeckoTab; }
+      @Override public boolean isTargetTabActive() { return false; }
+      @Override public AgentOverlayView getOverlayView() { return null; }
+      @Override public UserscriptManager getUserscriptManager() { return null; }
+      @Override public void loadUrl(String url) {}
+      @Override public void emitLog(String log) {}
+      @Override public boolean isSomEnabled() { return false; }
+      @Override public boolean isDesktopMode() { return false; }
+      @Override public int getBlockedDeepLinksCount() { return 0; }
+      @Override public String getLastBlockedDeepLink() { return ""; }
+      @Override public int getTriggeredDownloadsCount() { return 0; }
+      @Override public String getLastTriggeredDownloadInfo() { return ""; }
+    });
+    JSONObject cssBgRes = bgDriver.dragWithOptionsSync(120, 240, 340, 240, "css", 500L, false);
+    assertNotNull(cssBgRes);
+    assertEquals("css", cssBgRes.optString("coordSpace"));
+    assertEquals("BG_DRAG_FAILED", cssBgRes.optString("error"));
+
+    JSONObject viewBgRes = bgDriver.dragWithOptionsSync(120, 240, 340, 240, "view", 500L, false);
+    assertNotNull(viewBgRes);
+    assertEquals("view", viewBgRes.optString("coordSpace"));
+    assertEquals("BG_DRAG_FAILED", viewBgRes.optString("error"));
+  }
+
   private static void deleteDirRecursive(File dir) {
     if (dir == null || !dir.exists()) return;
     File[] children = dir.listFiles();

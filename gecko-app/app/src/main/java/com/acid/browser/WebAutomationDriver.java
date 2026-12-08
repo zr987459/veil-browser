@@ -1887,13 +1887,51 @@ public class WebAutomationDriver {
         }
     }
 
-    private float getSafeWebViewScale(WebView wv) {
-        float scale = wv != null ? wv.getScale() : 0f;
-        if (scale <= 0.01f && mContext != null && mContext.getResources() != null
+    private float getDisplayDensity() {
+        float density = 0f;
+        if (mContext != null && mContext.getResources() != null
             && mContext.getResources().getDisplayMetrics() != null) {
-            scale = mContext.getResources().getDisplayMetrics().density;
+            density = mContext.getResources().getDisplayMetrics().density;
         }
-        return scale > 0.01f ? scale : 1.0f;
+        return density > 0.01f ? density : 1.0f;
+    }
+
+    private float getSafeWebViewScale(final WebView wv) {
+        if (wv == null) {
+            return getDisplayDensity();
+        }
+        float scale = 0f;
+        if (isMainLooper()) {
+            try {
+                scale = wv.getScale();
+            } catch (Throwable ignored) {}
+        } else if (mMainHandler != null) {
+            final float[] scaleRef = new float[] { 0f };
+            final CountDownLatch latch = new CountDownLatch(1);
+            boolean posted = false;
+            try {
+                posted = mMainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            scaleRef[0] = wv.getScale();
+                        } catch (Throwable ignored) {
+                        } finally {
+                            latch.countDown();
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+            if (posted) {
+                try {
+                    latch.await(1500, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                scale = scaleRef[0];
+            }
+        }
+        return scale > 0.01f ? scale : getDisplayDensity();
     }
 
     private int getDisplayWidthPx() {
@@ -2262,7 +2300,9 @@ public class WebAutomationDriver {
                 return err;
             }
             ensureBridgeInjectedSync();
-            final float fallbackScale = getSafeWebViewScale(bgTab.webView);
+            final float fallbackScale = bgTab.usingGecko
+                ? getDisplayDensity()
+                : getSafeWebViewScale(bgTab.webView);
             final float viewWidthPx = getDisplayWidthPx();
             String dragScript = "var vw=" + viewWidthPx + "; var iw=(window.visualViewport&&window.visualViewport.width)||window.innerWidth||document.documentElement.clientWidth||0; "
                 + "var sc=(vw>1&&iw>1)?(vw/iw):" + fallbackScale + "; "
@@ -2283,8 +2323,10 @@ public class WebAutomationDriver {
                 dragRaw = evaluateJsAsync(dragScript, evalTimeout);
                 parsedDrag = unwrapAsyncBridgeResult(dragRaw);
             }
-            mHost.emitLog("[DRAG-BG] (" + Math.round(fromViewX) + "," + Math.round(fromViewY) + ") -> ("
-                + Math.round(toViewX) + "," + Math.round(toViewY) + ") " + effDuration + "ms");
+            if (mHost != null) {
+                mHost.emitLog("[DRAG-BG] (" + Math.round(fromViewX) + "," + Math.round(fromViewY) + ") -> ("
+                    + Math.round(toViewX) + "," + Math.round(toViewY) + ") " + effDuration + "ms");
+            }
             if (parsedDrag != null) {
                 try {
                     parsedDrag.put("fromViewX", Math.round(fromViewX));
@@ -2995,6 +3037,60 @@ public class WebAutomationDriver {
         return dragRes;
     }
 
+    private JSONObject dragBackgroundCssSync(
+        final double fromCssX,
+        final double fromCssY,
+        final double toCssX,
+        final double toCssY,
+        long durationMs
+    ) {
+        if (mHost != null) mHost.notifyAiSyntheticClick();
+        final long effDuration = Math.max(120L, Math.min(3000L, durationMs));
+        final BrowserController.TabSession bgTab = resolveTargetTab();
+        if (bgTab == null || (!bgTab.usingGecko && bgTab.webView == null)) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", "NO_TARGET_TAB"); } catch (Exception ignored) {}
+            return err;
+        }
+        ensureBridgeInjectedSync();
+        String dragScript = "if (window.__acidBridge && typeof window.__acidBridge.jsDragAsync === 'function') { "
+            + "  return await window.__acidBridge.jsDragAsync("
+            + fromCssX + "," + fromCssY + "," + toCssX + "," + toCssY + "," + effDuration + "); "
+            + "} "
+            + "if (window.__acidBridge && typeof window.__acidBridge.jsDrag === 'function') { "
+            + "  return window.__acidBridge.jsDrag("
+            + fromCssX + "," + fromCssY + "," + toCssX + "," + toCssY + "," + effDuration + "); "
+            + "} "
+            + "return {ok:false,error:'BRIDGE_UNAVAILABLE'};";
+        long evalTimeout = Math.max(4000L, effDuration + 2500L);
+        String dragRaw = evaluateJsAsync(dragScript, evalTimeout);
+        JSONObject parsedDrag = unwrapAsyncBridgeResult(dragRaw);
+        if (parsedDrag != null && "BRIDGE_UNAVAILABLE".equals(parsedDrag.optString("error", ""))) {
+            injectBridgeScriptSync();
+            dragRaw = evaluateJsAsync(dragScript, evalTimeout);
+            parsedDrag = unwrapAsyncBridgeResult(dragRaw);
+        }
+        if (mHost != null) {
+            mHost.emitLog("[DRAG-BG-CSS] (" + Math.round(fromCssX) + "," + Math.round(fromCssY) + ") -> ("
+                + Math.round(toCssX) + "," + Math.round(toCssY) + ") " + effDuration + "ms");
+        }
+        if (parsedDrag != null) {
+            try {
+                if (!parsedDrag.has("duration_ms")) {
+                    parsedDrag.put("duration_ms", effDuration);
+                }
+            } catch (Exception ignored) {}
+            return parsedDrag;
+        }
+        JSONObject fallback = new JSONObject();
+        try {
+            fallback.put("ok", false);
+            fallback.put("error", "BG_DRAG_FAILED");
+            fallback.put("raw", dragRaw);
+        } catch (Exception ignored) {}
+        return fallback;
+    }
+
     private JSONObject resolveAndExecuteDragInternal(
         final double fromX,
         final double fromY,
@@ -3003,6 +3099,13 @@ public class WebAutomationDriver {
         final String space,
         final long durationMs
     ) {
+        if ("css".equals(space) && !isEffectiveTargetTabActive()) {
+            JSONObject dragRes = dragBackgroundCssSync(fromX, fromY, toX, toY, durationMs);
+            try {
+                dragRes.put("coordSpace", "css");
+            } catch (Exception ignored) {}
+            return dragRes;
+        }
         final ScreenshotCaptureHelper.ResolvedPoint fromPt;
         final ScreenshotCaptureHelper.ResolvedPoint toPt;
         if ("css".equals(space)) {
