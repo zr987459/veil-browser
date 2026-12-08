@@ -182,7 +182,7 @@ public class VeilGeckoPromptHelper implements GeckoSession.PromptDelegate {
     this.autoPromptPolicy = policy;
   }
 
-  public void setAutoPromptPolicy(@Nullable BiPredicate<GeckoSession, String> predicate) {
+  public void setAutoPromptPredicate(@Nullable BiPredicate<GeckoSession, String> predicate) {
     if (predicate == null) {
       this.autoPromptPolicy = null;
     } else {

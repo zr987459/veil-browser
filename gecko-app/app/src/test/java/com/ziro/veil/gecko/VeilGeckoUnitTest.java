@@ -3133,6 +3133,7 @@ public class VeilGeckoUnitTest {
     VeilGeckoPromptHelper helper = new VeilGeckoPromptHelper(null, null);
     assertFalse(helper.shouldAutoHandle(null, "alert"));
     helper.setAutoPromptPolicy((session, type) -> true);
+    helper.setAutoPromptPredicate((session, type) -> true);
     helper.recordDialog(null, "alert", "AlertTitle", "Session expired", "dismissed", true, 1000L);
     helper.recordDialog(null, "confirm", "ConfirmTitle", "Submit form?", "confirmed", true, 2000L);
 
