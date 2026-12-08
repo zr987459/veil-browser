@@ -18,7 +18,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -106,6 +109,7 @@ public class WebAutomationDriver {
             return tab != null && tab.geckoSessionOpen;
         }
         default void notifyAiSyntheticClick() {}
+        default boolean switchToTabForAutomation(int tabId) { return false; }
     }
 
     /** Outcome of {@link #resolveNavigationTarget}. */
@@ -2124,6 +2128,121 @@ public class WebAutomationDriver {
         up.recycle();
     }
 
+    public static final class DragStep {
+        public final float x;
+        public final float y;
+        public final long delayMs;
+
+        public DragStep(float x, float y, long delayMs) {
+            this.x = x;
+            this.y = y;
+            this.delayMs = delayMs;
+        }
+    }
+
+    public static final class HumanDragTrajectory {
+        public final long startPauseMs;
+        public final long endPauseMs;
+        public final List<DragStep> steps;
+
+        public HumanDragTrajectory(long startPauseMs, long endPauseMs, List<DragStep> steps) {
+            this.startPauseMs = startPauseMs;
+            this.endPauseMs = endPauseMs;
+            this.steps = steps;
+        }
+    }
+
+    public static double easeInOutCubic(double t) {
+        if (t <= 0.0) return 0.0;
+        if (t >= 1.0) return 1.0;
+        return t < 0.5 ? 4.0 * t * t * t : 1.0 - Math.pow(-2.0 * t + 2.0, 3.0) / 2.0;
+    }
+
+    public static HumanDragTrajectory buildHumanDragTrajectory(
+        float fromX,
+        float fromY,
+        float toX,
+        float toY,
+        long durationMs,
+        Random rng
+    ) {
+        Random r = rng != null ? rng : new Random();
+        long effDuration = Math.max(120L, Math.min(3000L, durationMs));
+        int stepCount = Math.max(22, Math.min(36, (int) Math.round(effDuration / 24.0)));
+        long startPauseMs = 45L + r.nextInt(41);
+        long endPauseMs = 60L + r.nextInt(61);
+        long moveBudget = Math.max(stepCount * 5L, effDuration - startPauseMs - endPauseMs);
+
+        double dx = toX - fromX;
+        double dy = toY - fromY;
+        double dist = Math.hypot(dx, dy);
+        double arcAmp = dist >= 20.0 ? ((r.nextBoolean() ? 1.0 : -1.0) * (1.2 + r.nextDouble() * 1.8)) : 0.0;
+        double overshootPx = dist >= 12.0 ? (1.5 + r.nextDouble() * 1.0) : 0.0;
+        double ux = dist > 0.001 ? dx / dist : 0.0;
+        double uy = dist > 0.001 ? dy / dist : 0.0;
+
+        double[] weights = new double[stepCount];
+        double weightSum = 0.0;
+        for (int i = 0; i < stepCount; i++) {
+            weights[i] = 0.7 + r.nextDouble() * 0.65;
+            weightSum += weights[i];
+        }
+
+        List<DragStep> steps = new ArrayList<DragStep>(stepCount);
+        for (int i = 1; i <= stepCount; i++) {
+            double t = (double) i / (double) stepCount;
+            double eased = easeInOutCubic(t);
+            double cx = fromX + dx * eased;
+            double cy = fromY + dy * eased;
+            if (i < stepCount) {
+                double arc = arcAmp * Math.sin(Math.PI * t);
+                double jitterY = (r.nextDouble() * 3.0) - 1.5;
+                cy += arc + jitterY;
+                if (overshootPx > 0.0 && t >= 0.82 && i <= stepCount - 2) {
+                    double overRatio = Math.sin(((t - 0.82) / 0.18) * Math.PI);
+                    cx += ux * overshootPx * overRatio;
+                    cy += uy * overshootPx * overRatio;
+                }
+            } else {
+                cx = toX;
+                cy = toY;
+            }
+            long stepDelay = Math.max(4L, Math.round((weights[i - 1] / weightSum) * moveBudget));
+            steps.add(new DragStep((float) cx, (float) cy, stepDelay));
+        }
+        return new HumanDragTrajectory(startPauseMs, endPauseMs, steps);
+    }
+
+    private static void dispatchHardwareFingerMotion(
+        final View targetView,
+        final long downTime,
+        final long eventTime,
+        final int action,
+        final float x,
+        final float y,
+        final float pressure
+    ) {
+        final MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[] {
+            new MotionEvent.PointerProperties()
+        };
+        props[0].id = 0;
+        props[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
+        final MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[] {
+            new MotionEvent.PointerCoords()
+        };
+        coords[0].x = x;
+        coords[0].y = y;
+        coords[0].pressure = pressure;
+        coords[0].size = 0.1f;
+
+        MotionEvent ev = MotionEvent.obtain(
+            downTime, eventTime, action,
+            1, props, coords, 0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0
+        );
+        targetView.dispatchTouchEvent(ev);
+        ev.recycle();
+    }
+
     public JSONObject dragCoordinateSync(
         final float fromViewX,
         final float fromViewY,
@@ -2145,28 +2264,37 @@ public class WebAutomationDriver {
             ensureBridgeInjectedSync();
             final float fallbackScale = getSafeWebViewScale(bgTab.webView);
             final float viewWidthPx = getDisplayWidthPx();
-            String dragRaw = evaluateBridgeCallWithRetry(
-                "(function(){ var vw=" + viewWidthPx + "; var iw=(window.visualViewport&&window.visualViewport.width)||window.innerWidth||document.documentElement.clientWidth||0; "
+            String dragScript = "var vw=" + viewWidthPx + "; var iw=(window.visualViewport&&window.visualViewport.width)||window.innerWidth||document.documentElement.clientWidth||0; "
                 + "var sc=(vw>1&&iw>1)?(vw/iw):" + fallbackScale + "; "
-                + "if (window.__acidBridge && window.__acidBridge.jsDrag) { "
-                + "  return JSON.stringify(window.__acidBridge.jsDrag("
-                + fromViewX + "/sc," + fromViewY + "/sc," + toViewX + "/sc," + toViewY + "/sc," + effDuration + ")); "
-                + "} return JSON.stringify({ok:false,error:'BRIDGE_UNAVAILABLE'}); })()",
-                Math.max(3000L, effDuration + 2000L)
-            );
+                + "if (window.__acidBridge && typeof window.__acidBridge.jsDragAsync === 'function') { "
+                + "  return await window.__acidBridge.jsDragAsync("
+                + fromViewX + "/sc," + fromViewY + "/sc," + toViewX + "/sc," + toViewY + "/sc," + effDuration + "); "
+                + "} "
+                + "if (window.__acidBridge && typeof window.__acidBridge.jsDrag === 'function') { "
+                + "  return window.__acidBridge.jsDrag("
+                + fromViewX + "/sc," + fromViewY + "/sc," + toViewX + "/sc," + toViewY + "/sc," + effDuration + "); "
+                + "} "
+                + "return {ok:false,error:'BRIDGE_UNAVAILABLE'};";
+            long evalTimeout = Math.max(4000L, effDuration + 2500L);
+            String dragRaw = evaluateJsAsync(dragScript, evalTimeout);
+            JSONObject parsedDrag = unwrapAsyncBridgeResult(dragRaw);
+            if (parsedDrag != null && "BRIDGE_UNAVAILABLE".equals(parsedDrag.optString("error", ""))) {
+                injectBridgeScriptSync();
+                dragRaw = evaluateJsAsync(dragScript, evalTimeout);
+                parsedDrag = unwrapAsyncBridgeResult(dragRaw);
+            }
             mHost.emitLog("[DRAG-BG] (" + Math.round(fromViewX) + "," + Math.round(fromViewY) + ") -> ("
                 + Math.round(toViewX) + "," + Math.round(toViewY) + ") " + effDuration + "ms");
-            try {
-                if (dragRaw != null && dragRaw.startsWith("{")) {
-                    JSONObject res = new JSONObject(dragRaw);
-                    res.put("fromViewX", Math.round(fromViewX));
-                    res.put("fromViewY", Math.round(fromViewY));
-                    res.put("toViewX", Math.round(toViewX));
-                    res.put("toViewY", Math.round(toViewY));
-                    res.put("duration_ms", effDuration);
-                    return res;
-                }
-            } catch (Exception ignored) {}
+            if (parsedDrag != null) {
+                try {
+                    parsedDrag.put("fromViewX", Math.round(fromViewX));
+                    parsedDrag.put("fromViewY", Math.round(fromViewY));
+                    parsedDrag.put("toViewX", Math.round(toViewX));
+                    parsedDrag.put("toViewY", Math.round(toViewY));
+                    parsedDrag.put("duration_ms", effDuration);
+                } catch (Exception ignored) {}
+                return parsedDrag;
+            }
             JSONObject fallback = new JSONObject();
             try {
                 fallback.put("ok", false);
@@ -2212,8 +2340,9 @@ public class WebAutomationDriver {
             return err;
         }
 
-        final int steps = Math.max(8, (int) (effDuration / 16L));
-        final long stepDelay = Math.max(10L, effDuration / steps);
+        final HumanDragTrajectory trajectory = buildHumanDragTrajectory(
+            fromViewX, fromViewY, toViewX, toViewY, effDuration, new Random()
+        );
         final long downTime = nowMs();
         final CountDownLatch downLatch = new CountDownLatch(1);
         mMainHandler.post(new Runnable() {
@@ -2226,9 +2355,9 @@ public class WebAutomationDriver {
                     if (overlay != null && pulseForeground) {
                         overlay.showClickPulse(fromViewX, fromViewY, "DRAG", true);
                     }
-                    MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, fromViewX, fromViewY, 0);
-                    view.dispatchTouchEvent(down);
-                    down.recycle();
+                    dispatchHardwareFingerMotion(
+                        view, downTime, downTime, MotionEvent.ACTION_DOWN, fromViewX, fromViewY, 1.0f
+                    );
                 } finally {
                     downLatch.countDown();
                 }
@@ -2236,20 +2365,18 @@ public class WebAutomationDriver {
         });
         try {
             downLatch.await(1000, TimeUnit.MILLISECONDS);
-            for (int i = 1; i <= steps; i++) {
-                final float progress = (float) i / (float) steps;
-                final float cx = fromViewX + (toViewX - fromViewX) * progress;
-                final float cy = fromViewY + (toViewY - fromViewY) * progress;
-                Thread.sleep(stepDelay);
+            Thread.sleep(trajectory.startPauseMs);
+            for (final DragStep step : trajectory.steps) {
+                Thread.sleep(step.delayMs);
                 final CountDownLatch moveLatch = new CountDownLatch(1);
                 mMainHandler.post(new Runnable() {
                     @Override
                     public void run() {
                         try {
                             long now = nowMs();
-                            MotionEvent move = MotionEvent.obtain(downTime, now, MotionEvent.ACTION_MOVE, cx, cy, 0);
-                            view.dispatchTouchEvent(move);
-                            move.recycle();
+                            dispatchHardwareFingerMotion(
+                                view, downTime, now, MotionEvent.ACTION_MOVE, step.x, step.y, 0.96f
+                            );
                         } finally {
                             moveLatch.countDown();
                         }
@@ -2257,31 +2384,35 @@ public class WebAutomationDriver {
                 });
                 moveLatch.await(500, TimeUnit.MILLISECONDS);
             }
+            Thread.sleep(trajectory.endPauseMs);
             final CountDownLatch upLatch = new CountDownLatch(1);
             mMainHandler.post(new Runnable() {
                 @Override
                 public void run() {
                     try {
                         long now = nowMs();
-                        MotionEvent up = MotionEvent.obtain(downTime, now, MotionEvent.ACTION_UP, toViewX, toViewY, 0);
-                        view.dispatchTouchEvent(up);
-                        up.recycle();
+                        dispatchHardwareFingerMotion(
+                            view, downTime, now, MotionEvent.ACTION_UP, toViewX, toViewY, 1.0f
+                        );
                     } finally {
                         upLatch.countDown();
                     }
                 }
             });
             upLatch.await(1000, TimeUnit.MILLISECONDS);
-            Thread.sleep(100);
+            Thread.sleep(80);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
         mHost.emitLog("[DRAG] (" + Math.round(fromViewX) + "," + Math.round(fromViewY) + ") -> ("
-            + Math.round(toViewX) + "," + Math.round(toViewY) + ") " + effDuration + "ms");
+            + Math.round(toViewX) + "," + Math.round(toViewY) + ") " + effDuration + "ms (" + trajectory.steps.size() + " steps)");
         JSONObject res = new JSONObject();
         try {
             res.put("ok", true);
             res.put("strategy", "ANDROID_NATIVE_DRAG");
+            res.put("tool_type", "FINGER");
+            res.put("source", "TOUCHSCREEN");
+            res.put("steps", trajectory.steps.size());
             res.put("fromViewX", Math.round(fromViewX));
             res.put("fromViewY", Math.round(fromViewY));
             res.put("toViewX", Math.round(toViewX));
@@ -2289,6 +2420,20 @@ public class WebAutomationDriver {
             res.put("duration_ms", effDuration);
         } catch (Exception ignored) {}
         return res;
+    }
+
+    private static JSONObject unwrapAsyncBridgeResult(String raw) {
+        if (raw == null || !raw.trim().startsWith("{")) return null;
+        try {
+            JSONObject outer = new JSONObject(raw);
+            if (outer.has("result") && outer.opt("result") instanceof JSONObject) {
+                return outer.getJSONObject("result");
+            }
+            if (outer.has("ok") && !outer.optBoolean("ok", true)) {
+                return outer;
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     public JSONObject pressKeySync(String key, String targetRef) {
@@ -2692,6 +2837,214 @@ public class WebAutomationDriver {
         return ScreenshotCaptureHelper.resolveClickCoordinates(
             frame, rawX, rawY, coordSpace, dimsRef[0], dimsRef[1], desktopRef[0]
         );
+    }
+
+    public ScreenshotCaptureHelper.ResolvedPoint resolveCssCoordinatesSync(
+        final double cssX,
+        final double cssY
+    ) {
+        if (Double.isNaN(cssX) || Double.isInfinite(cssX) || Double.isNaN(cssY) || Double.isInfinite(cssY)) {
+            return ScreenshotCaptureHelper.ResolvedPoint.error("INVALID_COORDINATE", "Coordinates must be finite numbers.");
+        }
+        float scale = resolveLiveCssScaleSync();
+        if (scale <= 0f) {
+            return ScreenshotCaptureHelper.ResolvedPoint.error("NO_TARGET_TAB", "Target tab is unavailable.");
+        }
+        return ScreenshotCaptureHelper.ResolvedPoint.success((float) (cssX * scale), (float) (cssY * scale), "css");
+    }
+
+    private float resolveLiveCssScaleSync() {
+        final BrowserController.TabSession tabOverride = mTargetTabOverride.get();
+        final int[] tabIdRef = new int[] { -1 };
+        final int[] viewWidthRef = new int[] { getDisplayWidthPx() };
+        final float[] fallbackScaleRef = new float[] { getSafeWebViewScale(null) };
+
+        Runnable readViewMeta = new Runnable() {
+            @Override
+            public void run() {
+                BrowserController.TabSession t = tabOverride != null ? tabOverride : (mHost != null ? mHost.getTargetTab() : null);
+                if (t == null) return;
+                tabIdRef[0] = t.id;
+                if (t.usingGecko) {
+                    View gv = mHost != null ? mHost.getGeckoTouchView(t) : null;
+                    if (gv != null && gv.getWidth() > 0) {
+                        viewWidthRef[0] = gv.getWidth();
+                    }
+                } else if (t.webView != null) {
+                    fallbackScaleRef[0] = getSafeWebViewScale(t.webView);
+                    if (t.webView.getWidth() > 0) {
+                        viewWidthRef[0] = t.webView.getWidth();
+                    }
+                }
+            }
+        };
+
+        if (isMainLooper() || mMainHandler == null) {
+            readViewMeta.run();
+        } else {
+            final CountDownLatch latch = new CountDownLatch(1);
+            final Runnable r = readViewMeta;
+            mMainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    try { r.run(); } finally { latch.countDown(); }
+                }
+            });
+            try {
+                latch.await(1500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (tabIdRef[0] <= 0) {
+            return -1f;
+        }
+        double cssVw = 0.0;
+        String rawVw = evaluateJsSync(
+            "(function(){try{return String((window.visualViewport&&window.visualViewport.width)||window.innerWidth||document.documentElement.clientWidth||0);}catch(e){return '0';}})()",
+            1000L
+        );
+        if (rawVw != null) {
+            try {
+                cssVw = Double.parseDouble(rawVw.trim());
+            } catch (NumberFormatException ignored) {}
+        }
+        int gvWidth = viewWidthRef[0];
+        if (gvWidth > 1 && cssVw > 1.0) {
+            return (float) (gvWidth / cssVw);
+        }
+        return fallbackScaleRef[0];
+    }
+
+    public JSONObject dragWithOptionsSync(
+        final double fromX,
+        final double fromY,
+        final double toX,
+        final double toY,
+        final String coordSpace,
+        final long durationMs,
+        final boolean trusted
+    ) {
+        if (Double.isNaN(fromX) || Double.isInfinite(fromX)
+            || Double.isNaN(fromY) || Double.isInfinite(fromY)
+            || Double.isNaN(toX) || Double.isInfinite(toX)
+            || Double.isNaN(toY) || Double.isInfinite(toY)) {
+            JSONObject err = new JSONObject();
+            try {
+                err.put("ok", false);
+                err.put("error", "INVALID_COORDINATE");
+                err.put("message", "Drag coordinates must be finite numbers.");
+            } catch (Exception ignored) {}
+            return err;
+        }
+        final String space = coordSpace != null ? coordSpace.trim().toLowerCase(Locale.US) : "auto";
+        final BrowserController.TabSession targetTab = resolveTargetTab();
+        if (targetTab == null || (!targetTab.usingGecko && targetTab.webView == null)) {
+            JSONObject err = new JSONObject();
+            try { err.put("ok", false); err.put("error", "NO_TARGET_TAB"); } catch (Exception ignored) {}
+            return err;
+        }
+        final BrowserController.TabSession activeBefore = mHost != null ? mHost.getActiveTab() : null;
+        final boolean alreadyForeground = activeBefore != null && activeBefore.id == targetTab.id;
+        final boolean needFlash = trusted && !alreadyForeground;
+        final int previousActiveTabId = activeBefore != null ? activeBefore.id : -1;
+
+        if (needFlash) {
+            if (mHost == null || !mHost.switchToTabForAutomation(targetTab.id)) {
+                JSONObject err = new JSONObject();
+                try {
+                    err.put("ok", false);
+                    err.put("error", "FLASH_SWITCH_FAILED");
+                    err.put("message", "Failed to temporarily switch target tab to foreground for trusted hardware drag.");
+                } catch (Exception ignored) {}
+                return err;
+            }
+            try {
+                try {
+                    Thread.sleep(150L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                JSONObject dragRes = resolveAndExecuteDragInternal(
+                    fromX, fromY, toX, toY, space, durationMs
+                );
+                try {
+                    dragRes.put("mode", "hardware_trusted_flash");
+                    dragRes.put("flash_switched", true);
+                    if (previousActiveTabId > 0) {
+                        dragRes.put("restored_tab_id", previousActiveTabId);
+                    }
+                } catch (Exception ignored) {}
+                return dragRes;
+            } finally {
+                if (previousActiveTabId > 0) {
+                    mHost.switchToTabForAutomation(previousActiveTabId);
+                }
+            }
+        }
+
+        JSONObject dragRes = resolveAndExecuteDragInternal(
+            fromX, fromY, toX, toY, space, durationMs
+        );
+        if (trusted) {
+            try {
+                dragRes.put("mode", "hardware_trusted_foreground");
+                dragRes.put("flash_switched", false);
+            } catch (Exception ignored) {}
+        }
+        return dragRes;
+    }
+
+    private JSONObject resolveAndExecuteDragInternal(
+        final double fromX,
+        final double fromY,
+        final double toX,
+        final double toY,
+        final String space,
+        final long durationMs
+    ) {
+        final ScreenshotCaptureHelper.ResolvedPoint fromPt;
+        final ScreenshotCaptureHelper.ResolvedPoint toPt;
+        if ("css".equals(space)) {
+            float scale = resolveLiveCssScaleSync();
+            if (scale <= 0f) {
+                JSONObject err = new JSONObject();
+                try { err.put("ok", false); err.put("error", "NO_TARGET_TAB"); } catch (Exception ignored) {}
+                return err;
+            }
+            fromPt = ScreenshotCaptureHelper.ResolvedPoint.success(
+                (float) (fromX * scale), (float) (fromY * scale), "css"
+            );
+            toPt = ScreenshotCaptureHelper.ResolvedPoint.success(
+                (float) (toX * scale), (float) (toY * scale), "css"
+            );
+        } else {
+            fromPt = resolveClickCoordinates(fromX, fromY, space);
+            if (!fromPt.ok) {
+                JSONObject err = new JSONObject();
+                try {
+                    err.put("ok", false);
+                    err.put("error", fromPt.errorCode);
+                    err.put("message", fromPt.errorMessage);
+                } catch (Exception ignored) {}
+                return err;
+            }
+            toPt = resolveClickCoordinates(toX, toY, space);
+            if (!toPt.ok) {
+                JSONObject err = new JSONObject();
+                try {
+                    err.put("ok", false);
+                    err.put("error", toPt.errorCode);
+                    err.put("message", toPt.errorMessage);
+                } catch (Exception ignored) {}
+                return err;
+            }
+        }
+        JSONObject dragRes = dragCoordinateSync(fromPt.viewX, fromPt.viewY, toPt.viewX, toPt.viewY, durationMs);
+        try {
+            dragRes.put("coordSpace", fromPt.coordSpaceUsed);
+        } catch (Exception ignored) {}
+        return dragRes;
     }
 
     /**

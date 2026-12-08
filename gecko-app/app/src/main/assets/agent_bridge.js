@@ -1837,6 +1837,124 @@
         };
     }
 
+    function easeInOutCubic(t) {
+        return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    }
+
+    function buildHumanDragPlan(fx, fy, tx, ty, durationMs) {
+        const effDur = Math.max(180, Math.min(3000, Number(durationMs) || 750));
+        const dx = tx - fx;
+        const dy = ty - fy;
+        const dist = Math.hypot(dx, dy);
+        const steps = Math.max(16, Math.min(32, Math.round(effDur / 28)));
+        const startPauseMs = Math.round(45 + Math.random() * 40);
+        const endPauseMs = Math.round(60 + Math.random() * 60);
+        const moveBudget = Math.max(steps * 6, effDur - startPauseMs - endPauseMs);
+        const arcAmp = dist >= 20 ? ((Math.random() < 0.5 ? -1 : 1) * (1.2 + Math.random() * 1.8)) : 0;
+        const overshootPx = dist >= 12 ? (1.5 + Math.random() * 1.0) : 0;
+        const ux = dist > 0.001 ? dx / dist : 0;
+        const uy = dist > 0.001 ? dy / dist : 0;
+
+        const rawWeights = [];
+        let weightSum = 0;
+        for (let i = 0; i < steps; i++) {
+            const w = 0.7 + Math.random() * 0.65;
+            rawWeights.push(w);
+            weightSum += w;
+        }
+
+        const points = [];
+        for (let i = 1; i <= steps; i++) {
+            const t = i / steps;
+            const eased = easeInOutCubic(t);
+            let cx = fx + dx * eased;
+            let cy = fy + dy * eased;
+            if (i < steps) {
+                const arc = arcAmp * Math.sin(Math.PI * t);
+                const jitterY = (Math.random() * 3.0) - 1.5;
+                cy += arc + jitterY;
+                if (overshootPx > 0 && t >= 0.82 && i <= steps - 2) {
+                    const overRatio = Math.sin(((t - 0.82) / 0.18) * Math.PI);
+                    cx += ux * overshootPx * overRatio;
+                    cy += uy * overshootPx * overRatio;
+                }
+            } else {
+                cx = tx;
+                cy = ty;
+            }
+            const delayMs = Math.max(4, Math.round((rawWeights[i - 1] / weightSum) * moveBudget));
+            points.push({ x: cx, y: cy, delayMs: delayMs });
+        }
+        return {
+            effDur: effDur,
+            startPauseMs: startPauseMs,
+            endPauseMs: endPauseMs,
+            points: points
+        };
+    }
+
+    function dispatchDragTouchAndPointer(el, elWin, phase, x, y) {
+        const buttons = phase === 'end' ? 0 : 1;
+        const ptrOpts = {
+            bubbles: true,
+            cancelable: true,
+            view: elWin,
+            clientX: x,
+            clientY: y,
+            buttons: buttons,
+            pointerId: 1,
+            pointerType: 'touch',
+            isPrimary: true
+        };
+        const mouseOpts = {
+            bubbles: true,
+            cancelable: true,
+            view: elWin,
+            clientX: x,
+            clientY: y,
+            buttons: buttons
+        };
+        if (typeof elWin.Touch === 'function' && typeof elWin.TouchEvent === 'function') {
+            try {
+                const tObj = new elWin.Touch({
+                    identifier: 0,
+                    target: el,
+                    clientX: x,
+                    clientY: y,
+                    screenX: x,
+                    screenY: y,
+                    pageX: x + (elWin.scrollX || 0),
+                    pageY: y + (elWin.scrollY || 0),
+                    radiusX: 12,
+                    radiusY: 12,
+                    force: phase === 'end' ? 0 : 1
+                });
+                const tType = phase === 'start' ? 'touchstart' : (phase === 'move' ? 'touchmove' : 'touchend');
+                const activeTouches = phase === 'end' ? [] : [tObj];
+                el.dispatchEvent(new elWin.TouchEvent(tType, {
+                    bubbles: true,
+                    cancelable: true,
+                    view: elWin,
+                    touches: activeTouches,
+                    targetTouches: activeTouches,
+                    changedTouches: [tObj]
+                }));
+            } catch (e) {}
+        }
+        if (phase === 'start') {
+            try { el.dispatchEvent(new PointerEvent('pointerover', ptrOpts)); } catch (e) {}
+            try { el.dispatchEvent(new MouseEvent('mouseover', mouseOpts)); } catch (e) {}
+            try { el.dispatchEvent(new PointerEvent('pointerdown', ptrOpts)); } catch (e) {}
+            try { el.dispatchEvent(new MouseEvent('mousedown', mouseOpts)); } catch (e) {}
+        } else if (phase === 'move') {
+            try { el.dispatchEvent(new PointerEvent('pointermove', ptrOpts)); } catch (e) {}
+            try { el.dispatchEvent(new MouseEvent('mousemove', mouseOpts)); } catch (e) {}
+        } else {
+            try { el.dispatchEvent(new PointerEvent('pointerup', ptrOpts)); } catch (e) {}
+            try { el.dispatchEvent(new MouseEvent('mouseup', mouseOpts)); } catch (e) {}
+        }
+    }
+
     function jsDrag(fromCssX, fromCssY, toCssX, toCssY, durationMs) {
         const fx = Number(fromCssX);
         const fy = Number(fromCssY);
@@ -1852,38 +1970,74 @@
         const elDoc = el.ownerDocument || document;
         const elWin = elDoc.defaultView || window;
         const revBefore = documentRevision;
-        const startOpts = { bubbles: true, cancelable: true, view: elWin, clientX: fx, clientY: fy, buttons: 1 };
-        try { el.dispatchEvent(new PointerEvent('pointerover', startOpts)); } catch (e) {}
-        try { el.dispatchEvent(new MouseEvent('mouseover', startOpts)); } catch (e) {}
-        try { el.dispatchEvent(new PointerEvent('pointerdown', startOpts)); } catch (e) {}
-        try { el.dispatchEvent(new MouseEvent('mousedown', startOpts)); } catch (e) {}
-
-        const steps = 8;
-        for (let i = 1; i <= steps; i++) {
-            const p = i / steps;
-            const cx = fx + (tx - fx) * p;
-            const cy = fy + (ty - fy) * p;
-            const moveOpts = { bubbles: true, cancelable: true, view: elWin, clientX: cx, clientY: cy, buttons: 1 };
-            try { el.dispatchEvent(new PointerEvent('pointermove', moveOpts)); } catch (e) {}
-            try { el.dispatchEvent(new MouseEvent('mousemove', moveOpts)); } catch (e) {}
+        const plan = buildHumanDragPlan(fx, fy, tx, ty, durationMs);
+        dispatchDragTouchAndPointer(el, elWin, 'start', fx, fy);
+        for (let i = 0; i < plan.points.length; i++) {
+            const pt = plan.points[i];
+            dispatchDragTouchAndPointer(el, elWin, 'move', pt.x, pt.y);
         }
-
         const endEl = document.elementFromPoint(tx, ty) || el;
-        const endOpts = { bubbles: true, cancelable: true, view: elWin, clientX: tx, clientY: ty, buttons: 0 };
-        try { endEl.dispatchEvent(new PointerEvent('pointerup', endOpts)); } catch (e) {}
-        try { endEl.dispatchEvent(new MouseEvent('mouseup', endOpts)); } catch (e) {}
+        dispatchDragTouchAndPointer(endEl, elWin, 'end', tx, ty);
         const revAfter = documentRevision;
         return {
             ok: true,
             strategy: 'DOM_SYNTHETIC_DRAG',
             targetTag: (el.tagName || '').toLowerCase(),
+            steps: plan.points.length,
             fromCssX: Math.round(fx),
             fromCssY: Math.round(fy),
             toCssX: Math.round(tx),
             toCssY: Math.round(ty),
-            duration_ms: Number(durationMs) || 450,
+            duration_ms: plan.effDur,
             dom_mutations: Math.max(0, revAfter - revBefore)
         };
+    }
+
+    function jsDragAsync(fromCssX, fromCssY, toCssX, toCssY, durationMs) {
+        const fx = Number(fromCssX);
+        const fy = Number(fromCssY);
+        const tx = Number(toCssX);
+        const ty = Number(toCssY);
+        if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(tx) || !Number.isFinite(ty)) {
+            return Promise.resolve({ ok: false, error: 'INVALID_COORDINATE' });
+        }
+        const el = document.elementFromPoint(fx, fy) || document.body || document.documentElement;
+        if (!el) {
+            return Promise.resolve({ ok: false, error: 'ELEMENT_NOT_FOUND' });
+        }
+        const elDoc = el.ownerDocument || document;
+        const elWin = elDoc.defaultView || window;
+        const revBefore = documentRevision;
+        const plan = buildHumanDragPlan(fx, fy, tx, ty, durationMs);
+        const sleep = (ms) => typeof setTimeout === 'function'
+            ? new Promise((resolve) => setTimeout(resolve, ms))
+            : Promise.resolve();
+
+        return (async function () {
+            dispatchDragTouchAndPointer(el, elWin, 'start', fx, fy);
+            await sleep(plan.startPauseMs);
+            for (let i = 0; i < plan.points.length; i++) {
+                const pt = plan.points[i];
+                await sleep(pt.delayMs);
+                dispatchDragTouchAndPointer(el, elWin, 'move', pt.x, pt.y);
+            }
+            await sleep(plan.endPauseMs);
+            const endEl = document.elementFromPoint(tx, ty) || el;
+            dispatchDragTouchAndPointer(endEl, elWin, 'end', tx, ty);
+            const revAfter = documentRevision;
+            return {
+                ok: true,
+                strategy: 'DOM_SYNTHETIC_DRAG_ASYNC',
+                targetTag: (el.tagName || '').toLowerCase(),
+                steps: plan.points.length,
+                fromCssX: Math.round(fx),
+                fromCssY: Math.round(fy),
+                toCssX: Math.round(tx),
+                toCssY: Math.round(ty),
+                duration_ms: plan.effDur,
+                dom_mutations: Math.max(0, revAfter - revBefore)
+            };
+        })();
     }
 
     // 10. React / Vue Safe Form Input Setter (Zero Soft-Keyboard Popup)
@@ -2650,6 +2804,7 @@
         jsClick: jsClick,
         jsClickAt: jsClickAt,
         jsDrag: jsDrag,
+        jsDragAsync: jsDragAsync,
         fill: fill,
         fillForm: fillForm,
         selectOption: selectOption,

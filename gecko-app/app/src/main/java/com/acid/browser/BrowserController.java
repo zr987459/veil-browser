@@ -266,6 +266,9 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
     private VeilGeckoRuntime mGeckoRuntime = null;
     private VeilGeckoExtensionManager mGeckoExtManager = null;
     private VeilGeckoPromptHelper mGeckoPromptHelper = null;
+    public static final long TAB_AUTOMATED_WINDOW_MS = 30_000L;
+    private final ConcurrentHashMap<Integer, Long> mAutomatedTabTimestamps =
+        new ConcurrentHashMap<Integer, Long>();
     private volatile boolean mGeckoFullscreen = false;
     private volatile boolean mPausedWhileGeckoVisible = false;
     private volatile boolean mInBackground = false;
@@ -587,6 +590,15 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
                         }
                     }
                 );
+                mGeckoPromptHelper.setAutoPromptPolicy(new VeilGeckoPromptHelper.AutoPromptPolicy() {
+                    @Override
+                    public boolean shouldAutoHandle(
+                        @androidx.annotation.NonNull GeckoSession session,
+                        @androidx.annotation.NonNull String promptType
+                    ) {
+                        return shouldAutoHandleGeckoPrompt(session);
+                    }
+                });
                 mGeckoExtManager = new VeilGeckoExtensionManager(
                     act,
                     mGeckoRuntime.getRuntime(),
@@ -3332,6 +3344,57 @@ public class BrowserController implements WebAutomationDriver.AutomationHost {
         } catch (Exception e) {
             Log.w(TAG, "Failed to capture tab thumbnail", e);
         }
+    }
+
+    @Override
+    public boolean switchToTabForAutomation(int tabId) {
+        return switchToTab(tabId);
+    }
+
+    public void markTabAutomated(int tabId) {
+        if (tabId > 0) {
+            mAutomatedTabTimestamps.put(tabId, System.currentTimeMillis());
+        }
+    }
+
+    public static boolean shouldAutoHandlePromptForTab(
+        boolean isForegroundActive,
+        long lastAutomatedMs,
+        long nowMs
+    ) {
+        if (!isForegroundActive) {
+            return true;
+        }
+        return lastAutomatedMs > 0L && (nowMs - lastAutomatedMs) <= TAB_AUTOMATED_WINDOW_MS;
+    }
+
+    public TabSession findTabByGeckoSession(GeckoSession session) {
+        if (session == null) return null;
+        for (TabSession t : mTabs) {
+            if (t != null && t.geckoSession == session) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    public boolean shouldAutoHandleGeckoPrompt(GeckoSession session) {
+        if (session == null) return false;
+        TabSession tab = findTabByGeckoSession(session);
+        if (tab == null) {
+            return mActiveTab == null || mActiveTab.geckoSession != session;
+        }
+        boolean isForeground = (mActiveTab != null && mActiveTab.id == tab.id);
+        Long ts = mAutomatedTabTimestamps.get(tab.id);
+        return shouldAutoHandlePromptForTab(
+            isForeground,
+            ts != null ? ts.longValue() : 0L,
+            System.currentTimeMillis()
+        );
+    }
+
+    public VeilGeckoPromptHelper getGeckoPromptHelper() {
+        return mGeckoPromptHelper;
     }
 
     public boolean switchToTab(final int tabId) {

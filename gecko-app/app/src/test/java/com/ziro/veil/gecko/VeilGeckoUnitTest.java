@@ -2975,8 +2975,8 @@ public class VeilGeckoUnitTest {
     int nyOff = envSanitize.getInt("timezoneOffsetMin");
     assertTrue("Expected America/New_York offset 240 or 300, got " + nyOff, nyOff == 240 || nyOff == 300);
 
-    assertEquals(20027, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.26", BuildInfo.VERSION_NAME);
+    assertEquals(20028, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.27", BuildInfo.VERSION_NAME);
 
     File manifestFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/manifest.json");
     String manifestSrc = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
@@ -2996,8 +2996,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta24XrayWrapperFixesAndContainerProfileActionsContract() throws Exception {
-    assertEquals(20027, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.26", BuildInfo.VERSION_NAME);
+    assertEquals(20028, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.27", BuildInfo.VERSION_NAME);
 
     // 1. fp_stealth.js XrayWrapper, safeApply, content.XMLHttpRequest & compartment isolation source contracts
     File stealthFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/fp_stealth.js");
@@ -3122,6 +3122,178 @@ public class VeilGeckoUnitTest {
         rtSrc.contains("CookieBehavior.ACCEPT_ALL"));
     assertTrue("set_mode must route explicit tab_id via setDesktopModeForTab",
         toolsSrc.contains("mController.setDesktopModeForTab("));
+  }
+
+  @Test
+  public void beta27DialogsHumanDragAndXrayDocElementContracts() throws Exception {
+    assertEquals(20028, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.27", BuildInfo.VERSION_NAME);
+
+    // 1. VeilGeckoPromptHelper dialog event buffer, consume semantics & AutoPromptPolicy contracts
+    VeilGeckoPromptHelper helper = new VeilGeckoPromptHelper(null, null);
+    assertFalse(helper.shouldAutoHandle(null, "alert"));
+    helper.setAutoPromptPolicy((session, type) -> true);
+    helper.recordDialog(null, "alert", "AlertTitle", "Session expired", "dismissed", true, 1000L);
+    helper.recordDialog(null, "confirm", "ConfirmTitle", "Submit form?", "confirmed", true, 2000L);
+
+    VeilGeckoPromptHelper.DialogEvent last = helper.getLastDialog(null);
+    assertNotNull(last);
+    assertEquals("confirm", last.type);
+    assertEquals("Submit form?", last.message);
+    assertEquals("confirmed", last.action);
+    assertTrue(last.autoHandled);
+
+    List<VeilGeckoPromptHelper.DialogEvent> peeked = helper.getRecentDialogs(null, 10);
+    assertEquals(2, peeked.size());
+    assertEquals("alert", peeked.get(0).type);
+    assertEquals("confirm", peeked.get(1).type);
+
+    List<VeilGeckoPromptHelper.DialogEvent> consumedOne = helper.consumeRecentDialogs(null, 1);
+    assertEquals(1, consumedOne.size());
+    assertEquals("confirm", consumedOne.get(0).type);
+    assertEquals("alert", helper.getLastDialog(null).type);
+
+    List<VeilGeckoPromptHelper.DialogEvent> consumedRest = helper.consumeRecentDialogs(null, 10);
+    assertEquals(1, consumedRest.size());
+    assertNull(helper.getLastDialog(null));
+
+    for (int i = 0; i < 25; i++) {
+      helper.recordDialog(null, "alert", "", "msg-" + i, "dismissed", true, 3000L + i);
+    }
+    List<VeilGeckoPromptHelper.DialogEvent> capped = helper.getRecentDialogs(null, 50);
+    assertEquals(20, capped.size());
+    assertEquals("msg-5", capped.get(0).message);
+    assertEquals("msg-24", capped.get(19).message);
+
+    // 2. BrowserController 30s automated-window & background auto-handle policy
+    long now = 1_000_000L;
+    assertTrue("Background tab must auto-handle prompts",
+        BrowserController.shouldAutoHandlePromptForTab(false, 0L, now));
+    assertFalse("Foreground manual tab (never automated) must still show AlertDialog",
+        BrowserController.shouldAutoHandlePromptForTab(true, 0L, now));
+    assertTrue("Foreground tab automated within 30s must auto-handle prompts",
+        BrowserController.shouldAutoHandlePromptForTab(true, now - 5_000L, now));
+    assertFalse("Foreground tab automated >30s ago must revert to manual AlertDialog",
+        BrowserController.shouldAutoHandlePromptForTab(true, now - 45_000L, now));
+
+    // 3. AcidSandboxTools schema, markTabAutomated, last_dialog & dialogs action contracts
+    assertTrue(AcidSandboxTools.shouldMarkTabAutomated("eval"));
+    assertTrue(AcidSandboxTools.shouldMarkTabAutomated("click"));
+    assertTrue(AcidSandboxTools.shouldMarkTabAutomated("drag"));
+    assertTrue(AcidSandboxTools.shouldMarkTabAutomated("observe"));
+    assertTrue(AcidSandboxTools.shouldMarkTabAutomated("read"));
+    assertFalse(AcidSandboxTools.shouldMarkTabAutomated("containers"));
+
+    VeilGeckoPromptHelper.DialogEvent recentAuto =
+        new VeilGeckoPromptHelper.DialogEvent("alert", "Notice", "Done!", "dismissed", true, now - 1200L);
+    JSONObject lastDlgJson = AcidSandboxTools.buildLastDialogJson(recentAuto, now, 60_000L);
+    assertNotNull(lastDlgJson);
+    assertEquals("alert", lastDlgJson.getString("type"));
+    assertEquals("Done!", lastDlgJson.getString("message"));
+    assertEquals(1200L, lastDlgJson.getLong("age_ms"));
+    assertNull("Stale >60s dialog must not be attached",
+        AcidSandboxTools.buildLastDialogJson(recentAuto, now + 70_000L, 60_000L));
+    assertNull("Manual non-auto-handled dialog must not be attached as auto last_dialog",
+        AcidSandboxTools.buildLastDialogJson(
+            new VeilGeckoPromptHelper.DialogEvent("alert", "", "Manual", "dismissed", false, now),
+            now, 60_000L));
+
+    JSONArray mcpTools = AcidSandboxTools.buildMcpToolsList();
+    JSONObject mcpBrowser = null;
+    for (int i = 0; i < mcpTools.length(); i++) {
+      JSONObject t = mcpTools.getJSONObject(i);
+      if ("browser".equals(t.optString("name"))) mcpBrowser = t;
+    }
+    assertNotNull(mcpBrowser);
+    JSONObject props = mcpBrowser.getJSONObject("inputSchema").getJSONObject("properties");
+    assertTrue(props.has("trusted"));
+    assertTrue(props.getJSONObject("action").getJSONArray("enum").toString().contains("\"dialogs\""));
+    assertTrue(props.getJSONObject("coord_space").getJSONArray("enum").toString().contains("\"css\""));
+
+    File promptFile = resolveGeckoAppFile("src/main/java/com/ziro/veil/gecko/VeilGeckoPromptHelper.java");
+    String promptSrc = new String(Files.readAllBytes(promptFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(promptSrc.contains("shouldAutoHandle(session, \"alert\")"));
+    assertTrue(promptSrc.contains("shouldAutoHandle(session, \"confirm\")"));
+    assertTrue(promptSrc.contains("prompt.confirm(ButtonPrompt.Type.POSITIVE)"));
+    assertTrue(promptSrc.contains("shouldAutoHandle(session, \"prompt\")"));
+
+    File toolsFile = resolveGeckoAppFile("src/main/java/com/acid/browser/AcidSandboxTools.java");
+    String toolsSrc = new String(Files.readAllBytes(toolsFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(toolsSrc.contains("\"dialogs\".equals(action)"));
+    assertTrue(toolsSrc.contains("mController.markTabAutomated(trackedTabId)"));
+    assertTrue(toolsSrc.contains("dragWithOptionsSync("));
+
+    // 4. WebAutomationDriver human drag trajectory, finger MotionEvent & trusted flash-switch contracts
+    WebAutomationDriver.HumanDragTrajectory traj = WebAutomationDriver.buildHumanDragTrajectory(
+        100f, 300f, 340f, 300f, 750L, new java.util.Random(42L));
+    assertTrue("Expected 22..36 steps, got " + traj.steps.size(),
+        traj.steps.size() >= 22 && traj.steps.size() <= 36);
+    assertTrue("Expected startPauseMs in 45..85, got " + traj.startPauseMs,
+        traj.startPauseMs >= 45L && traj.startPauseMs <= 85L);
+    assertTrue("Expected endPauseMs in 60..120, got " + traj.endPauseMs,
+        traj.endPauseMs >= 60L && traj.endPauseMs <= 120L);
+    WebAutomationDriver.DragStep firstStep = traj.steps.get(0);
+    WebAutomationDriver.DragStep midStep = traj.steps.get(traj.steps.size() / 2);
+    WebAutomationDriver.DragStep prevMid = traj.steps.get(traj.steps.size() / 2 - 1);
+    WebAutomationDriver.DragStep finalStep = traj.steps.get(traj.steps.size() - 1);
+    assertTrue("Middle step must move faster than ease-in start step",
+        (midStep.x - prevMid.x) > (firstStep.x - 100f));
+    assertEquals(340f, finalStep.x, 0.001f);
+    assertEquals(300f, finalStep.y, 0.001f);
+    boolean hasYVariation = false;
+    for (int i = 0; i < traj.steps.size() - 1; i++) {
+      if (Math.abs(traj.steps.get(i).y - 300f) > 0.05f) {
+        hasYVariation = true;
+        break;
+      }
+    }
+    assertTrue("Human drag trajectory must include subtle non-linear Y arc/jitter", hasYVariation);
+
+    BrowserController.TabSession bgTab = new BrowserController.TabSession(22, null, "c1");
+    bgTab.usingGecko = true;
+    bgTab.url = "https://captcha.example.com";
+    BrowserController.TabSession fgTab = new BrowserController.TabSession(1, null, "default");
+    fgTab.usingGecko = true;
+    final AtomicInteger switchCalls = new AtomicInteger(0);
+    WebAutomationDriver flashFailDriver = new WebAutomationDriver(null, new WebAutomationDriver.AutomationHost() {
+      @Override public BrowserController.TabSession getActiveTab() { return fgTab; }
+      @Override public BrowserController.TabSession getTargetTab() { return bgTab; }
+      @Override public boolean isTargetTabActive() { return false; }
+      @Override public AgentOverlayView getOverlayView() { return null; }
+      @Override public UserscriptManager getUserscriptManager() { return null; }
+      @Override public void loadUrl(String url) {}
+      @Override public void emitLog(String log) {}
+      @Override public boolean isSomEnabled() { return false; }
+      @Override public boolean isDesktopMode() { return false; }
+      @Override public int getBlockedDeepLinksCount() { return 0; }
+      @Override public String getLastBlockedDeepLink() { return ""; }
+      @Override public int getTriggeredDownloadsCount() { return 0; }
+      @Override public String getLastTriggeredDownloadInfo() { return ""; }
+      @Override public boolean switchToTabForAutomation(int tabId) {
+        switchCalls.incrementAndGet();
+        return false;
+      }
+    });
+    JSONObject nanErr = flashFailDriver.dragWithOptionsSync(Double.NaN, 10, 100, 10, "css", 750L, false);
+    assertFalse(nanErr.optBoolean("ok", true));
+    assertEquals("INVALID_COORDINATE", nanErr.optString("error"));
+    JSONObject flashErr = flashFailDriver.dragWithOptionsSync(50, 200, 250, 200, "view", 750L, true);
+    assertFalse(flashErr.optBoolean("ok", true));
+    assertEquals("FLASH_SWITCH_FAILED", flashErr.optString("error"));
+    assertEquals(1, switchCalls.get());
+
+    File driverFile = resolveGeckoAppFile("src/main/java/com/acid/browser/WebAutomationDriver.java");
+    String driverSrc = new String(Files.readAllBytes(driverFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue(driverSrc.contains("MotionEvent.TOOL_TYPE_FINGER"));
+    assertTrue(driverSrc.contains("InputDevice.SOURCE_TOUCHSCREEN"));
+    assertTrue(driverSrc.contains("hardware_trusted_flash"));
+    assertTrue(driverSrc.contains("jsDragAsync"));
+
+    // 5. fp_stealth.js Xray-safe documentElement identity contract
+    File stealthFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/fp_stealth.js");
+    String stealthSrc = new String(Files.readAllBytes(stealthFile.toPath()), StandardCharsets.UTF_8);
+    assertTrue("fp_stealth.js must unwrap Xray wrappers via isDocElement for clientWidth/Height",
+        stealthSrc.contains("function isDocElement(") && stealthSrc.contains("el.wrappedJSObject || el"));
   }
 
   private static void deleteDirRecursive(File dir) {

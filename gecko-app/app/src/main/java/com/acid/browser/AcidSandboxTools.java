@@ -125,11 +125,12 @@ public class AcidSandboxTools {
                     "- 'fill': Fill text into input/textarea/contenteditable ('ref' or 'selector'; accepts 'text' or alias 'value'). React/Vue safe. Optional 'submit'=true.\n" +
                     "- 'select': Choose option in <select> dropdown 'ref' by value or visible label (accepts 'text' or alias 'value').\n" +
                     "- 'scroll': Scroll viewport ('direction': 'down'|'up'|'top'|'bottom', 'amount': 0.8).\n" +
-                    "- 'drag': Perform native touch drag gesture from ('from_x','from_y') to ('to_x','to_y') using 'coord_space' (default 'auto') over 'duration_ms' (default 450).\n" +
+                    "- 'drag': Perform human-like touch drag gesture from ('from_x','from_y') to ('to_x','to_y') using 'coord_space' (default 'auto'; supports 'css') over 'duration_ms' (default 650-900ms). Pass 'trusted'=true on a background tab to flash-switch (<1.3s) for true hardware Touchscreen MotionEvent (isTrusted:true) and restore the active tab.\n" +
                     "- 'press': Dispatch keyboard key event ('key', e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'Space') optionally focusing 'ref' first.\n" +
                     "- 'batch': Execute an array of sequential browser 'steps' (e.g. fill + fill + click + wait) in one round-trip, returning per-step receipts and a single final observation snapshot (unless 'skip_observe'=true).\n" +
                     "- 'wait': Wait for a specific condition ('condition': 'networkidle'|'selector'|'stable'|'text'|'gone'|'ms', optional 'selector', 'text', 'quiet_ms', 'ms', 'timeout_ms').\n" +
                     "- 'eval': Evaluate JavaScript ('code', or aliases 'script'/'expression') on current page and return {ok, result, result_type}. Supports async/await.\n" +
+                    "- 'dialogs': Query and optionally clear recent auto-handled alert/confirm/prompt dialogs for the target tab (optional 'tab_id', 'clear'=true|false, 'limit'=20).\n" +
                     "- 'upload': Upload one or more files from acid_workspace/ to a webpage file input/upload button.\n" +
                     "- 'download': Open the browser's built-in multi-threaded download confirmation sheet for a direct file URL.\n" +
                     "- 'set_mode': Switch browser identity ('mode': 'desktop'|'mobile'), or toggle 'som' (true/false).\n" +
@@ -145,7 +146,7 @@ public class AcidSandboxTools {
                     "- 'request_takeover': Pause automation loop and ask human user to manually handle login/CAPTCHA ('reason').",
                     new String[]{
                         "observe", "read", "screenshot", "navigate", "click", "fill", "select",
-                        "scroll", "drag", "press", "batch", "wait", "eval", "upload", "download",
+                        "scroll", "drag", "press", "batch", "wait", "eval", "dialogs", "upload", "download",
                         "set_mode", "containers", "container_create", "container_update",
                         "container_profile", "set_container_profile", "cookies", "tabs", "back", "reload", "request_takeover"
                     }
@@ -202,7 +203,8 @@ public class AcidSandboxTools {
                 browserProps.put("from_y", prop("number", "Start Y coordinate for 'drag' in 'coord_space'."));
                 browserProps.put("to_x", prop("number", "End X coordinate for 'drag' in 'coord_space'."));
                 browserProps.put("to_y", prop("number", "End Y coordinate for 'drag' in 'coord_space'."));
-                browserProps.put("duration_ms", prop("integer", "Drag gesture duration in milliseconds for 'drag' (default 450)."));
+                browserProps.put("duration_ms", prop("integer", "Drag gesture duration in milliseconds for 'drag' (default 650-900ms)."));
+                browserProps.put("trusted", prop("boolean", "Optional for 'drag': when true on a background tab, temporarily flash-switches the tab to foreground (<1.3s) to execute a true hardware touchscreen drag (isTrusted:true) and immediately restores the previous active tab (default false)."));
                 browserProps.put("key", prop("string", "Key name for 'press' (e.g. 'Enter', 'Escape', 'Tab', 'Backspace', 'ArrowDown', 'ArrowUp', 'Space')."));
                 JSONObject batchStepsProp = new JSONObject();
                 batchStepsProp.put("type", "array");
@@ -216,8 +218,8 @@ public class AcidSandboxTools {
                 browserProps.put("include_links", prop("boolean", "Whether to include extracted main links in 'read' (default true)."));
                 browserProps.put("coord_space", propEnum(
                     "string",
-                    "Coordinate space for coordinates in 'click'/'upload'/'drag': 'auto' (uses latest screenshot pixels on this tab if valid, else view pixels), 'screenshot', 'normalized' (0..1000), or 'view'.",
-                    new String[]{"auto", "screenshot", "normalized", "view"}
+                    "Coordinate space for coordinates in 'click'/'upload'/'drag': 'auto' (uses latest screenshot pixels on this tab if valid, else view pixels), 'screenshot', 'normalized' (0..1000), 'view', or 'css' (live CSS viewport pixels).",
+                    new String[]{"auto", "screenshot", "normalized", "view", "css"}
                 ));
                 browserProps.put("reason", prop("string", "Explanation shown to the human user when calling 'request_takeover'."));
                 browserProps.put("offset", prop("integer", "0-based element offset for pagination in 'observe' (default 0)."));
@@ -627,6 +629,9 @@ public class AcidSandboxTools {
             }
         }
         final int trackedTabId = resolveExternalAiTrackedTabId(action, args, explicitTab, mController);
+        if (mController != null && trackedTabId > 0 && shouldMarkTabAutomated(action)) {
+            mController.markTabAutomated(trackedTabId);
+        }
         final boolean trackExternalAi = (source == ToolSource.MCP && mController != null);
         if (trackExternalAi) {
             mController.onExternalAiActionStart(trackedTabId, action);
@@ -714,6 +719,12 @@ public class AcidSandboxTools {
             extraOpts.put("viewportOnly", viewportOnly);
 
             JSONObject obs = driver.observeSync(som, viewportOnly, false, extraOpts);
+            JSONObject lastDialog = getRecentAutoDialogForTab(explicitTab);
+            if (lastDialog != null) {
+                JSONObject obsMeta = new JSONObject();
+                obsMeta.put("last_dialog", lastDialog);
+                return new ToolExecResult(formatObservationWithActionHeader("OBSERVE", obsMeta, obs), false, null);
+            }
             return new ToolExecResult(formatObservationWithActionHeader("OBSERVE", null, obs), false, null);
         }
 
@@ -736,6 +747,10 @@ public class AcidSandboxTools {
                 sb.append("Tab: #").append(readRes.optInt("tabId"))
                   .append(" | Engine: ").append(readEngine)
                   .append(" | Container: ").append(readRes.optString("containerId", "")).append("\n");
+            }
+            JSONObject lastDialog = getRecentAutoDialogForTab(explicitTab);
+            if (lastDialog != null) {
+                sb.append("LastDialog: ").append(lastDialog.toString()).append("\n");
             }
             sb.append("Title: ").append(readRes.optString("title", "")).append("\n");
             sb.append("URL: ").append(readRes.optString("url", "")).append("\n");
@@ -1218,6 +1233,10 @@ public class AcidSandboxTools {
             }
             long dlWait = (!skipObserve && shouldPollForDownloadAfterAction("click", args, clickRes, isTargetTabLoading(explicitTab))) ? 250L : 0L;
             String dlNotice = awaitAndFormatDownloadNotice(dlBefore, dlWait);
+            JSONObject lastDialog = getRecentAutoDialogForTab(explicitTab);
+            if (lastDialog != null && clickRes != null) {
+                clickRes.put("last_dialog", lastDialog);
+            }
             JSONObject obs = skipObserve ? null : driver.observeSync(mController.isSomEnabled(), true, false);
             return new ToolExecResult(dlNotice + formatObservationWithActionHeader("CLICK", clickRes, obs), false, null);
         }
@@ -1288,21 +1307,31 @@ public class AcidSandboxTools {
             }
             boolean skipObserve = args.optBoolean("skip_observe", false);
             String coordSpace = args.optString("coord_space", "auto");
-            ScreenshotCaptureHelper.ResolvedPoint fromPt = driver.resolveClickCoordinates(
-                args.optDouble("from_x", Double.NaN), args.optDouble("from_y", Double.NaN), coordSpace
+            boolean trusted = args.optBoolean("trusted", false);
+            long durationMs = args.has("duration_ms")
+                ? args.optLong("duration_ms", 750L)
+                : (650L + Math.round(Math.random() * 250.0));
+            JSONObject dragRes = driver.dragWithOptionsSync(
+                args.optDouble("from_x", Double.NaN),
+                args.optDouble("from_y", Double.NaN),
+                args.optDouble("to_x", Double.NaN),
+                args.optDouble("to_y", Double.NaN),
+                coordSpace,
+                durationMs,
+                trusted
             );
-            if (!fromPt.ok) {
-                return new ToolExecResult("Error: drag start coordinate error (" + fromPt.errorCode + "): " + fromPt.errorMessage, false, null);
+            if (dragRes != null && !dragRes.optBoolean("ok", false)) {
+                String errCode = dragRes.optString("error", "");
+                if ("INVALID_COORDINATE".equals(errCode) || "MISSING_SCREENSHOT".equals(errCode)
+                    || "STALE_SCREENSHOT".equals(errCode) || "INVALID_COORD_SPACE".equals(errCode)
+                    || "NO_VIEW_DIMENSIONS".equals(errCode)) {
+                    return new ToolExecResult("Error: drag coordinate error (" + errCode + "): " + dragRes.optString("message", errCode), false, null);
+                }
             }
-            ScreenshotCaptureHelper.ResolvedPoint toPt = driver.resolveClickCoordinates(
-                args.optDouble("to_x", Double.NaN), args.optDouble("to_y", Double.NaN), coordSpace
-            );
-            if (!toPt.ok) {
-                return new ToolExecResult("Error: drag end coordinate error (" + toPt.errorCode + "): " + toPt.errorMessage, false, null);
+            JSONObject lastDialog = getRecentAutoDialogForTab(explicitTab);
+            if (lastDialog != null && dragRes != null) {
+                dragRes.put("last_dialog", lastDialog);
             }
-            long durationMs = args.optLong("duration_ms", 450L);
-            JSONObject dragRes = driver.dragCoordinateSync(fromPt.viewX, fromPt.viewY, toPt.viewX, toPt.viewY, durationMs);
-            dragRes.put("coordSpace", fromPt.coordSpaceUsed);
             if (!skipObserve) {
                 Thread.sleep(60);
             }
@@ -1393,9 +1422,56 @@ public class AcidSandboxTools {
             String code = optEvalCodeArg(args);
             long timeout = args.optLong("timeout_ms", 10000);
             String raw = driver.evaluateJsAsync(code, timeout);
+            JSONObject lastDialog = getRecentAutoDialogForTab(explicitTab);
+            if (lastDialog != null) {
+                if (raw != null && raw.trim().startsWith("{")) {
+                    try {
+                        JSONObject evalObj = new JSONObject(raw);
+                        evalObj.put("last_dialog", lastDialog);
+                        raw = evalObj.toString();
+                    } catch (Exception ignored) {
+                        raw = raw + "\nLastDialog: " + lastDialog.toString();
+                    }
+                } else {
+                    raw = (raw != null ? raw : "") + "\nLastDialog: " + lastDialog.toString();
+                }
+            }
             long pollWait = shouldPollForDownloadAfterAction("eval", args, null, isTargetTabLoading(explicitTab)) ? 400L : 0L;
             String dlNotice = awaitAndFormatDownloadNotice(dlBefore, pollWait);
             return new ToolExecResult(dlNotice + "=== [BROWSER ACTION: EVAL] ===\n" + raw, false, null);
+        }
+
+        if ("dialogs".equals(action)) {
+            if (mController == null) {
+                return new ToolExecResult("Error: Browser controller unavailable", false, null);
+            }
+            BrowserController.TabSession targetTab = explicitTab != null ? explicitTab : mController.getTargetTab();
+            boolean clear = args.optBoolean("clear", false);
+            int limit = args.optInt("limit", 20);
+            com.ziro.veil.gecko.VeilGeckoPromptHelper helper = mController.getGeckoPromptHelper();
+            org.mozilla.geckoview.GeckoSession session = targetTab != null ? targetTab.geckoSession : null;
+            List<com.ziro.veil.gecko.VeilGeckoPromptHelper.DialogEvent> events;
+            if (helper == null) {
+                events = Collections.emptyList();
+            } else if (clear) {
+                events = helper.consumeRecentDialogs(session, limit);
+            } else {
+                events = helper.getRecentDialogs(session, limit);
+            }
+            JSONArray arr = new JSONArray();
+            long nowMs = System.currentTimeMillis();
+            for (com.ziro.veil.gecko.VeilGeckoPromptHelper.DialogEvent ev : events) {
+                JSONObject item = ev.toJson();
+                item.put("age_ms", Math.max(0L, nowMs - ev.timestampMs));
+                arr.put(item);
+            }
+            JSONObject res = new JSONObject();
+            res.put("ok", true);
+            res.put("tab_id", targetTab != null ? targetTab.id : -1);
+            res.put("cleared", clear);
+            res.put("count", arr.length());
+            res.put("dialogs", arr);
+            return new ToolExecResult("=== [BROWSER ACTION: DIALOGS] ===\n" + res.toString(2), false, null);
         }
 
         if ("download".equals(action)) {
@@ -1814,12 +1890,71 @@ public class AcidSandboxTools {
             || args.has("selector");
     }
 
+    public static boolean shouldMarkTabAutomated(String action) {
+        if (action == null) return false;
+        return "eval".equals(action)
+            || "click".equals(action)
+            || "fill".equals(action)
+            || "drag".equals(action)
+            || "observe".equals(action)
+            || "read".equals(action)
+            || "navigate".equals(action)
+            || "select".equals(action)
+            || "scroll".equals(action)
+            || "press".equals(action)
+            || "batch".equals(action)
+            || "wait".equals(action)
+            || "upload".equals(action)
+            || "screenshot".equals(action)
+            || "back".equals(action)
+            || "reload".equals(action);
+    }
+
+    public static JSONObject buildLastDialogJson(
+        com.ziro.veil.gecko.VeilGeckoPromptHelper.DialogEvent ev,
+        long nowMs,
+        long maxAgeMs
+    ) {
+        if (ev == null || !ev.autoHandled) {
+            return null;
+        }
+        long ageMs = Math.max(0L, nowMs - ev.timestampMs);
+        if (ageMs > maxAgeMs) {
+            return null;
+        }
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("type", ev.type);
+            obj.put("title", ev.title);
+            obj.put("message", ev.message);
+            obj.put("action", ev.action);
+            obj.put("auto_handled", ev.autoHandled);
+            obj.put("age_ms", ageMs);
+        } catch (Exception ignored) {}
+        return obj;
+    }
+
+    private JSONObject getRecentAutoDialogForTab(BrowserController.TabSession explicitTab) {
+        if (mController == null) return null;
+        com.ziro.veil.gecko.VeilGeckoPromptHelper helper = mController.getGeckoPromptHelper();
+        if (helper == null) return null;
+        BrowserController.TabSession target = explicitTab != null ? explicitTab : mController.getTargetTab();
+        if (target == null || target.geckoSession == null) return null;
+        return buildLastDialogJson(
+            helper.getLastDialog(target.geckoSession),
+            System.currentTimeMillis(),
+            60_000L
+        );
+    }
+
     private JSONObject dispatchClickTarget(WebAutomationDriver driver, JSONObject args) throws Exception {
         if (args.has("x") && args.has("y")) {
             double rawX = args.optDouble("x", Double.NaN);
             double rawY = args.optDouble("y", Double.NaN);
             String coordSpace = args.optString("coord_space", "auto");
-            ScreenshotCaptureHelper.ResolvedPoint resolved = driver.resolveClickCoordinates(rawX, rawY, coordSpace);
+            ScreenshotCaptureHelper.ResolvedPoint resolved = "css".equalsIgnoreCase(coordSpace.trim())
+                ? driver.resolveCssCoordinatesSync(rawX, rawY)
+                : driver.resolveClickCoordinates(rawX, rawY, coordSpace);
             if (!resolved.ok) {
                 JSONObject err = new JSONObject();
                 err.put("ok", false);

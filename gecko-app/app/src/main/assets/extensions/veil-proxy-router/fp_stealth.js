@@ -833,16 +833,37 @@
         if (origCwDesc && typeof origCwDesc.get === "function" && origChDesc && typeof origChDesc.get === "function") {
           var baseCwGet = origCwDesc.get;
           var baseChGet = origChDesc.get;
+          function isDocElement(el) {
+            if (!el) return false;
+            try {
+              var doc = W.document;
+              if (!doc) return false;
+              var docEl = doc.documentElement;
+              if (docEl) {
+                var rawEl = el.wrappedJSObject || el;
+                var rawDocEl = docEl.wrappedJSObject || docEl;
+                if (el === docEl || rawEl === rawDocEl || rawEl === docEl || el === rawDocEl) {
+                  return true;
+                }
+              }
+              if (el.nodeType === 1 && el.tagName === "HTML") {
+                var p = el.parentNode;
+                var rawP = p && (p.wrappedJSObject || p);
+                var rawDoc = doc.wrappedJSObject || doc;
+                if (p === doc || rawP === rawDoc) {
+                  return true;
+                }
+              }
+            } catch (e) {}
+            return false;
+          }
           defineProp(W, elemProto, "clientWidth", {
             get: function () {
               var rw = _sandboxCall.call(baseCwGet, this);
-              try {
-                var docEl = W.document && W.document.documentElement;
-                if (docEl && this === docEl) {
-                  var rh = _sandboxCall.call(baseChGet, this);
-                  if (isAnomalousViewport(rw, rh)) return fallbackVpW;
-                }
-              } catch (e) {}
+              if (isDocElement(this)) {
+                var rh = _sandboxCall.call(baseChGet, this);
+                if (isAnomalousViewport(rw, rh)) return fallbackVpW;
+              }
               return rw;
             },
             enumerable: true,
@@ -851,13 +872,10 @@
           defineProp(W, elemProto, "clientHeight", {
             get: function () {
               var rh = _sandboxCall.call(baseChGet, this);
-              try {
-                var docEl = W.document && W.document.documentElement;
-                if (docEl && this === docEl) {
-                  var rw = _sandboxCall.call(baseCwGet, this);
-                  if (isAnomalousViewport(rw, rh)) return fallbackVpH;
-                }
-              } catch (e) {}
+              if (isDocElement(this)) {
+                var rw = _sandboxCall.call(baseCwGet, this);
+                if (isAnomalousViewport(rw, rh)) return fallbackVpH;
+              }
               return rh;
             },
             enumerable: true,

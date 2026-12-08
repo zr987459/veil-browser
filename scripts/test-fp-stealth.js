@@ -1398,9 +1398,37 @@ async function testBeta26TimezoneAudioWebGLScreenOrientationAndViewport() {
   assert.strictEqual(Wsh.document.documentElement.clientHeight, 819);
   assert.strictEqual(Wsh.visualViewport.width, 412);
   assert.strictEqual(Wsh.visualViewport.height, 819);
-  // Non-documentElement elements (e.g. div) must retain their own clientWidth
+  // Non-documentElement elements (e.g. div) must retain their own clientWidth (even when 0)
   const divEl = Wsh.document.createElement('div');
   assert.strictEqual(divEl.clientWidth, 120);
+  divEl._cw = 0;
+  divEl._ch = 0;
+  assert.strictEqual(divEl.clientWidth, 0);
+  assert.strictEqual(divEl.clientHeight, 0);
+
+  // Strict Xray-wrapped documentElement (this !== Wsh.document.documentElement) must still recover from 0x0
+  Wsh.document.documentElement._cw = 0;
+  Wsh.document.documentElement._ch = 0;
+  const xrayDocEl = new Proxy(Wsh.document.documentElement, {
+    get(target, prop) {
+      if (prop === 'wrappedJSObject') return target;
+      return Reflect.get(target, prop, target);
+    }
+  });
+  assert.notStrictEqual(xrayDocEl, Wsh.document.documentElement);
+  const cwGet = Object.getOwnPropertyDescriptor(Wsh.Element.prototype, 'clientWidth').get;
+  const chGet = Object.getOwnPropertyDescriptor(Wsh.Element.prototype, 'clientHeight').get;
+  assert.strictEqual(cwGet.call(xrayDocEl), 412);
+  assert.strictEqual(chGet.call(xrayDocEl), 819);
+
+  // HTML-tag fallback (without wrappedJSObject equality) when parentNode is document
+  const altHtml = Wsh.document.createElement('HTML');
+  altHtml.nodeType = 1;
+  altHtml._cw = 0;
+  altHtml._ch = 0;
+  altHtml.parentNode = Wsh.document;
+  assert.strictEqual(cwGet.call(altHtml), 412);
+  assert.strictEqual(chGet.call(altHtml), 819);
 
   // Anomalous wide mobile viewport (935x1067 on 412x915 mobile screen)
   Wsh.__rawViewport.innerW = 935;

@@ -1589,6 +1589,7 @@ async function testBeta15ParallelAntiMaskPaginationAndUnwrap() {
     MouseEvent: class MouseEvent { constructor(t, o) { Object.assign(this, o, { type: t }); } },
     PointerEvent: class PointerEvent { constructor(t, o) { Object.assign(this, o, { type: t }); } },
     KeyboardEvent: class KeyboardEvent { constructor(t, o) { Object.assign(this, o, { type: t }); } },
+    setTimeout: setTimeout,
     MutationObserver: undefined,
   };
   vm.runInNewContext(bridgeCode, bridgeSandbox);
@@ -1636,7 +1637,13 @@ async function testBeta15ParallelAntiMaskPaginationAndUnwrap() {
   const dragRes = b.jsDrag(250, 220, 450, 220, 300);
   assert.strictEqual(dragRes.ok, true);
   assert.strictEqual(dragRes.strategy, 'DOM_SYNTHETIC_DRAG');
+  assert.ok(dragRes.steps >= 16, 'Expected upgraded human drag steps >= 16');
   assert.ok(offscreenBtn.events.includes('pointermove') && offscreenBtn.events.includes('pointerup'));
+
+  const dragAsyncRes = await b.jsDragAsync(250, 220, 450, 220, 200);
+  assert.strictEqual(dragAsyncRes.ok, true);
+  assert.strictEqual(dragAsyncRes.strategy, 'DOM_SYNTHETIC_DRAG_ASYNC');
+  assert.ok(dragAsyncRes.steps >= 16);
 
   const pressRes = b.pressKey('Enter', wideBtnMeta.ref);
   assert.strictEqual(pressRes.ok, true);
