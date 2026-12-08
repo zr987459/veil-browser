@@ -2975,8 +2975,8 @@ public class VeilGeckoUnitTest {
     int nyOff = envSanitize.getInt("timezoneOffsetMin");
     assertTrue("Expected America/New_York offset 240 or 300, got " + nyOff, nyOff == 240 || nyOff == 300);
 
-    assertEquals(20028, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.27", BuildInfo.VERSION_NAME);
+    assertEquals(20029, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.28", BuildInfo.VERSION_NAME);
 
     File manifestFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/manifest.json");
     String manifestSrc = new String(Files.readAllBytes(manifestFile.toPath()), StandardCharsets.UTF_8);
@@ -2996,8 +2996,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta24XrayWrapperFixesAndContainerProfileActionsContract() throws Exception {
-    assertEquals(20028, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.27", BuildInfo.VERSION_NAME);
+    assertEquals(20029, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.28", BuildInfo.VERSION_NAME);
 
     // 1. fp_stealth.js XrayWrapper, safeApply, content.XMLHttpRequest & compartment isolation source contracts
     File stealthFile = resolveGeckoAppFile("src/main/assets/extensions/veil-proxy-router/fp_stealth.js");
@@ -3126,8 +3126,8 @@ public class VeilGeckoUnitTest {
 
   @Test
   public void beta27DialogsHumanDragAndXrayDocElementContracts() throws Exception {
-    assertEquals(20028, BuildInfo.VERSION_CODE);
-    assertEquals("0.2.0-beta.27", BuildInfo.VERSION_NAME);
+    assertEquals(20029, BuildInfo.VERSION_CODE);
+    assertEquals("0.2.0-beta.28", BuildInfo.VERSION_NAME);
 
     // 1. VeilGeckoPromptHelper dialog event buffer, consume semantics & AutoPromptPolicy contracts
     VeilGeckoPromptHelper helper = new VeilGeckoPromptHelper(null, null);
@@ -3363,13 +3363,15 @@ public class VeilGeckoUnitTest {
     });
     JSONObject cssBgRes = bgDriver.dragWithOptionsSync(120, 240, 340, 240, "css", 500L, false);
     assertNotNull(cssBgRes);
+    assertFalse(cssBgRes.optBoolean("ok", true));
     assertEquals("css", cssBgRes.optString("coordSpace"));
-    assertEquals("BG_DRAG_FAILED", cssBgRes.optString("error"));
+    assertEquals("GECKO_JS_BRIDGE_UNAVAILABLE", cssBgRes.optString("error"));
 
     JSONObject viewBgRes = bgDriver.dragWithOptionsSync(120, 240, 340, 240, "view", 500L, false);
     assertNotNull(viewBgRes);
+    assertFalse(viewBgRes.optBoolean("ok", true));
     assertEquals("view", viewBgRes.optString("coordSpace"));
-    assertEquals("BG_DRAG_FAILED", viewBgRes.optString("error"));
+    assertEquals("GECKO_JS_BRIDGE_UNAVAILABLE", viewBgRes.optString("error"));
   }
 
   private static void deleteDirRecursive(File dir) {
